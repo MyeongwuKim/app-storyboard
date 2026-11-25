@@ -51,13 +51,15 @@ function initialState(screen: Screen) {
 
 type ScreenState = Screen["instances"][number]["states"][number];
 
-function CaptureDetail({ screen, state, instance, open, links, actions }: {
+function CaptureDetail({ screen, state, instance, open, links, actions, mode, setMode }: {
   screen?: Screen;
   state?: ScreenState;
   instance?: Screen["instances"][number];
   open: (endpoint: TransitionEndpoint) => void;
   links: Map<string, TransitionEndpoint>;
   actions: Map<string, TransitionEndpoint>;
+  mode: "inspect" | "flow";
+  setMode: (mode: "inspect" | "flow") => void;
 }) {
   if (!screen || !state || !instance) {
     return (
@@ -71,7 +73,7 @@ function CaptureDetail({ screen, state, instance, open, links, actions }: {
   const destination = (element: ScreenElement) => {
     const action = actions.get(element.id);
     if (action) return action;
-    if (!element.href) return;
+    if (!element.href || element.directBlocked) return;
     const target = new URL(element.href);
     target.hash = "";
     target.searchParams.sort();
@@ -115,6 +117,7 @@ function CaptureDetail({ screen, state, instance, open, links, actions }: {
         </ul>
       )}
       <CaptureInspector key={state.capture.file} capture={capture} fullCapture={state.fullCapture} title={screen.title} elements={state.elements ?? []}
+        mode={mode} setMode={setMode}
         canFollow={(element) => Boolean(destination(element))}
         follow={(element) => { const next = destination(element); if (next) open(next); }} />
       <dl className="capture-meta">
@@ -128,6 +131,7 @@ function CaptureDetail({ screen, state, instance, open, links, actions }: {
 /** 저장된 Screen을 React Flow 노드로 표시하고 선택한 캡처를 옆에서 연다. */
 export function Storyboard({ run }: { run: AnalysisRun }) {
   const [destination, setDestination] = useState<TransitionEndpoint>();
+  const [mode, setMode] = useState<"inspect" | "flow">("inspect");
   const selected = run.screens.find((screen) => screen.id === destination?.screenId);
   const selectedInstance = selected?.instances.find((instance) => instance.id === destination?.instanceId);
   const selectedState = selectedInstance?.states.find((state) => state.id === destination?.stateId);
@@ -142,7 +146,7 @@ export function Storyboard({ run }: { run: AnalysisRun }) {
       continue;
     }
     const target = run.screens.find(({ id }) => id === to.screenId)?.instances.find(({ id }) => id === to.instanceId);
-    const url = target?.states.find(({ id }) => id === to.stateId)?.url;
+    const url = transition.href ?? target?.states.find(({ id }) => id === to.stateId)?.url;
     if (url) {
       const address = new URL(url);
       address.hash = "";
@@ -201,7 +205,8 @@ export function Storyboard({ run }: { run: AnalysisRun }) {
             <Controls showInteractive={false} position="bottom-right" />
           </ReactFlow>
         </section>
-        <CaptureDetail screen={selected} state={selectedState} instance={selectedInstance} open={setDestination} links={links} actions={actions} />
+        <CaptureDetail screen={selected} state={selectedState} instance={selectedInstance} open={setDestination}
+          links={links} actions={actions} mode={mode} setMode={setMode} />
       </div>
     </main>
   );

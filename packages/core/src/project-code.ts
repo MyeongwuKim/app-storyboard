@@ -32,7 +32,8 @@ export function createProjectCode(root: string) {
   const configPath = ts.findConfigFile(root, ts.sys.fileExists);
   const config = configPath ? ts.readConfigFile(configPath, ts.sys.readFile) : undefined;
   const parsed = config?.config && configPath ? ts.parseJsonConfigFileContent(config.config, ts.sys, root, undefined, configPath) : undefined;
-  const roots = ts.sys.readDirectory(root, [".tsx", ".jsx", ".ts", ".js"], ["**/node_modules/**", "**/.git/**", "**/dist/**", "**/.app-storyboard/**"]);
+  const roots = ts.sys.readDirectory(root, [".tsx", ".jsx", ".ts", ".js", ".mjs", ".mts", ".cjs", ".cts"],
+    ["**/node_modules/**", "**/.git/**", "**/dist/**", "**/.app-storyboard/**"]);
   const program = ts.createProgram(roots, {
     target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
     ...parsed?.options, allowJs: true, jsx: ts.JsxEmit.Preserve, noEmit: true, types: [], skipLibCheck: true,
@@ -40,6 +41,7 @@ export function createProjectCode(root: string) {
   const checker = program.getTypeChecker();
   const sourceRoot = realpathSync(root);
   const tags = new Map<string, Map<number, ts.JsxOpeningLikeElement>>();
+  const fingerprints = new Map<ts.SourceFile, string>();
 
   function lookup(id: string) {
     const identity = decodeSourceId(id);
@@ -50,7 +52,9 @@ export function createProjectCode(root: string) {
     if (!projectFile(sourceRoot, path)) return;
 
     const source = program.getSourceFile(resolve(root, file)) ?? program.getSourceFile(path);
-    if (!source || sourceFingerprint(source.text) !== fingerprint) return;
+    if (!source) return;
+    if (!fingerprints.has(source)) fingerprints.set(source, sourceFingerprint(source.text));
+    if (fingerprints.get(source) !== fingerprint) return;
     let byOffset = tags.get(path);
     if (!byOffset) {
       byOffset = new Map();
@@ -74,10 +78,15 @@ export function createProjectCode(root: string) {
       handler: declaration && projectFile(root, declaration.getSourceFile().fileName) ? sourceLocation(root, declaration) : undefined,
       function: declaration,
       handlerDeclaration,
+      customLink: tag.attributes.properties.some((property) => ts.isJsxSpreadAttribute(property) ||
+        ts.isJsxAttribute(property) && /^on[A-Z]/.test(property.name.getText())),
       tag,
     };
   }
 
-  const sources = program.getSourceFiles().filter((source) => !source.isDeclarationFile && projectFile(root, source.fileName));
+  const localSources = program.getSourceFiles().filter((source) => !source.isDeclarationFile && projectFile(root, source.fileName));
+  const referenced = new Set(localSources.flatMap((source) => source.statements.filter(ts.isImportDeclaration)
+    .flatMap((statement) => checker.getSymbolAtLocation(statement.moduleSpecifier)?.declarations ?? [])));
+  const sources = localSources.filter((source) => !/(^|\/)vite\.config\.[cm]?[jt]s$/.test(source.fileName) || referenced.has(source));
   return { lookup, checker, sources };
 }

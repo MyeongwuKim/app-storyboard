@@ -10,7 +10,7 @@ test("reopens offline captures from independent TSX BrowserRouter and JSX projec
   const fixture = fileURLToPath(new URL("./fixtures/workbench/", import.meta.url));
   const names = ["index.html", "main.tsx", "screen.css", "inspection.ts", "vite.config.ts"];
   const routerApp = await startProject(t, Object.fromEntries(await Promise.all(names.map(async (name) =>
-    [name, await readFile(join(fixture, name), "utf8")]))), { useConfig: true });
+    [name, await readFile(join(fixture, name), "utf8")]))), { useConfig: true, server: { hmr: true } });
   const plainApp = await startProject(t, {
     "index.html": html.replace("/main.tsx", "/ui.jsx"),
     "ui.jsx": `import React from "react"; import { createRoot } from "react-dom/client";
@@ -22,6 +22,8 @@ createRoot(document.getElementById("root")).render(location.pathname === "/accou
   const grouped = router.manifest.screens.find(({ pathname }) => pathname === "/places/:id");
   assert.deepEqual(grouped.instances.map(({ params }) => params.id), ["42", "73"]);
   assert.ok(router.manifest.transitions.some(({ from, to }) => from.screenId !== to.screenId));
+  assert.ok(router.manifest.transitions.some(({ trigger }) => trigger === "element-click"),
+    JSON.stringify(router.manifest.screens[0].instances[0].states[0].elements.map(({ name, reason, skip }) => ({ name, reason, skip }))));
   assert.deepEqual(plain.manifest.screens.map(({ pathname }) => pathname), ["/", "/account"]);
   assert.ok(plain.manifest.screens.every(({ routing }) => routing.status === "unknown"));
   assert.equal(plain.manifest.transitions.length, 1);

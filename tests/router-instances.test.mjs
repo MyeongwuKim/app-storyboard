@@ -6,6 +6,7 @@ import { analyzeProject, html, openViewer, startProject } from "./support/projec
 test("groups matching BrowserRouter instances and leaves dynamic declarations separate", async (t) => {
   const app = await startProject(t, {
     "index.html": html,
+    "unmounted.tsx": 'import React from "react"; import {Routes,Route} from "react-router"; export const Unmounted = <Routes><Route path="/unlisted/:name" element={<h1>Unused</h1>}/></Routes>;',
     "main.tsx": `import React from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Route as AppRoute, Routes, useParams } from "react-router";

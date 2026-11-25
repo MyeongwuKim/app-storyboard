@@ -24,6 +24,21 @@ type CapturedVisit = {
   complete: boolean;
 };
 
+function eligibleLinks(links: URL[], elements: ScreenElement[]) {
+  const result = new Map<string, URL>();
+  for (const link of links) {
+    const key = documentUrl(link).href;
+    const mapped = elements.filter((element) => element.href === link.href && element.bounds);
+    if (mapped.length && mapped.every((element) => element.directBlocked)) continue;
+    if (!result.has(key)) result.set(key, link);
+  }
+  return [...result.values()];
+}
+
+function captureIdentity(visit: { fingerprint: string; readiness: { status: string }; network: { missingRequired: string[] } }) {
+  return JSON.stringify([visit.fingerprint, visit.readiness.status, visit.network.missingRequired]);
+}
+
 /**
  * 각 문서에서 처음 발견한 URL로 탐색하고, 캡처에 성공한 두 상태 사이의 전이를 저장한다.
  * 일부 방문이 실패하면 결과 경로와 실패 목록을 반환한다. 성공한 캡처가 없으면 오류로 종료한다.
@@ -66,10 +81,11 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
       const failures: Error[] = [];
       const screens: Screen[] = [];
       const groupedScreens = new Map<string, Screen>();
-      const analyzeElements = createElementAnalyzer(projectPath, (url) => router.match(url).status === "matched");
+      const analyzeElements = createElementAnalyzer(projectPath, (path, url) => router.navigationTarget(path, url));
       const transitions: ObservedTransition[] = [];
       const clickedRoutes: { from: ObservedTransition["from"]; key: string; elementId: string }[] = [];
-      const observedRoutes = new Map<string, Awaited<ReturnType<typeof capturePage>>>();
+      const observedRoutes = new Map<string, { visit: Extract<Awaited<ReturnType<typeof capturePage>>, { ok: true }>;
+        initialUrl: URL; actions: BrowserAction[] }>();
       const stateVisits: CapturedVisit[] = [];
       const diagnostics: NonNullable<AnalysisRun["diagnostics"]> = [];
       let nodeCount = 0;
@@ -81,7 +97,8 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           diagnostics.push({ url: requested.href, message: limit + " reached before visiting this URL." });
           continue;
         }
-        const visit = observedRoutes.get(key) ?? await capturePage(browser, requested, projectPath, network, viewport, readiness, [], deadline);
+        const observation = observedRoutes.get(key);
+        const visit = observation?.visit ?? await capturePage(browser, requested, projectPath, network, viewport, readiness, [], deadline);
         observedRoutes.delete(key);
         if (!visit.ok) {
           failures.push(visit.error);
@@ -90,7 +107,11 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           continue;
         }
 
-        const { url, title, links } = visit;
+        const { url, title } = visit;
+        const analyzed = analyzeElements(visit.elements, url);
+        const elements = analyzed.map(({ action, ...element }) => element);
+        const links = eligibleLinks(visit.links, elements);
+        const identity = captureIdentity(visit);
         for (const hop of visit.redirects) {
           diagnostics.push({ url: hop.from, destination: hop.to, code: "redirect", message: "HTTP " + hop.status + " redirected this document." });
         }
@@ -108,7 +129,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         const screenKey = JSON.stringify([route.status === "matched" ? route.key : url.pathname, query]);
         const previous = groupedScreens.get(screenKey);
         const priorInstance = previous?.instances.find((item) => new URL(item.url).pathname === url.pathname);
-        const priorState = priorInstance?.states.find((item) => item.fingerprint === visit.fingerprint);
+        const priorState = priorInstance?.states.find((item) => item.fingerprint === identity);
         const addedNodes = priorState ? 0 : priorInstance ? 1 : previous ? 2 : 3;
         if (nodeCount + addedNodes > limits.maxNodes) {
           diagnostics.push({ url: requested.href, message: "maxNodes reached before storing this URL." });
@@ -127,8 +148,6 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         nodeCount += addedNodes;
 
         const captures = await saveCapture(file, visit);
-        const analyzed = analyzeElements(visit.elements, url);
-        const elements = analyzed.map(({ action, ...element }) => element);
         const instance: Screen["instances"][number] = priorInstance ?? {
           id: endpoint.instanceId,
           url: url.href,
@@ -140,7 +159,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
             id: endpoint.stateId,
             url: url.href,
             label: priorInstance ? url.search || url.pathname : undefined,
-            fingerprint: visit.fingerprint,
+            fingerprint: identity,
             ...captures,
             elements,
             network: visit.network,
@@ -182,19 +201,24 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
               continue;
             }
             const actions = [...branch.actions, { ...action, before: branch.fingerprint }];
-            const replay = await capturePage(browser, requested, projectPath, network, viewport, readiness, actions, deadline);
+            const initialUrl = observation?.initialUrl ?? requested;
+            const path = [...(observation?.actions ?? []), ...actions];
+            const replay = await capturePage(browser, initialUrl, projectPath, network, viewport, readiness, path, deadline);
             if (!replay.ok || replay.url.href !== (action.expectedUrl ?? url.href)) {
               if (element) element.skip = replay.ok ? "The action left its verified screen." : replay.error.message;
               continue;
             }
             if (action.expectedUrl) {
-              const destination = documentUrl(replay.url).href;
-              enqueue(replay.url);
-              if (!captured.has(destination)) observedRoutes.set(destination, replay);
+              const destination = documentUrl(replay.url).href + "\0" + captureIdentity(replay);
+              if (!queue.has(destination)) {
+                queue.set(destination, replay.url);
+                observedRoutes.set(destination, { visit: replay, initialUrl, actions: path });
+              }
               clickedRoutes.push({ from: branch.endpoint, key: destination, elementId: action.id });
               continue;
             }
-            const existing = states.get(replay.fingerprint);
+            const replayIdentity = captureIdentity(replay);
+            const existing = states.get(replayIdentity);
             if (existing) {
               if (existing.stateId !== branch.endpoint.stateId) {
                 transitions.push({ from: branch.endpoint, to: existing, trigger: "element-click", elementId: action.id });
@@ -210,14 +234,15 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
             const replayReady = replay.readiness.status === "ready" && replay.network.missingRequired.length === 0;
             const stateElements = stateAnalysis.map(({ action, ...element }) => element);
             const captures = await saveCapture(stateFile, replay);
-            instance.states.push({ id: stateId, label: name, url: replay.url.href, fingerprint: replay.fingerprint,
+            instance.states.push({ id: stateId, label: name, url: replay.url.href, fingerprint: replayIdentity,
               ...captures,
               elements: stateElements, network: replay.network, readiness: replay.readiness });
-            states.set(replay.fingerprint, stateEndpoint);
+            states.set(replayIdentity, stateEndpoint);
             if (replayReady) branches.push({ endpoint: stateEndpoint, fingerprint: replay.fingerprint, actions, analyzed: stateAnalysis, elements: stateElements });
             transitions.push({ from: branch.endpoint, to: stateEndpoint, trigger: "element-click", elementId: action.id });
-            stateVisits.push({ endpoint: stateEndpoint, links: replay.links, complete: replayReady });
-            if (replayReady) replay.links.forEach(enqueue);
+            const outcomeLinks = eligibleLinks(replay.links, stateElements);
+            stateVisits.push({ endpoint: stateEndpoint, links: outcomeLinks, complete: replayReady });
+            if (replayReady) outcomeLinks.forEach(enqueue);
           }
         }
       }
@@ -234,7 +259,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         if (!visit.complete) continue;
         for (const link of visit.links) {
           const destination = captured.get(documentUrl(link).href);
-          if (destination?.complete) transitions.push({ from: visit.endpoint, to: destination.endpoint, trigger: "direct-url" });
+          if (destination?.complete) transitions.push({ from: visit.endpoint, to: destination.endpoint, trigger: "direct-url", href: link.href });
         }
       }
       for (const { from, key, elementId } of clickedRoutes) {

@@ -35,6 +35,7 @@ export function isLiteralStateAction(checker: ts.TypeChecker, fn: ts.FunctionLik
 
 export function renderRisk(checker: ts.TypeChecker, sources: readonly ts.SourceFile[]) {
   const handlers = new Set<ts.Node>();
+  const projectSources = new Set(sources);
   for (const source of sources) {
     function collect(node: ts.Node) {
       if (ts.isJsxAttribute(node) && /^on[A-Z]/.test(node.name.getText()) && node.initializer &&
@@ -74,9 +75,12 @@ export function renderRisk(checker: ts.TypeChecker, sources: readonly ts.SourceF
       const domRoot = ts.isPropertyAccessExpression(e) && e.name.text === "getElementById" && e.expression.getText() === "document";
       const bootstrap = ts.isPropertyAccessExpression(e) && e.name.text === "render" && ts.isCallExpression(e.expression) &&
         importedName(checker, e.expression.expression, ["react-dom/client"]) === "createRoot";
-      const approved = importedName(checker, e, ["react"]) === "useState" ||
+      const useState = importedName(checker, e, ["react"]) === "useState";
+      const local = functionNode(resolveDeclaration(checker, e));
+      const approved = useState && (node.arguments.length === 0 || node.arguments.length === 1 && literal(node.arguments[0])) ||
         importedName(checker, e, ["react-dom/client"]) === "createRoot" ||
-        importedName(checker, e, ["react-router", "react-router-dom"]) === "useNavigate";
+        ["useNavigate", "useParams"].includes(importedName(checker, e, ["react-router", "react-router-dom"]) ?? "") ||
+        local && projectSources.has(local.getSourceFile()) && !handlers.has(local);
       if (!domRoot && !bootstrap && !approved) reason = "A render call or effect cannot be proven safe: " + e.getText();
     }
     ts.forEachChild(node, inspect);

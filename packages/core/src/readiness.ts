@@ -1,6 +1,11 @@
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import type { CaptureReadiness, ReadinessSettings } from "./result.js";
 import { stateFingerprint } from "./state-fingerprint.js";
+
+async function anyVisible(locator: Locator) {
+  for (const match of await locator.all()) if (await match.isVisible()) return true;
+  return false;
+}
 
 /** 초기 진입과 클릭 후에 같은 준비 조건과 안정화 기준을 적용한다. */
 export async function waitForReadiness(page: Page, settings: ReadinessSettings, errors: string[], deadline: number): Promise<CaptureReadiness> {
@@ -15,13 +20,13 @@ export async function waitForReadiness(page: Page, settings: ReadinessSettings, 
     try {
       failures = [];
       for (const selector of rule?.visible ?? []) {
-        if (!await page.locator(selector).first().isVisible()) failures.push("Element is not visible: " + selector);
+        if (!await anyVisible(page.locator(selector))) failures.push("Element is not visible: " + selector);
       }
       for (const selector of rule?.hidden ?? []) {
-        if (await page.locator(selector).first().isVisible()) failures.push("Loading element is still visible: " + selector);
+        if (await anyVisible(page.locator(selector))) failures.push("Loading element is still visible: " + selector);
       }
       for (const text of rule?.text ?? []) {
-        if (!await page.getByText(text, { exact: true }).first().isVisible()) failures.push("Text is not visible: " + text);
+        if (!await anyVisible(page.getByText(text, { exact: true }))) failures.push("Text is not visible: " + text);
       }
       const layout = await page.evaluate(() => {
         const elements = [...document.body.querySelectorAll("*")];

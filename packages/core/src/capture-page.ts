@@ -28,8 +28,7 @@ async function internalLinks(page: Page, origin: string, current: URL): Promise<
     if (!url || !["http:", "https:"].includes(url.protocol) ||
         url.origin !== origin || url.username || url.password) continue;
 
-    const target = documentUrl(url).href;
-    if (target !== currentHref && !links.has(target)) links.set(target, url);
+    if (documentUrl(url).href !== currentHref) links.set(url.href, url);
   }
   return [...links.values()];
 }

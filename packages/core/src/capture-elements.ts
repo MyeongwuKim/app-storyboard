@@ -18,8 +18,14 @@ export async function partialCollection(page: Page) {
 
 /** 캡처의 요소 인스턴스를 DOM 순서대로 수집한다. JSX 검증은 분석 프로세스에서 수행한다. */
 export async function captureElements(page: Page): Promise<BrowserElement[]> {
-  return page.locator(elementSelector).evaluateAll((nodes, attribute) =>
-    nodes.map((element, index) => {
+  return page.locator(elementSelector).evaluateAll((nodes, attribute) => {
+    // Vite React의 알려진 루트 Fast Refresh 모듈만 인라인 런타임으로 허용한다.
+    const refresh = /^import\s*\{\s*injectIntoGlobalHook\s*\}\s*from\s*["']\/@react-refresh["'];\s*injectIntoGlobalHook\(window\);\s*window\.\$RefreshReg\$\s*=\s*\(\)\s*=>\s*\{\s*\};\s*window\.\$RefreshSig\$\s*=\s*\(\)\s*=>\s*\(type\)\s*=>\s*type;\s*$/;
+    const unverifiedScript = [...document.scripts].some((script) =>
+      !script.src && ["", "module", "text/javascript"].includes(script.type) &&
+      !(script.type === "module" && refresh.test(script.textContent?.trim() ?? "")));
+    const nativeListener = (item: Element) => [...item.attributes].some(({ name }) => /^on/i.test(name));
+    return nodes.map((element, index) => {
       const { x, y, width, height } = element.getBoundingClientRect();
       const visible = width > 0 && height > 0 && getComputedStyle(element).visibility === "visible";
       const offscreen = visible && (x < 0 || y < 0 || x + width > innerWidth || y + height > innerHeight);
@@ -41,12 +47,12 @@ export async function captureElements(page: Page): Promise<BrowserElement[]> {
           element.closest("[aria-rowcount],[aria-setsize]"))))) {
         blocked = "The action cannot be reached by bounded document scrolling.";
       }
-      if (nativeButton && [...document.scripts].some((script) => !script.src && ["", "module", "text/javascript"].includes(script.type))) {
+      if (nativeButton && unverifiedScript) {
         blocked = "An inline script cannot be verified.";
       }
       if (nativeButton) {
         for (let parent: Element | null = element; parent; parent = parent.parentElement) {
-          if (parent.matches("a,form,[inert],[onclick],[onmousedown],[onpointerdown]")) blocked = "An enclosing interaction cannot be verified.";
+          if (parent.matches("a,form,[inert]") || nativeListener(parent)) blocked = "An enclosing interaction cannot be verified.";
         }
       }
       return {
@@ -54,6 +60,7 @@ export async function captureElements(page: Page): Promise<BrowserElement[]> {
         name: (element.getAttribute("aria-label") || element.textContent || element.getAttribute("value") || element.localName).trim().replace(/\s+/g, " "),
         token: element.getAttribute(attribute) || undefined,
         href: element instanceof HTMLAnchorElement ? URL.parse(element.href)?.href : undefined,
+        directBlocked: element instanceof HTMLAnchorElement && nativeListener(element) || undefined,
         bounds: visible ? { x, y, width, height } : undefined,
         fullBounds: fullPositionReason ? undefined : { x: x + scrollX, y: y + scrollY, width, height },
         fullPositionReason,
@@ -62,5 +69,6 @@ export async function captureElements(page: Page): Promise<BrowserElement[]> {
         offscreen,
         blocked,
       };
-    }), sourceAttribute);
+    });
+  }, sourceAttribute);
 }

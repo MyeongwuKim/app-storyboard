@@ -46,6 +46,7 @@ const screenElementSchema = z.object({
   handler: sourceLocationSchema.optional(),
   reason: z.string().optional(),
   href: z.url().optional(),
+  directBlocked: z.boolean().optional(),
   bounds: rectangleSchema.optional(),
   fullBounds: rectangleSchema.optional(),
   fullPositionReason: z.string().optional(),
@@ -128,6 +129,7 @@ const observedTransitionSchema = z.object({
   to: transitionEndpointSchema,
   trigger: z.enum(["direct-url", "element-click"]),
   elementId: z.string().optional(),
+  href: z.url().optional(),
 });
 
 export const explorationLimitsSchema = z.object({

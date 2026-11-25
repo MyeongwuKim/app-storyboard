@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
-import { relative } from "node:path";
+import { relative, resolve } from "node:path";
 import { matchRoutes } from "react-router";
 import type { RouteObject } from "react-router";
 import ts from "typescript";
+import { projectFile } from "./project-code.js";
 
 type RouteRecord = RouteObject & { pattern: string; children?: RouteRecord[]; declaration: string };
 type RouteMatch =
@@ -26,18 +27,40 @@ function jsxTag(node: ts.Node) {
   if (ts.isJsxSelfClosingElement(node)) return node;
 }
 
+async function browserModules(root: string) {
+  const html = await readFile(resolve(root, "index.html"), "utf8").catch(() => "");
+  const scripts = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi)];
+  const paths = new Set(scripts.flatMap(([, name]) => {
+    const url = URL.parse(name, "http://local.test/");
+    return url?.origin === "http://local.test" ? [resolve(root, "." + url.pathname)] : [];
+  }));
+  const sources: ts.SourceFile[] = [];
+  const options = { module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, allowJs: true };
+  for (const file of paths) {
+    if (!projectFile(root, file) || !/\.[cm]?[jt]sx?$/.test(file)) continue;
+    const text = await readFile(file, "utf8").catch(() => undefined);
+    if (text === undefined) continue;
+    sources.push(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
+    for (const { fileName } of ts.preProcessFile(text, true, true).importedFiles) {
+      if (!fileName.startsWith(".")) continue;
+      const dependency = ts.resolveModuleName(fileName, file, options, ts.sys).resolvedModule?.resolvedFileName;
+      if (dependency) paths.add(dependency);
+    }
+  }
+  return sources;
+}
+
 /**
  * 프로젝트 JSX의 BrowserRouter 선언을 읽어 순수 URL 매칭 어댑터를 만든다.
  * 소스에 근거가 없는 경로는 실제 브라우저 탐색 결과에서 개별 화면으로 유지한다.
  */
 export async function createBrowserRouterAdapter(root: string) {
-  const files = ts.sys.readDirectory(root, [".tsx", ".jsx"], ["**/node_modules/**", "**/dist/**", "**/.git/**", "**/.app-storyboard/**"]);
+  const sources = await browserModules(root);
   const routes: RouteRecord[] = [];
   const basenames = new Set<string>();
   let unknownBasename = false;
 
-  for (const file of files) {
-    const source = ts.createSourceFile(file, await readFile(file, "utf8"), ts.ScriptTarget.Latest, true);
+  for (const source of sources) {
     const aliases = new Map<string, string>();
     for (const statement of source.statements) {
       if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
@@ -56,10 +79,15 @@ export async function createBrowserRouterAdapter(root: string) {
         const path = literal(attribute(tag, "path"));
         if (path === undefined && attribute(tag, "path")) return [];
         const pattern = path?.startsWith("/") ? path : [parent.replace(/\/$/, ""), path].filter(Boolean).join("/") || "/";
-        const declaration = relative(root, file) + ":" + tag.getStart(source);
-        if (attribute(tag, "index")) return [{ index: true, pattern: parent || "/", declaration }];
+        const declaration = relative(root, source.fileName) + ":" + tag.getStart(source);
+        const element = attribute(tag, "element")?.initializer;
+        const component = attribute(tag, "Component")?.initializer;
+        const staticElement = element && ts.isJsxExpression(element) && element.expression &&
+          Boolean(jsxTag(element.expression));
+        const staticComponent = component && ts.isJsxExpression(component) && component.expression && ts.isIdentifier(component.expression);
+        if (attribute(tag, "index")) return staticElement || staticComponent ? [{ index: true, pattern: parent || "/", declaration }] : [];
         const nested = ts.isJsxElement(node) ? children(node.children, pattern) : [];
-        if (!path && !nested.length) return [];
+        if (!nested.length && (!path || (!staticElement && !staticComponent))) return [];
         return [{ path, children: nested, pattern, declaration }];
       });
     }
@@ -80,6 +108,12 @@ export async function createBrowserRouterAdapter(root: string) {
   }
 
   return {
+    navigationTarget(path: string, current: URL) {
+      if (unknownBasename || basenames.size !== 1 || !path.startsWith("/") || path.startsWith("//")) return;
+      const base = basenames.values().next().value!.replace(/\/$/, "");
+      const target = URL.parse(base + path, current);
+      if (target?.origin === current.origin && this.match(target).status === "matched") return target;
+    },
     match(url: URL): RouteMatch {
       if (unknownBasename || basenames.size > 1) return { status: "unknown", reason: "BrowserRouter basename is ambiguous." };
       const basename = basenames.values().next().value;

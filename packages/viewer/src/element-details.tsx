@@ -14,16 +14,17 @@ function CodeExcerpt({ heading, location }: { heading: string; location?: Source
 }
 
 /** 캡처 위 선택 영역과 요소 목록을 동기화한다. Flow 모드는 관찰된 결과만 연다. */
-export function CaptureInspector({ capture: viewport, fullCapture, title, elements, canFollow, follow }: {
+export function CaptureInspector({ capture: viewport, fullCapture, title, elements, canFollow, follow, mode, setMode }: {
   capture: Capture;
   fullCapture?: Capture;
   title: string;
   elements: ScreenElement[];
   canFollow: (element: ScreenElement) => boolean;
   follow: (element: ScreenElement) => void;
+  mode: "inspect" | "flow";
+  setMode: (mode: "inspect" | "flow") => void;
 }) {
   const [selectedId, setSelectedId] = useState<string>();
-  const [mode, setMode] = useState<"inspect" | "flow">("inspect");
   const [zoom, setZoom] = useState(100);
   const [full, setFull] = useState(false);
   const capture = full && fullCapture ? fullCapture : viewport;
