@@ -8,12 +8,13 @@ export function CallRelations({ graph }: { graph: CallGraph }) {
       <h4>Static call graph</h4>
       <p>{nodes.get(graph.entryId)?.name}</p>
       <ul className="call-relations">
-        {graph.edges.map(({ from, to, location }, index) => {
+        {graph.edges.map(({ from, to, location, relation }, index) => {
           const target = nodes.get(to);
           return (
             <li key={index}>
               <details>
                 <summary>{nodes.get(from)?.name} → {target?.name}</summary>
+                <p>{relation === "returns-handler" ? "Returns handler · Hook" : target?.kind}</p>
                 <p>Call site · {location.file}:{location.line}:{location.column}</p>
                 <pre>{location.snippet}</pre>
                 {target?.source && <><p>{target.source.file}:{target.source.line}:{target.source.column}</p><pre>{target.source.snippet}</pre></>}

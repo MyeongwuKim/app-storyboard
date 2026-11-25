@@ -3,8 +3,9 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import { capturePage, documentUrl, viewport } from "./capture-page.js";
 import { createBrowserRouterAdapter } from "./browser-router.js";
-import { createProjectCode } from "./project-code.js";
+import { createProjectCode, projectFile, sourceLocation } from "./project-code.js";
 import { analyzeCalls } from "./call-graph.js";
+import { resolveHookHandler } from "./state-calls.js";
 import type { AnalysisRun, ObservedTransition, Screen } from "./result.js";
 
 type CaptureOptions = {
@@ -64,10 +65,13 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           if (!token) return { ...element, reason: "Element is not instrumented." };
           projectCode ??= createProjectCode(projectPath);
           const mapping = projectCode.lookup(token);
-          return mapping
-            ? { ...element, source: mapping.source, handler: mapping.handler,
-              callGraph: mapping.handler && mapping.function ? analyzeCalls(projectPath, projectCode.checker, mapping.function) : undefined }
-            : { ...element, reason: "Instrumented source could not be verified." };
+          if (!mapping) return { ...element, reason: "Instrumented source could not be verified." };
+          const resolved = mapping.handler ? undefined : resolveHookHandler(projectCode.checker, mapping.handlerDeclaration);
+          const origin = resolved && projectFile(projectPath, resolved.hook.getSourceFile().fileName) &&
+            projectFile(projectPath, resolved.handler.getSourceFile().fileName) ? resolved : undefined;
+          const fn = origin?.handler ?? (mapping.handler ? mapping.function : undefined);
+          return { ...element, source: mapping.source, handler: fn ? sourceLocation(projectPath, fn) : undefined,
+            callGraph: fn ? analyzeCalls(projectPath, projectCode.checker, fn, origin) : undefined };
         });
         const instance = {
           id: endpoint.instanceId,

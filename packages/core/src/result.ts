@@ -23,7 +23,7 @@ const rectangleSchema = z.object({ x: z.number(), y: z.number(), width: z.number
 const callNodeSchema = z.object({
   id: z.string(),
   name: z.string(),
-  kind: z.enum(["function", "boundary"]),
+  kind: z.enum(["function", "boundary", "hook", "store-action", "state-update"]),
   source: sourceLocationSchema.optional(),
   reason: z.string().optional(),
 });
@@ -31,7 +31,8 @@ const callNodeSchema = z.object({
 const callGraphSchema = z.object({
   entryId: z.string(),
   nodes: z.array(callNodeSchema),
-  edges: z.array(z.object({ from: z.string(), to: z.string(), location: sourceLocationSchema })),
+  edges: z.array(z.object({ from: z.string(), to: z.string(), location: sourceLocationSchema,
+    relation: z.literal("returns-handler").optional() })),
 });
 
 const screenElementSchema = z.object({

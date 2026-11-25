@@ -67,11 +67,13 @@ export function createProjectCode(root: string) {
     const attribute = tag.attributes.properties.find((value): value is ts.JsxAttribute =>
       ts.isJsxAttribute(value) && value.name.getText() === "onClick");
     const expression = attribute?.initializer && ts.isJsxExpression(attribute.initializer) ? attribute.initializer.expression : undefined;
-    const declaration = expression && (functionNode(expression) ?? functionNode(resolveDeclaration(checker, expression)));
+    const handlerDeclaration = expression && resolveDeclaration(checker, expression);
+    const declaration = expression && (functionNode(expression) ?? functionNode(handlerDeclaration));
     return {
       source: sourceLocation(root, tag),
       handler: declaration && projectFile(root, declaration.getSourceFile().fileName) ? sourceLocation(root, declaration) : undefined,
       function: declaration,
+      handlerDeclaration,
       tag,
     };
   }
