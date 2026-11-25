@@ -50,8 +50,13 @@ function initialState(screen: Screen) {
 
 type ScreenState = Screen["instances"][number]["states"][number];
 
-function CaptureDetail({ screen, state }: { screen?: Screen; state?: ScreenState }) {
-  if (!screen || !state) {
+function CaptureDetail({ screen, state, instance, open }: {
+  screen?: Screen;
+  state?: ScreenState;
+  instance?: Screen["instances"][number];
+  open: (endpoint: TransitionEndpoint) => void;
+}) {
+  if (!screen || !state || !instance) {
     return (
       <aside className="capture-detail" aria-label="Screen details">
         <h2>Screen details</h2>
@@ -64,6 +69,20 @@ function CaptureDetail({ screen, state }: { screen?: Screen; state?: ScreenState
     <aside className="capture-detail" aria-label="Screen details">
       <h2>{screen.title}</h2>
       <p className="capture-url">{url}</p>
+      {screen.routing?.status === "unknown" && <p className="capture-url">{screen.routing.reason}</p>}
+      {screen.instances.length > 1 && (
+        <ul className="instance-list" aria-label="Screen instances">
+          {screen.instances.map((item) => (
+            <li key={item.id}>
+              <button type="button" aria-pressed={item.id === instance.id}
+                onClick={() => open({ screenId: screen.id, instanceId: item.id, stateId: item.initialStateId })}>
+                {new URL(item.url).pathname + new URL(item.url).search}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {Object.entries(instance.params ?? {}).map(([name, value]) => <p className="capture-url" key={name}>{name} = {value}</p>)}
       <img
         src={`/${capture.file}`}
         width={capture.width}
@@ -82,8 +101,8 @@ function CaptureDetail({ screen, state }: { screen?: Screen; state?: ScreenState
 export function Storyboard({ run }: { run: AnalysisRun }) {
   const [destination, setDestination] = useState<TransitionEndpoint>();
   const selected = run.screens.find((screen) => screen.id === destination?.screenId);
-  const selectedState = selected?.instances.find((instance) => instance.id === destination?.instanceId)
-    ?.states.find((state) => state.id === destination?.stateId);
+  const selectedInstance = selected?.instances.find((instance) => instance.id === destination?.instanceId);
+  const selectedState = selectedInstance?.states.find((state) => state.id === destination?.stateId);
   const { positions, edges } = buildFlowGraph(run, setDestination);
   const nodes: ScreenNode[] = run.screens.map((screen) => ({
     id: screen.id,
@@ -127,7 +146,7 @@ export function Storyboard({ run }: { run: AnalysisRun }) {
             <Controls showInteractive={false} position="bottom-right" />
           </ReactFlow>
         </section>
-        <CaptureDetail screen={selected} state={selectedState} />
+        <CaptureDetail screen={selected} state={selectedState} instance={selectedInstance} open={setDestination} />
       </div>
     </main>
   );

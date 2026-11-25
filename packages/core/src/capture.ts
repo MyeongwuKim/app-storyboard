@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { capturePage, documentUrl, viewport } from "./capture-page.js";
+import { createBrowserRouterAdapter } from "./browser-router.js";
 import type { AnalysisRun, ObservedTransition, Screen } from "./result.js";
 
 type CaptureOptions = {
@@ -28,6 +29,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
   const seeds = [...queue.values()].map((url) => url.href);
   if (!seeds.length) throw new Error("At least one start URL is required.");
   const startedAt = new Date().toISOString();
+  const router = await createBrowserRouterAdapter(projectPath);
   const browser = await chromium.launch();
   try {
     await mkdir(outputDirectory, { recursive: true });
@@ -37,6 +39,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
       const captured = new Map<string, CapturedVisit>();
       const failures: Error[] = [];
       const screens: Screen[] = [];
+      const groupedScreens = new Map<string, Screen>();
 
       // 새 링크는 대기열 뒤에 추가한다. 이미 방문했거나 대기 중이면 다시 열지 않는다.
       for (const [key, requested] of queue) {
@@ -47,26 +50,36 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         }
 
         const { url, title, image, links } = visit;
-        const number = screens.length + 1;
+        const number = captured.size + 1;
         const file = `captures/screen-${number}.png`;
-        const endpoint = { screenId: `screen-${number}`, instanceId: `instance-${number}`, stateId: "initial" };
+        const route = router.match(url);
+        const previous = route.status === "matched" ? groupedScreens.get(route.key) : undefined;
+        const endpoint = { screenId: previous?.id ?? `screen-${number}`, instanceId: `instance-${number}`, stateId: "initial" };
 
         await writeFile(join(directory, file), image);
-        screens.push({
-          id: endpoint.screenId,
-          title: title || url.pathname,
-          pathname: url.pathname,
-          instances: [{
-            id: endpoint.instanceId,
+        const instance = {
+          id: endpoint.instanceId,
+          url: url.href,
+          params: route.status === "matched" ? route.params : undefined,
+          initialStateId: endpoint.stateId,
+          states: [{
+            id: endpoint.stateId,
             url: url.href,
-            initialStateId: endpoint.stateId,
-            states: [{
-              id: endpoint.stateId,
-              url: url.href,
-              capture: { kind: "viewport", file, ...viewport, capturedAt: visit.capturedAt },
-            }],
+            capture: { kind: "viewport" as const, file, ...viewport, capturedAt: visit.capturedAt },
           }],
-        });
+        };
+        const screen: Screen = previous ?? {
+          id: endpoint.screenId,
+          title: route.status === "matched" && Object.keys(route.params).length ? route.pattern : title || url.pathname,
+          pathname: route.status === "matched" ? route.pattern : url.pathname,
+          routing: route.status === "matched" ? { status: "matched" } : route,
+          instances: [],
+        };
+        screen.instances.push(instance);
+        if (!previous) {
+          screens.push(screen);
+          if (route.status === "matched") groupedScreens.set(route.key, screen);
+        }
         captured.set(key, { endpoint, links });
 
         for (const link of links) {
