@@ -96,6 +96,11 @@ function CaptureDetail({ screen, state, instance, open, links, actions }: {
       )}
       {Object.entries(instance.params ?? {}).map(([name, value]) => <p className="capture-url" key={name}>{name} = {value}</p>)}
       {[...new URL(url).searchParams].map(([name, value], index) => <p className="capture-url" key={index}>{name} = {value}</p>)}
+      {!!state.network?.missingRequired.length && <p role="status">Incomplete capture: required test data was unavailable.</p>}
+      {!!state.network?.blocked.length && <details className="run-diagnostics">
+        <summary>Blocked browser requests</summary>
+        <ul>{state.network.blocked.map(({ url, method, reason }, index) => <li key={index}>{method} {url} · {reason}</li>)}</ul>
+      </details>}
       {instance.states.length > 1 && (
         <ul className="instance-list" aria-label="Instance states">
           {instance.states.map((item) => (

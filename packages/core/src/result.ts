@@ -47,6 +47,18 @@ const screenElementSchema = z.object({
   skip: z.string().optional(),
 });
 
+const readRuleSchema = z.object({ url: z.string().min(1), method: z.literal("GET").default("GET") });
+export const networkSettingsSchema = z.object({
+  mocks: z.array(readRuleSchema.extend({ json: z.json(), status: z.number().int().min(200).max(599).default(200) })).default([]),
+  allowReads: z.array(readRuleSchema).default([]),
+  requiredReads: z.array(readRuleSchema).default([]),
+});
+
+const screenNetworkSchema = z.object({
+  blocked: z.array(z.object({ method: z.string(), url: z.url(), reason: z.string() })),
+  missingRequired: z.array(z.url()),
+});
+
 const stateSchema = z.object({
   id: z.string(),
   label: z.string().optional(),
@@ -54,6 +66,7 @@ const stateSchema = z.object({
   url: z.url(),
   capture: captureSchema,
   elements: z.array(screenElementSchema).optional(),
+  network: screenNetworkSchema.optional(),
 });
 
 const instanceSchema = z.object({
@@ -129,3 +142,5 @@ export type ScreenElement = z.infer<typeof screenElementSchema>;
 export type CallNode = z.infer<typeof callNodeSchema>;
 export type CallGraph = z.infer<typeof callGraphSchema>;
 export type ExplorationLimits = z.infer<typeof explorationLimitsSchema>;
+export type NetworkSettings = z.infer<typeof networkSettingsSchema>;
+export type ScreenNetwork = z.infer<typeof screenNetworkSchema>;

@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { explorationLimitsSchema } from "@app-storyboard/core/result";
+import { explorationLimitsSchema, networkSettingsSchema } from "@app-storyboard/core/result";
 
 const configName = "app-storyboard.config.json";
 type CaptureFlags = { config?: string; project?: string; "server-url"?: string; "start-url"?: string[]; output?: string };
@@ -75,5 +75,5 @@ export async function resolveCaptureOptions(flags: CaptureFlags, cwd: string) {
     throw new Error("Config screenQueryKeys must contain non-empty query key names.");
   }
   return { projectPath, startUrls, outputDirectory, limits: explorationLimitsSchema.parse(settings),
-    screenQueryKeys: [...new Set<string>(screenQueryKeys)] };
+    screenQueryKeys: [...new Set<string>(screenQueryKeys)], network: networkSettingsSchema.parse(settings.network ?? {}) };
 }

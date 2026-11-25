@@ -1,6 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { BrowserContext, Page } from "playwright";
+import type { NetworkSettings, ScreenNetwork } from "./result.js";
 
 const renderResources = new Set(["script", "stylesheet", "image", "font", "media"]);
 const viteRuntime = new Set(["/@vite/client", "/@vite/env", "/@react-refresh"]);
@@ -42,24 +43,54 @@ async function isRenderFile(root: string, type: string, url: URL) {
  * 최초 문서와 같은 출처에서 확인 가능한 Vite 리소스만 요청한다.
  * 반환 함수는 탐색 중 보존한 최초 문서 요청 오류를 반환한다. 기록된 오류가 없으면 undefined다.
  */
-export async function restrictCaptureRequests(context: BrowserContext, page: Page, startUrl: URL, projectPath: string) {
+export async function restrictCaptureRequests(context: BrowserContext, page: Page, startUrl: URL, projectPath: string, network: NetworkSettings) {
   const root = await realpath(projectPath);
   const documentUrl = new URL(startUrl);
   documentUrl.hash = "";
   let documentRequested = false;
   let documentError: unknown;
+  let initial = true;
+  const blocked: ScreenNetwork["blocked"] = [];
+  const outcomes = new Map<string, boolean>();
+  const address = (value: string) => {
+    const url = URL.parse(value, startUrl);
+    if (!url || !["http:", "https:"].includes(url.protocol) ||
+        !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.username || url.password || url.hash) {
+      throw new Error("Network rules must name an exact local HTTP(S) test URL: " + value);
+    }
+    return url.href;
+  };
+  const mocks = new Map(network.mocks.map((rule) => [address(rule.url), rule]));
+  const allow = new Set(network.allowReads.map(({ url }) => address(url)));
+  const required = [...new Set(network.requiredReads.map(({ url }) => address(url)))];
 
   await context.routeWebSocket("**/*", (socket) => socket.close());
   await context.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const type = request.resourceType();
+    const method = request.method();
+    const data = type === "fetch" || type === "xhr";
+    const block = (reason: string) => {
+      if (data || url.origin !== startUrl.origin) blocked.push({ method, url: url.href, reason });
+      if (initial && data && method === "GET") outcomes.set(url.href, false);
+      return route.abort("blockedbyclient");
+    };
+    const mock = data && initial && method === "GET" ? mocks.get(url.href) : undefined;
+    if (mock) {
+      await route.fulfill({ status: mock.status, json: mock.json, headers: { "Access-Control-Allow-Origin": startUrl.origin } });
+      outcomes.set(url.href, mock.status >= 200 && mock.status < 300);
+      return;
+    }
+    const allowedData = data && initial && method === "GET" && allow.has(url.href);
+    if (data && !allowedData) return block(!initial ? "Data requests are blocked during an action replay." :
+      method !== "GET" ? "The method is not an allowed read." : "The request has no matching test read rule.");
     const firstDocument = type === "document" && !documentRequested &&
       url.href === documentUrl.href && request.frame() === page.mainFrame();
 
-    if (url.origin !== startUrl.origin || request.method() !== "GET" ||
-        (!firstDocument && !(await isRenderFile(root, type, url)))) {
-      return route.abort("blockedbyclient");
+    if (!allowedData && (url.origin !== startUrl.origin || method !== "GET" ||
+        (!firstDocument && !(await isRenderFile(root, type, url))))) {
+      return block("The origin or resource is outside the capture policy.");
     }
     if (firstDocument) documentRequested = true;
 
@@ -69,18 +100,25 @@ export async function restrictCaptureRequests(context: BrowserContext, page: Pag
       response = await route.fetch({ maxRedirects: 0, timeout: requestTimeout });
     } catch (error) {
       if (firstDocument) documentError = error;
+      if (allowedData) return block("The test read could not be completed.");
       return route.abort("failed");
     }
     try {
       if (response.status() >= 300 && response.status() < 400 && response.headers().location) {
         if (firstDocument) documentError = new Error(`HTTP ${response.status()} redirect is disabled during capture.`);
-        return await route.abort("blockedbyclient");
+        return await block("Redirects are blocked during capture.");
       }
       await route.fulfill({ response });
+      if (allowedData) outcomes.set(url.href, response.ok());
     } finally {
       await response.dispose();
     }
   });
 
-  return () => documentError;
+  return {
+    getDocumentError: () => documentError,
+    lockData: () => { initial = false; },
+    requiredPending: () => required.some((url) => !outcomes.has(url)),
+    snapshot: (): ScreenNetwork => ({ blocked, missingRequired: required.filter((url) => outcomes.get(url) !== true) }),
+  };
 }

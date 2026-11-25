@@ -5,7 +5,7 @@ import { capturePage, documentUrl, viewport } from "./capture-page.js";
 import type { BrowserAction } from "./capture-page.js";
 import { createBrowserRouterAdapter } from "./browser-router.js";
 import { createElementAnalyzer } from "./analyze-elements.js";
-import type { AnalysisRun, ExplorationLimits, ObservedTransition, Screen, ScreenElement } from "./result.js";
+import type { AnalysisRun, ExplorationLimits, NetworkSettings, ObservedTransition, Screen, ScreenElement } from "./result.js";
 
 type CaptureOptions = {
   projectPath: string;
@@ -13,6 +13,7 @@ type CaptureOptions = {
   outputDirectory: string;
   limits: ExplorationLimits;
   screenQueryKeys: string[];
+  network: NetworkSettings;
 };
 
 type CapturedVisit = {
@@ -24,7 +25,7 @@ type CapturedVisit = {
  * 각 문서에서 처음 발견한 URL로 탐색하고, 캡처에 성공한 두 상태 사이의 전이를 저장한다.
  * 일부 방문이 실패하면 결과 경로와 실패 목록을 반환한다. 성공한 캡처가 없으면 오류로 종료한다.
  */
-export async function captureStoryboard({ projectPath, startUrls, outputDirectory, limits, screenQueryKeys }: CaptureOptions) {
+export async function captureStoryboard({ projectPath, startUrls, outputDirectory, limits, screenQueryKeys, network }: CaptureOptions) {
   const queue = new Map<string, URL>();
   const observedUrls = new Map<string, Set<string>>();
   function enqueue(url: URL) {
@@ -65,7 +66,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           diagnostics.push({ url: requested.href, message: limit + " reached before visiting this URL." });
           continue;
         }
-        const visit = observedRoutes.get(key) ?? await capturePage(browser, requested, projectPath, [], deadline);
+        const visit = observedRoutes.get(key) ?? await capturePage(browser, requested, projectPath, network, [], deadline);
         observedRoutes.delete(key);
         if (!visit.ok) {
           failures.push(visit.error);
@@ -117,6 +118,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
             fingerprint: visit.fingerprint,
             capture: { kind: "viewport" as const, file, ...viewport, capturedAt: visit.capturedAt },
             elements,
+            network: visit.network,
         });
         const titleBase = route.status === "matched" && Object.keys(route.params).length ? route.pattern : title || url.pathname;
         const queryLabel = Object.entries(query).map(([name, values]) => name + "=" + values.join(", ")).join(" · ");
@@ -154,7 +156,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
               continue;
             }
             const actions = [...branch.actions, { ...action, before: branch.fingerprint }];
-            const replay = await capturePage(browser, requested, projectPath, actions, deadline);
+            const replay = await capturePage(browser, requested, projectPath, network, actions, deadline);
             if (!replay.ok || replay.url.href !== (action.expectedUrl ?? url.href)) {
               if (element) element.skip = replay.ok ? "The action left its verified screen." : replay.error.message;
               continue;
@@ -183,7 +185,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
             await writeFile(join(directory, stateFile), replay.image);
             instance.states.push({ id: stateId, label: name, url: replay.url.href, fingerprint: replay.fingerprint,
               capture: { kind: "viewport", file: stateFile, ...viewport, capturedAt: replay.capturedAt },
-              elements: stateElements });
+              elements: stateElements, network: replay.network });
             states.set(replay.fingerprint, stateEndpoint);
             branches.push({ endpoint: stateEndpoint, fingerprint: replay.fingerprint, actions, analyzed: stateAnalysis, elements: stateElements });
             transitions.push({ from: branch.endpoint, to: stateEndpoint, trigger: "element-click", elementId: action.id });

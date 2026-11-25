@@ -3,6 +3,7 @@ import { restrictCaptureRequests } from "./request-policy.js";
 import { captureElements, elementSelector } from "./capture-elements.js";
 import { sourceAttribute } from "./source-id.js";
 import { stateFingerprint } from "./state-fingerprint.js";
+import type { NetworkSettings } from "./result.js";
 
 export const viewport = { width: 1440, height: 900 };
 const pageTimeout = 15_000;
@@ -34,7 +35,8 @@ async function internalLinks(page: Page, origin: string, current: URL): Promise<
 }
 
 /** 격리된 브라우저 컨텍스트로 화면을 열고 캡처한다. 링크는 실행 없이 DOM에서 읽는다. */
-export async function capturePage(browser: Browser, startUrl: URL, projectPath: string, actions: BrowserAction[] = [], deadline = Infinity) {
+export async function capturePage(browser: Browser, startUrl: URL, projectPath: string, network: NetworkSettings,
+  actions: BrowserAction[] = [], deadline = Infinity) {
   const timeout = (cap: number) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error("maxDurationMs reached.");
@@ -43,7 +45,7 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
   const context = await browser.newContext({ viewport, serviceWorkers: "block", acceptDownloads: false });
   try {
     const page = await context.newPage();
-    const getDocumentError = await restrictCaptureRequests(context, page, startUrl, projectPath);
+    const policy = await restrictCaptureRequests(context, page, startUrl, projectPath, network);
     try {
       const response = await page.goto(startUrl.href, { waitUntil: "load", timeout: timeout(pageTimeout) });
       if (!response?.ok()) throw new Error(`HTTP ${response?.status() ?? "response unavailable"}`);
@@ -52,6 +54,11 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
         throw new Error(`Expected an HTML screen, received ${contentType ?? "no Content-Type"}.`);
       }
       await page.locator("body").waitFor({ state: "visible", timeout: timeout(pageTimeout) });
+      const requiredDeadline = Date.now() + timeout(1500);
+      while (policy.requiredPending() && Date.now() < requiredDeadline) {
+        await page.waitForTimeout(25);
+      }
+      if (actions.length) policy.lockData();
       for (const action of actions) {
         if (action.before && await stateFingerprint(page) !== action.before) {
           throw new Error("The action's starting state could not be reproduced.");
@@ -72,9 +79,9 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
       const links = await internalLinks(page, startUrl.origin, url);
       const elements = await captureElements(page);
       const fingerprint = await stateFingerprint(page);
-      return { ok: true, url, title, image, links, elements, fingerprint, capturedAt } as const;
+      return { ok: true, url, title, image, links, elements, fingerprint, capturedAt, network: policy.snapshot() } as const;
     } catch (error) {
-      const reason = getDocumentError() ?? error;
+      const reason = policy.getDocumentError() ?? error;
       const message = reason instanceof Error ? reason.message : String(reason);
       return { ok: false, error: new Error(`Could not capture ${startUrl.href}: ${message}`, { cause: reason }) } as const;
     }
