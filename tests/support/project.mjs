@@ -12,6 +12,7 @@ const workspace = fileURLToPath(new URL("../../", import.meta.url));
 const cli = join(workspace, "packages/cli/bin/app-storyboard.js");
 
 export async function startProject(test, files, options = {}) {
+  const { useConfig = false, ...viteOptions } = options;
   const base = join(workspace, ".app-storyboard");
   await mkdir(base, { recursive: true });
   const project = await mkdtemp(join(base, "test-project-"));
@@ -22,11 +23,11 @@ export async function startProject(test, files, options = {}) {
     await writeFile(file, contents);
   }));
   const vite = await createServer({
-    configFile: false,
+    configFile: useConfig ? undefined : false,
     root: project,
     cacheDir: "node_modules/.vite",
-    server: { host: "127.0.0.1", hmr: false, ...options.server },
-    ...options,
+    ...viteOptions,
+    server: { host: "127.0.0.1", hmr: false, ...viteOptions.server },
   });
   test.after(() => vite.close());
   await vite.listen();
