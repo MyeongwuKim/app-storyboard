@@ -1,0 +1,59 @@
+import type { Browser, Page } from "playwright";
+import { restrictCaptureRequests } from "./request-policy.js";
+
+export const viewport = { width: 1440, height: 900 };
+const pageTimeout = 15_000;
+
+/** 같은 문서 내 앵커 위치를 탐색 주소와 분리한다. 쿼리는 그대로 유지한다. */
+export function documentUrl(url: URL) {
+  const document = new URL(url);
+  document.hash = "";
+  return document;
+}
+
+async function internalLinks(page: Page, origin: string, current: URL): Promise<URL[]> {
+  const hrefs = await page.locator("a[href]:not([download]):visible").evaluateAll((anchors) =>
+    anchors.filter((anchor) => anchor instanceof HTMLAnchorElement).map((anchor) => anchor.href)
+  );
+  const links = new Map<string, URL>();
+  const currentHref = documentUrl(current).href;
+  for (const href of hrefs) {
+    const url = URL.parse(href);
+    if (!url || !["http:", "https:"].includes(url.protocol) ||
+        url.origin !== origin || url.username || url.password) continue;
+
+    const target = documentUrl(url).href;
+    if (target !== currentHref && !links.has(target)) links.set(target, url);
+  }
+  return [...links.values()];
+}
+
+/** 격리된 브라우저 컨텍스트로 화면을 열고 캡처한다. 링크는 실행 없이 DOM에서 읽는다. */
+export async function capturePage(browser: Browser, startUrl: URL, projectPath: string) {
+  const context = await browser.newContext({ viewport, serviceWorkers: "block", acceptDownloads: false });
+  try {
+    const page = await context.newPage();
+    const getDocumentError = await restrictCaptureRequests(context, page, startUrl, projectPath);
+    try {
+      const response = await page.goto(startUrl.href, { waitUntil: "load", timeout: pageTimeout });
+      if (!response?.ok()) throw new Error(`HTTP ${response?.status() ?? "response unavailable"}`);
+      const contentType = response.headers()["content-type"]?.split(";")[0].trim().toLowerCase();
+      if (contentType !== "text/html" && contentType !== "application/xhtml+xml") {
+        throw new Error(`Expected an HTML screen, received ${contentType ?? "no Content-Type"}.`);
+      }
+      await page.locator("body").waitFor({ state: "visible", timeout: pageTimeout });
+      const image = await page.screenshot({ type: "png", timeout: pageTimeout });
+      const capturedAt = new Date().toISOString();
+      const url = new URL(page.url());
+      const title = (await page.title()).trim();
+      const links = await internalLinks(page, startUrl.origin, url);
+      return { ok: true, url, title, image, links, capturedAt } as const;
+    } catch (error) {
+      const reason = getDocumentError() ?? error;
+      const message = reason instanceof Error ? reason.message : String(reason);
+      return { ok: false, error: new Error(`Could not capture ${startUrl.href}: ${message}`, { cause: reason }) } as const;
+    }
+  } finally {
+    await context.close();
+  }
+}

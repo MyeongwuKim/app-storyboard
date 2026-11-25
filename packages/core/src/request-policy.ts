@@ -73,7 +73,7 @@ export async function restrictCaptureRequests(context: BrowserContext, page: Pag
     }
     try {
       if (response.status() >= 300 && response.status() < 400 && response.headers().location) {
-        if (firstDocument) documentError = new Error(`HTTP ${response.status()} redirect is disabled for a single screen capture.`);
+        if (firstDocument) documentError = new Error(`HTTP ${response.status()} redirect is disabled during capture.`);
         return await route.abort("blockedbyclient");
       }
       await route.fulfill({ response });

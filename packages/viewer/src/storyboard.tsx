@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { Background, Controls, ReactFlow } from "@xyflow/react";
+import { Background, Controls, Handle, Position, ReactFlow } from "@xyflow/react";
 import type { Node, NodeProps } from "@xyflow/react";
 import type { AnalysisRun, Capture, Screen } from "@app-storyboard/core/result";
+import { buildFlowGraph } from "./flow-graph.js";
+import type { TransitionEdge, TransitionEndpoint } from "./flow-graph.js";
 
 type ScreenNode = Node<{
   title: string;
@@ -14,17 +16,27 @@ type ScreenNode = Node<{
 /** 초기 State 캡처를 노드 안에 표시하고 클릭 및 키보드 선택을 상세 패널에 전달한다. */
 function ScreenCard({ data }: NodeProps<ScreenNode>) {
   return (
-    <button
-      type="button"
-      className="screen-card nodrag nopan"
-      aria-label={`Open screen ${data.title}`}
-      aria-pressed={data.active}
-      onClick={data.open}
-    >
-      <img src={`/${data.capture.file}`} width={data.capture.width} height={data.capture.height} alt="" />
-      <span className="screen-title">{data.title}</span>
-      <span className="screen-path">{data.pathname}</span>
-    </button>
+    <>
+      <Handle id="left-out" type="source" position={Position.Left} className="screen-port screen-port-upper" />
+      <Handle id="right-in" type="target" position={Position.Right} className="screen-port screen-port-upper" />
+      <Handle id="right-out" type="source" position={Position.Right} className="screen-port screen-port-lower" />
+      <Handle id="left-in" type="target" position={Position.Left} className="screen-port screen-port-lower" />
+      <Handle id="top-out" type="source" position={Position.Top} className="screen-port screen-port-offset-left" />
+      <Handle id="bottom-in" type="target" position={Position.Bottom} className="screen-port screen-port-offset-left" />
+      <Handle id="bottom-out" type="source" position={Position.Bottom} className="screen-port screen-port-offset-right" />
+      <Handle id="top-in" type="target" position={Position.Top} className="screen-port screen-port-offset-right" />
+      <button
+        type="button"
+        className="screen-card nodrag nopan"
+        aria-label={`Open screen ${data.title}`}
+        aria-pressed={data.active}
+        onClick={data.open}
+      >
+        <img src={`/${data.capture.file}`} width={data.capture.width} height={data.capture.height} alt="" />
+        <span className="screen-title">{data.title}</span>
+        <span className="screen-path">{data.pathname}</span>
+      </button>
+    </>
   );
 }
 
@@ -36,16 +48,18 @@ function initialState(screen: Screen) {
   return instance.states.find((state) => state.id === instance.initialStateId)!;
 }
 
-function CaptureDetail({ screen }: { screen?: Screen }) {
-  if (!screen) {
+type ScreenState = Screen["instances"][number]["states"][number];
+
+function CaptureDetail({ screen, state }: { screen?: Screen; state?: ScreenState }) {
+  if (!screen || !state) {
     return (
       <aside className="capture-detail" aria-label="Screen details">
         <h2>Screen details</h2>
-        <p className="empty-detail">Select a screen to open its capture.</p>
+        <p className="empty-detail">Select a screen or an arrow to open a capture.</p>
       </aside>
     );
   }
-  const { capture, url } = initialState(screen);
+  const { capture, url } = state;
   return (
     <aside className="capture-detail" aria-label="Screen details">
       <h2>{screen.title}</h2>
@@ -66,18 +80,25 @@ function CaptureDetail({ screen }: { screen?: Screen }) {
 
 /** 저장된 Screen을 React Flow 노드로 표시하고 선택한 캡처를 옆에서 연다. */
 export function Storyboard({ run }: { run: AnalysisRun }) {
-  const [selectedId, setSelectedId] = useState<string>();
-  const selected = run.screens.find((screen) => screen.id === selectedId);
-  const nodes: ScreenNode[] = run.screens.map((screen, index) => ({
+  const [destination, setDestination] = useState<TransitionEndpoint>();
+  const selected = run.screens.find((screen) => screen.id === destination?.screenId);
+  const selectedState = selected?.instances.find((instance) => instance.id === destination?.instanceId)
+    ?.states.find((state) => state.id === destination?.stateId);
+  const { positions, edges } = buildFlowGraph(run, setDestination);
+  const nodes: ScreenNode[] = run.screens.map((screen) => ({
     id: screen.id,
     type: "screen",
-    position: { x: index * 344, y: 0 },
+    position: positions.get(screen.id)!,
     data: {
       title: screen.title,
       pathname: screen.pathname,
       capture: initialState(screen).capture,
-      active: screen.id === selectedId,
-      open: () => setSelectedId(screen.id),
+      active: screen.id === destination?.screenId,
+      open: () => setDestination({
+        screenId: screen.id,
+        instanceId: screen.instances[0].id,
+        stateId: screen.instances[0].initialStateId,
+      }),
     },
   }));
 
@@ -89,9 +110,13 @@ export function Storyboard({ run }: { run: AnalysisRun }) {
       </header>
       <div className="workspace-content">
         <section className="flow-canvas" aria-label="Screen storyboard">
-          <ReactFlow
+          <ReactFlow<ScreenNode, TransitionEdge>
             nodes={nodes}
+            edges={edges}
             nodeTypes={nodeTypes}
+            onEdgeClick={(_, edge) => setDestination(edge.data?.destination)}
+            edgesReconnectable={false}
+            deleteKeyCode={null}
             nodesConnectable={false}
             nodesDraggable={false}
             nodesFocusable={false}
@@ -99,10 +124,10 @@ export function Storyboard({ run }: { run: AnalysisRun }) {
             fitViewOptions={{ maxZoom: 1, padding: 0.16 }}
           >
             <Background gap={24} size={1.1} color="#c0c8bb" />
-            <Controls showInteractive={false} />
+            <Controls showInteractive={false} position="bottom-right" />
           </ReactFlow>
         </section>
-        <CaptureDetail screen={selected} />
+        <CaptureDetail screen={selected} state={selectedState} />
       </div>
     </main>
   );

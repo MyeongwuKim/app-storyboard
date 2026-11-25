@@ -31,17 +31,38 @@ const screenSchema = z.object({
   instances: z.array(instanceSchema).nonempty(),
 });
 
+const transitionEndpointSchema = z.object({
+  screenId: z.string(),
+  instanceId: z.string(),
+  stateId: z.string(),
+});
+
+const observedTransitionSchema = z.object({
+  from: transitionEndpointSchema,
+  to: transitionEndpointSchema,
+  trigger: z.enum(["direct-url", "element-click"]),
+});
+
 /** 검증된 캡처 파일과 화면 계층을 분석기와 오프라인 뷰어가 공유한다. */
 export const analysisRunSchema = z.object({
   schemaVersion: z.literal(1),
   projectPath: z.string(),
   viewport: viewportSchema,
   startUrl: z.url(),
+  startUrls: z.array(z.url()).nonempty().optional(),
   startedAt: z.iso.datetime(),
   finishedAt: z.iso.datetime(),
   screens: z.array(screenSchema).nonempty(),
-});
+  // 기존 단일 화면 실행에는 전이 필드가 없다.
+  transitions: z.array(observedTransitionSchema).default([]),
+}).refine((run) => {
+  const screens = new Map(run.screens.map((screen) => [screen.id, screen]));
+  const hasState = ({ screenId, instanceId, stateId }: z.infer<typeof transitionEndpointSchema>) =>
+    screens.get(screenId)?.instances.find(({ id }) => id === instanceId)?.states.some(({ id }) => id === stateId);
+  return run.transitions.every(({ from, to }) => hasState(from) && hasState(to));
+}, { path: ["transitions"], message: "Both endpoints must reference a saved screen, instance, and state." });
 
 export type AnalysisRun = z.infer<typeof analysisRunSchema>;
 export type Screen = z.infer<typeof screenSchema>;
 export type Capture = z.infer<typeof captureSchema>;
+export type ObservedTransition = z.infer<typeof observedTransitionSchema>;

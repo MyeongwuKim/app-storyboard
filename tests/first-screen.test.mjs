@@ -95,6 +95,10 @@ test("captures one real screen and reopens it after Vite shuts down", { timeout:
     (error) => error.code === 1 && error.stderr.includes(serverUrl) && /ECONNREFUSED|ERR_CONNECTION_REFUSED/.test(error.stderr),
   );
 
+  // 01번에서 저장한 형식도 새 뷰어에서 열 수 있어야 한다.
+  delete run.startUrls;
+  delete run.transitions;
+  await writeFile(join(directory, "result.json"), JSON.stringify(run));
   const viewer = spawn(process.execPath, [cli, "view", "--result", directory], { stdio: ["ignore", "pipe", "pipe"] });
   t.after(async () => {
     if (viewer.exitCode === null && viewer.signalCode === null) {

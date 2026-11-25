@@ -1,17 +1,17 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { captureScreen } from "@app-storyboard/core/capture";
+import { captureStoryboard } from "@app-storyboard/core/capture";
 import { serveStoryboard } from "@app-storyboard/viewer/server";
 import { resolveCaptureOptions } from "./config.js";
 
 const help = [
   "App Storyboard Explorer",
   "",
-  "app-storyboard analyze --server-url <url> [--project <directory>] [--start-url <path>] [--output <directory>] [--config <file>]",
+  "app-storyboard analyze --server-url <url> [--project <directory>] [--start-url <path> ...] [--output <directory>] [--config <file>]",
   "app-storyboard view --result <directory>",
   "",
   "analyze prints the saved run directory. view serves that directory on a local URL.",
-  "The default config file is app-storyboard.config.json in the current directory.",
+  "Use repeated --start-url flags or a startUrls array in app-storyboard.config.json.",
 ].join("\n");
 
 /** 분석과 저장 결과 열기를 독립 명령으로 실행한다. */
@@ -30,12 +30,14 @@ async function main() {
         config: { type: "string" },
         project: { type: "string" },
         "server-url": { type: "string" },
-        "start-url": { type: "string" },
+        "start-url": { type: "string", multiple: true },
         output: { type: "string" },
       },
     });
     const options = await resolveCaptureOptions(values, cwd);
-    console.log(await captureScreen(options));
+    const result = await captureStoryboard(options);
+    for (const failure of result.failures) console.error(failure.message);
+    console.log(result.directory);
     return;
   }
 

@@ -2,7 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
 const configName = "app-storyboard.config.json";
-type CaptureFlags = { config?: string; project?: string; "server-url"?: string; "start-url"?: string; output?: string };
+type CaptureFlags = { config?: string; project?: string; "server-url"?: string; "start-url"?: string[]; output?: string };
 
 function isSettings(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -13,6 +13,15 @@ function configuredString(settings: Record<string, unknown>, key: string) {
   if (value === undefined) return undefined;
   if (typeof value !== "string" || !value.trim()) throw new Error(`Config ${key} must be a non-empty string.`);
   return value;
+}
+
+function configuredStarts(settings: Record<string, unknown>, fallback: string): string[] {
+  const values = settings.startUrls;
+  if (values === undefined) return [configuredString(settings, "startUrl") ?? fallback];
+  if (!Array.isArray(values) || !values.length || !values.every((value) => typeof value === "string" && value.trim())) {
+    throw new Error("Config startUrls must be a non-empty array of URL strings.");
+  }
+  return values;
 }
 
 /** CLI 옵션을 우선 적용하고 현재 디렉터리 또는 설정 파일을 기준으로 경로를 해석한다. */
@@ -45,16 +54,20 @@ export async function resolveCaptureOptions(flags: CaptureFlags, cwd: string) {
     throw new Error(`Expected a local HTTP(S) development server URL: ${serverValue}`);
   }
 
-  const startValue = flags["start-url"] ?? configuredString(settings, "startUrl") ?? server.href;
-  const startUrl = URL.parse(startValue, server);
-  if (!startUrl || startUrl.origin !== server.origin || startUrl.username || startUrl.password) {
-    throw new Error(`Start URL must be on ${server.origin}: ${startValue}`);
-  }
+  const startValues = flags["start-url"] ?? configuredStarts(settings, server.href);
+  const startUrls = startValues.map((value) => {
+    const url = URL.parse(value, server);
+    if (!value.trim() || !url || !["http:", "https:"].includes(url.protocol) ||
+        url.origin !== server.origin || url.username || url.password) {
+      throw new Error(`Start URL must be on ${server.origin}: ${value}`);
+    }
+    return url;
+  });
 
   const configuredOutput = flags.output === undefined ? configuredString(settings, "outputDirectory") : undefined;
   const outputDirectory = flags.output !== undefined
     ? resolve(cwd, flags.output)
     : resolve(projectPath, configuredOutput ?? ".app-storyboard");
 
-  return { projectPath, startUrl, outputDirectory };
+  return { projectPath, startUrls, outputDirectory };
 }

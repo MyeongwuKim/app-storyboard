@@ -38,6 +38,12 @@ button { font: inherit; }
 .screen-card[aria-pressed="true"] { outline: 2px solid #2d6c44; }
 .screen-card:focus-visible { outline: 3px solid #2d6c44; outline-offset: 3px; }
 .screen-card img { display: block; width: 100%; height: auto; border-radius: 7px; }
+.react-flow__handle.screen-port { visibility: hidden; }
+.react-flow__handle.screen-port-upper { top: 42%; }
+.react-flow__handle.screen-port-lower { top: 65%; }
+.react-flow__handle.screen-port-offset-left { left: 42%; }
+.react-flow__handle.screen-port-offset-right { left: 65%; }
+.react-flow__edge-interaction { cursor: pointer; }
 .screen-title, .screen-path { margin-inline: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .screen-title { margin-top: 8px; font-weight: 700; }
 .screen-path { color: #526052; font-size: 0.82rem; }
