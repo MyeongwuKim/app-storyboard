@@ -12,6 +12,7 @@ type CaptureOptions = {
   startUrls: URL[];
   outputDirectory: string;
   limits: ExplorationLimits;
+  screenQueryKeys: string[];
 };
 
 type CapturedVisit = {
@@ -23,12 +24,17 @@ type CapturedVisit = {
  * 각 문서에서 처음 발견한 URL로 탐색하고, 캡처에 성공한 두 상태 사이의 전이를 저장한다.
  * 일부 방문이 실패하면 결과 경로와 실패 목록을 반환한다. 성공한 캡처가 없으면 오류로 종료한다.
  */
-export async function captureStoryboard({ projectPath, startUrls, outputDirectory, limits }: CaptureOptions) {
+export async function captureStoryboard({ projectPath, startUrls, outputDirectory, limits, screenQueryKeys }: CaptureOptions) {
   const queue = new Map<string, URL>();
-  for (const url of startUrls) {
+  const observedUrls = new Map<string, Set<string>>();
+  function enqueue(url: URL) {
     const key = documentUrl(url).href;
     if (!queue.has(key)) queue.set(key, url);
+    const known = observedUrls.get(key) ?? new Set<string>();
+    known.add(url.href);
+    observedUrls.set(key, known);
   }
+  startUrls.forEach(enqueue);
   const seeds = [...queue.values()].map((url) => url.href);
   if (!seeds.length) throw new Error("At least one start URL is required.");
   const startedAt = new Date().toISOString();
@@ -54,7 +60,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
 
       // 새 링크는 대기열 뒤에 추가한다. 이미 방문했거나 대기 중이면 다시 열지 않는다.
       for (const [key, requested] of queue) {
-        const limit = Date.now() >= deadline ? "maxDurationMs" : nodeCount + 2 > limits.maxNodes ? "maxNodes" : undefined;
+        const limit = Date.now() >= deadline ? "maxDurationMs" : nodeCount >= limits.maxNodes ? "maxNodes" : undefined;
         if (limit) {
           diagnostics.push({ url: requested.href, message: limit + " reached before visiting this URL." });
           continue;
@@ -71,50 +77,63 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         const number = captured.size + 1;
         const file = `captures/screen-${number}.png`;
         const route = router.match(url);
-        const previous = route.status === "matched" ? groupedScreens.get(route.key) : undefined;
-        const addedNodes = previous ? 2 : 3;
+        const query = Object.fromEntries([...screenQueryKeys].sort().filter((name) => url.searchParams.has(name))
+          .map((name) => [name, url.searchParams.getAll(name)]));
+        const screenKey = JSON.stringify([route.status === "matched" ? route.key : url.pathname, query]);
+        const previous = groupedScreens.get(screenKey);
+        const priorInstance = previous?.instances.find((item) => new URL(item.url).pathname === url.pathname);
+        const priorState = priorInstance?.states.find((item) => item.fingerprint === visit.fingerprint);
+        const addedNodes = priorState ? 0 : priorInstance ? 1 : previous ? 2 : 3;
         if (nodeCount + addedNodes > limits.maxNodes) {
           diagnostics.push({ url: requested.href, message: "maxNodes reached before storing this URL." });
           continue;
         }
+        const priorStateCount = previous?.instances.reduce((total, item) => total + item.states.length - 1, 0) ?? 0;
+        if (priorInstance && !priorState && priorStateCount >= limits.maxStatesPerScreen) {
+          diagnostics.push({ url: requested.href, message: "maxStatesPerScreen reached before storing this URL." });
+          continue;
+        }
+        const endpoint = { screenId: previous?.id ?? `screen-${number}`, instanceId: priorInstance?.id ?? `instance-${number}`,
+          stateId: priorState?.id ?? (priorInstance ? "state-" + priorInstance.states.length : "initial") };
+        captured.set(key, { endpoint, links });
+        links.forEach(enqueue);
+        if (priorState) continue;
         nodeCount += addedNodes;
-        const endpoint = { screenId: previous?.id ?? `screen-${number}`, instanceId: `instance-${number}`, stateId: "initial" };
 
         await writeFile(join(directory, file), image);
         const analyzed = analyzeElements(visit.elements, url);
         const elements = analyzed.map(({ action, ...element }) => element);
-        const instance: Screen["instances"][number] = {
+        const instance: Screen["instances"][number] = priorInstance ?? {
           id: endpoint.instanceId,
           url: url.href,
           params: route.status === "matched" ? route.params : undefined,
           initialStateId: endpoint.stateId,
-          states: [{
+          states: [],
+        };
+        instance.states.push({
             id: endpoint.stateId,
             url: url.href,
+            label: priorInstance ? url.search || url.pathname : undefined,
             fingerprint: visit.fingerprint,
             capture: { kind: "viewport" as const, file, ...viewport, capturedAt: visit.capturedAt },
             elements,
-          }],
-        };
+        });
+        const titleBase = route.status === "matched" && Object.keys(route.params).length ? route.pattern : title || url.pathname;
+        const queryLabel = Object.entries(query).map(([name, values]) => name + "=" + values.join(", ")).join(" · ");
         const screen: Screen = previous ?? {
           id: endpoint.screenId,
-          title: route.status === "matched" && Object.keys(route.params).length ? route.pattern : title || url.pathname,
+          title: queryLabel ? titleBase + " · " + queryLabel : titleBase,
           pathname: route.status === "matched" ? route.pattern : url.pathname,
+          query: queryLabel ? query : undefined,
           routing: route.status === "matched" ? { status: "matched" } : route,
           instances: [],
         };
-        screen.instances.push(instance);
+        if (!priorInstance) screen.instances.push(instance);
         if (!previous) {
           screens.push(screen);
-          if (route.status === "matched") groupedScreens.set(route.key, screen);
+          groupedScreens.set(screenKey, screen);
         }
-        captured.set(key, { endpoint, links });
-
-        for (const link of links) {
-          const destination = documentUrl(link).href;
-          if (!queue.has(destination)) queue.set(destination, link);
-        }
-        const states = new Map([[visit.fingerprint, endpoint]]);
+        const states = new Map(instance.states.map((state) => [state.fingerprint, { ...endpoint, stateId: state.id }]));
         let additionalStates = screen.instances.reduce((sum, item) => sum + item.states.length - 1, 0);
         const branches: { endpoint: ObservedTransition["from"]; fingerprint: string; actions: BrowserAction[];
           analyzed: typeof analyzed; elements: ScreenElement[] }[] = [
@@ -142,7 +161,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
             }
             if (action.expectedUrl) {
               const destination = documentUrl(replay.url).href;
-              if (!queue.has(destination)) queue.set(destination, replay.url);
+              enqueue(replay.url);
               if (!captured.has(destination)) observedRoutes.set(destination, replay);
               clickedRoutes.push({ from: branch.endpoint, key: destination, elementId: action.id });
               continue;
@@ -169,16 +188,18 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
             branches.push({ endpoint: stateEndpoint, fingerprint: replay.fingerprint, actions, analyzed: stateAnalysis, elements: stateElements });
             transitions.push({ from: branch.endpoint, to: stateEndpoint, trigger: "element-click", elementId: action.id });
             stateVisits.push({ endpoint: stateEndpoint, links: replay.links });
-            for (const link of replay.links) {
-              const destination = documentUrl(link).href;
-              if (!queue.has(destination)) queue.set(destination, link);
-            }
+            replay.links.forEach(enqueue);
           }
         }
       }
 
       if (!screens.length) throw new Error([...failures.map((failure) => failure.message),
         ...diagnostics.map(({ url, message }) => url + ": " + message)].join("\n"));
+      const instances = new Map(screens.flatMap((screen) => screen.instances.map((instance) => [instance.id, instance] as const)));
+      for (const [key, { endpoint }] of captured) {
+        const instance = instances.get(endpoint.instanceId)!;
+        instance.observedUrls = [...new Set([instance.url, ...(instance.observedUrls ?? []), ...(observedUrls.get(key) ?? [])])];
+      }
       // 대상이 시작 URL이었거나 먼저 방문됐어도 양쪽 캡처가 있으면 방향을 보존한다.
       for (const visit of [...captured.values(), ...stateVisits]) {
         for (const link of visit.links) {

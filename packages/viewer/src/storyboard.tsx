@@ -74,6 +74,7 @@ function CaptureDetail({ screen, state, instance, open, links, actions }: {
     if (!element.href) return;
     const target = new URL(element.href);
     target.hash = "";
+    target.searchParams.sort();
     return links.get(target.href);
   };
   return (
@@ -94,6 +95,7 @@ function CaptureDetail({ screen, state, instance, open, links, actions }: {
         </ul>
       )}
       {Object.entries(instance.params ?? {}).map(([name, value]) => <p className="capture-url" key={name}>{name} = {value}</p>)}
+      {[...new URL(url).searchParams].map(([name, value], index) => <p className="capture-url" key={index}>{name} = {value}</p>)}
       {instance.states.length > 1 && (
         <ul className="instance-list" aria-label="Instance states">
           {instance.states.map((item) => (
@@ -136,6 +138,7 @@ export function Storyboard({ run }: { run: AnalysisRun }) {
     if (url) {
       const address = new URL(url);
       address.hash = "";
+      address.searchParams.sort();
       links.set(address.href, to);
     }
   }

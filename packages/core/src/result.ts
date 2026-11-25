@@ -60,6 +60,7 @@ const instanceSchema = z.object({
   id: z.string(),
   url: z.url(),
   params: z.record(z.string(), z.string()).optional(),
+  observedUrls: z.array(z.url()).optional(),
   initialStateId: z.string(),
   states: z.array(stateSchema).nonempty(),
 }).refine((instance) => instance.states.some((state) => state.id === instance.initialStateId));
@@ -68,6 +69,7 @@ const screenSchema = z.object({
   id: z.string(),
   title: z.string(),
   pathname: z.string(),
+  query: z.record(z.string(), z.array(z.string())).optional(),
   routing: z.discriminatedUnion("status", [
     z.object({ status: z.literal("matched") }),
     z.object({ status: z.literal("unknown"), reason: z.string() }),

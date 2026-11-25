@@ -8,10 +8,11 @@ export const viewport = { width: 1440, height: 900 };
 const pageTimeout = 15_000;
 export type BrowserAction = { id: string; token: string; expectedUrl?: string; before?: string };
 
-/** 같은 문서 내 앵커 위치를 탐색 주소와 분리한다. 쿼리는 그대로 유지한다. */
+/** 문서 중복 비교에는 앵커 위치와 서로 다른 쿼리 키의 순서를 반영하지 않는다. */
 export function documentUrl(url: URL) {
   const document = new URL(url);
   document.hash = "";
+  document.searchParams.sort();
   return document;
 }
 

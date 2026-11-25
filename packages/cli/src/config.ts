@@ -70,5 +70,10 @@ export async function resolveCaptureOptions(flags: CaptureFlags, cwd: string) {
     ? resolve(cwd, flags.output)
     : resolve(projectPath, configuredOutput ?? ".app-storyboard");
 
-  return { projectPath, startUrls, outputDirectory, limits: explorationLimitsSchema.parse(settings) };
+  const screenQueryKeys = settings.screenQueryKeys ?? [];
+  if (!Array.isArray(screenQueryKeys) || !screenQueryKeys.every((item) => typeof item === "string" && item.trim())) {
+    throw new Error("Config screenQueryKeys must contain non-empty query key names.");
+  }
+  return { projectPath, startUrls, outputDirectory, limits: explorationLimitsSchema.parse(settings),
+    screenQueryKeys: [...new Set<string>(screenQueryKeys)] };
 }
