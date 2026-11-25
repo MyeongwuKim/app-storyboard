@@ -162,6 +162,13 @@ export function Storyboard({ run }: { run: AnalysisRun }) {
       <header className="workspace-header">
         <p>App Storyboard Explorer</p>
         <h1>Storyboard</h1>
+        {!!run.diagnostics?.length && (
+          <details className="run-diagnostics">
+            <summary>Exploration diagnostics</summary>
+            {run.limits && <p>{Object.entries(run.limits).map(([key, value]) => key + " = " + value).join(" · ")}</p>}
+            <ul>{run.diagnostics.map(({ url, message }, index) => <li key={index}>{message} {url}</li>)}</ul>
+          </details>
+        )}
       </header>
       <div className="workspace-content">
         <section className="flow-canvas" aria-label="Screen storyboard">

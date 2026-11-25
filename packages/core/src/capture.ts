@@ -5,12 +5,13 @@ import { capturePage, documentUrl, viewport } from "./capture-page.js";
 import type { BrowserAction } from "./capture-page.js";
 import { createBrowserRouterAdapter } from "./browser-router.js";
 import { createElementAnalyzer } from "./analyze-elements.js";
-import type { AnalysisRun, ObservedTransition, Screen, ScreenElement } from "./result.js";
+import type { AnalysisRun, ExplorationLimits, ObservedTransition, Screen, ScreenElement } from "./result.js";
 
 type CaptureOptions = {
   projectPath: string;
   startUrls: URL[];
   outputDirectory: string;
+  limits: ExplorationLimits;
 };
 
 type CapturedVisit = {
@@ -22,7 +23,7 @@ type CapturedVisit = {
  * 각 문서에서 처음 발견한 URL로 탐색하고, 캡처에 성공한 두 상태 사이의 전이를 저장한다.
  * 일부 방문이 실패하면 결과 경로와 실패 목록을 반환한다. 성공한 캡처가 없으면 오류로 종료한다.
  */
-export async function captureStoryboard({ projectPath, startUrls, outputDirectory }: CaptureOptions) {
+export async function captureStoryboard({ projectPath, startUrls, outputDirectory, limits }: CaptureOptions) {
   const queue = new Map<string, URL>();
   for (const url of startUrls) {
     const key = documentUrl(url).href;
@@ -31,6 +32,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
   const seeds = [...queue.values()].map((url) => url.href);
   if (!seeds.length) throw new Error("At least one start URL is required.");
   const startedAt = new Date().toISOString();
+  const deadline = Date.now() + limits.maxDurationMs;
   const router = await createBrowserRouterAdapter(projectPath);
   const browser = await chromium.launch();
   try {
@@ -47,13 +49,21 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
       const clickedRoutes: { from: ObservedTransition["from"]; key: string; elementId: string }[] = [];
       const observedRoutes = new Map<string, Awaited<ReturnType<typeof capturePage>>>();
       const stateVisits: CapturedVisit[] = [];
+      const diagnostics: NonNullable<AnalysisRun["diagnostics"]> = [];
+      let nodeCount = 0;
 
       // 새 링크는 대기열 뒤에 추가한다. 이미 방문했거나 대기 중이면 다시 열지 않는다.
       for (const [key, requested] of queue) {
-        const visit = observedRoutes.get(key) ?? await capturePage(browser, requested, projectPath);
+        const limit = Date.now() >= deadline ? "maxDurationMs" : nodeCount + 2 > limits.maxNodes ? "maxNodes" : undefined;
+        if (limit) {
+          diagnostics.push({ url: requested.href, message: limit + " reached before visiting this URL." });
+          continue;
+        }
+        const visit = observedRoutes.get(key) ?? await capturePage(browser, requested, projectPath, [], deadline);
         observedRoutes.delete(key);
         if (!visit.ok) {
           failures.push(visit.error);
+          if (Date.now() >= deadline) diagnostics.push({ url: requested.href, message: "maxDurationMs reached while capturing this URL." });
           continue;
         }
 
@@ -62,6 +72,12 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         const file = `captures/screen-${number}.png`;
         const route = router.match(url);
         const previous = route.status === "matched" ? groupedScreens.get(route.key) : undefined;
+        const addedNodes = previous ? 2 : 3;
+        if (nodeCount + addedNodes > limits.maxNodes) {
+          diagnostics.push({ url: requested.href, message: "maxNodes reached before storing this URL." });
+          continue;
+        }
+        nodeCount += addedNodes;
         const endpoint = { screenId: previous?.id ?? `screen-${number}`, instanceId: `instance-${number}`, stateId: "initial" };
 
         await writeFile(join(directory, file), image);
@@ -99,17 +115,28 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           if (!queue.has(destination)) queue.set(destination, link);
         }
         const states = new Map([[visit.fingerprint, endpoint]]);
+        let additionalStates = screen.instances.reduce((sum, item) => sum + item.states.length - 1, 0);
         const branches: { endpoint: ObservedTransition["from"]; fingerprint: string; actions: BrowserAction[];
           analyzed: typeof analyzed; elements: ScreenElement[] }[] = [
           { endpoint, fingerprint: visit.fingerprint, actions: [], analyzed, elements },
         ];
         for (const branch of branches) {
           for (const { action, name } of branch.analyzed) {
-            if (!action || (!action.expectedUrl && branch.actions.length >= 2)) continue;
+            if (!action) continue;
+            const element = branch.elements.find(({ id }) => id === action.id);
+            const limit = Date.now() >= deadline ? "maxDurationMs" :
+              nodeCount >= limits.maxNodes ? "maxNodes" :
+                !action.expectedUrl && branch.actions.length >= limits.maxStateDepth ? "maxStateDepth" :
+                  !action.expectedUrl && additionalStates >= limits.maxStatesPerScreen ? "maxStatesPerScreen" : undefined;
+            if (limit) {
+              const message = limit + " reached before exploring " + name + ".";
+              diagnostics.push({ url: url.href, message });
+              if (element) element.skip = message;
+              continue;
+            }
             const actions = [...branch.actions, { ...action, before: branch.fingerprint }];
-            const replay = await capturePage(browser, requested, projectPath, actions);
+            const replay = await capturePage(browser, requested, projectPath, actions, deadline);
             if (!replay.ok || replay.url.href !== (action.expectedUrl ?? url.href)) {
-              const element = branch.elements.find(({ id }) => id === action.id);
               if (element) element.skip = replay.ok ? "The action left its verified screen." : replay.error.message;
               continue;
             }
@@ -128,6 +155,8 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
               continue;
             }
             const stateId = "state-" + instance.states.length;
+            nodeCount++;
+            additionalStates++;
             const stateFile = `captures/screen-${number}-${stateId}.png`;
             const stateEndpoint = { ...endpoint, stateId };
             const stateAnalysis = analyzeElements(replay.elements, replay.url);
@@ -148,7 +177,8 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         }
       }
 
-      if (!screens.length) throw new Error(failures.map((failure) => failure.message).join("\n"));
+      if (!screens.length) throw new Error([...failures.map((failure) => failure.message),
+        ...diagnostics.map(({ url, message }) => url + ": " + message)].join("\n"));
       // 대상이 시작 URL이었거나 먼저 방문됐어도 양쪽 캡처가 있으면 방향을 보존한다.
       for (const visit of [...captured.values(), ...stateVisits]) {
         for (const link of visit.links) {
@@ -171,6 +201,8 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         finishedAt: new Date().toISOString(),
         screens,
         transitions,
+        limits,
+        diagnostics,
       };
       // 캡처를 전부 쓴 뒤 결과 파일을 공개한다.
       const pendingManifest = join(directory, "result.tmp");

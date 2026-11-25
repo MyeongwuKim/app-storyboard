@@ -3,19 +3,7 @@ import test from "node:test";
 import { storyboard } from "@app-storyboard/vite-plugin";
 import { analyzeProject, html, startProject } from "./support/project.mjs";
 
-export const branchSource = `import React, { useState } from "react";
-import { createRoot } from "react-dom/client";
-function App() {
-  const [tab, setTab] = useState(""), [open, setOpen] = useState(false);
-  return <main>
-    <button role="tab" onClick={() => setTab("reviews")}>Reviews</button>
-    <button role="tab" onClick={() => setTab("notes")}>Notes</button>
-    <button role="tab" onClick={() => setTab("")}>Reset</button>
-    {tab && !open && <div><p>Selected {tab}</p><button aria-haspopup="dialog" onClick={() => setOpen(true)}>Filters</button></div>}
-    {open && <section role="dialog"><button>Filter options</button></section>}
-  </main>;
-}
-createRoot(document.getElementById("root")!).render(<App />);`;
+import { branchSource } from "./support/branch-app.mjs";
 
 test("replays two branches independently and merges their common UI state", async (t) => {
   const app = await startProject(t, { "index.html": html, "main.tsx": branchSource }, { plugins: [storyboard()] });

@@ -88,6 +88,15 @@ const observedTransitionSchema = z.object({
   elementId: z.string().optional(),
 });
 
+export const explorationLimitsSchema = z.object({
+  maxStateDepth: z.number().int().min(0).default(2),
+  maxStatesPerScreen: z.number().int().min(0).default(50),
+  maxNodes: z.number().int().min(3).default(250),
+  maxDurationMs: z.number().int().positive().default(120_000),
+});
+
+const diagnosticSchema = z.object({ url: z.string(), message: z.string() });
+
 /** 검증된 캡처 파일과 화면 계층을 분석기와 오프라인 뷰어가 공유한다. */
 export const analysisRunSchema = z.object({
   schemaVersion: z.literal(1),
@@ -100,6 +109,8 @@ export const analysisRunSchema = z.object({
   screens: z.array(screenSchema).nonempty(),
   // 기존 단일 화면 실행에는 전이 필드가 없다.
   transitions: z.array(observedTransitionSchema).default([]),
+  limits: explorationLimitsSchema.optional(),
+  diagnostics: z.array(diagnosticSchema).optional(),
 }).refine((run) => {
   const screens = new Map(run.screens.map((screen) => [screen.id, screen]));
   const hasState = ({ screenId, instanceId, stateId }: z.infer<typeof transitionEndpointSchema>) =>
@@ -115,3 +126,4 @@ export type SourceLocation = z.infer<typeof sourceLocationSchema>;
 export type ScreenElement = z.infer<typeof screenElementSchema>;
 export type CallNode = z.infer<typeof callNodeSchema>;
 export type CallGraph = z.infer<typeof callGraphSchema>;
+export type ExplorationLimits = z.infer<typeof explorationLimitsSchema>;

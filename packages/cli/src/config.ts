@@ -1,5 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { explorationLimitsSchema } from "@app-storyboard/core/result";
 
 const configName = "app-storyboard.config.json";
 type CaptureFlags = { config?: string; project?: string; "server-url"?: string; "start-url"?: string[]; output?: string };
@@ -69,5 +70,5 @@ export async function resolveCaptureOptions(flags: CaptureFlags, cwd: string) {
     ? resolve(cwd, flags.output)
     : resolve(projectPath, configuredOutput ?? ".app-storyboard");
 
-  return { projectPath, startUrls, outputDirectory };
+  return { projectPath, startUrls, outputDirectory, limits: explorationLimitsSchema.parse(settings) };
 }

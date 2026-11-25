@@ -33,19 +33,24 @@ async function internalLinks(page: Page, origin: string, current: URL): Promise<
 }
 
 /** 격리된 브라우저 컨텍스트로 화면을 열고 캡처한다. 링크는 실행 없이 DOM에서 읽는다. */
-export async function capturePage(browser: Browser, startUrl: URL, projectPath: string, actions: BrowserAction[] = []) {
+export async function capturePage(browser: Browser, startUrl: URL, projectPath: string, actions: BrowserAction[] = [], deadline = Infinity) {
+  const timeout = (cap: number) => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("maxDurationMs reached.");
+    return Math.min(cap, remaining);
+  };
   const context = await browser.newContext({ viewport, serviceWorkers: "block", acceptDownloads: false });
   try {
     const page = await context.newPage();
     const getDocumentError = await restrictCaptureRequests(context, page, startUrl, projectPath);
     try {
-      const response = await page.goto(startUrl.href, { waitUntil: "load", timeout: pageTimeout });
+      const response = await page.goto(startUrl.href, { waitUntil: "load", timeout: timeout(pageTimeout) });
       if (!response?.ok()) throw new Error(`HTTP ${response?.status() ?? "response unavailable"}`);
       const contentType = response.headers()["content-type"]?.split(";")[0].trim().toLowerCase();
       if (contentType !== "text/html" && contentType !== "application/xhtml+xml") {
         throw new Error(`Expected an HTML screen, received ${contentType ?? "no Content-Type"}.`);
       }
-      await page.locator("body").waitFor({ state: "visible", timeout: pageTimeout });
+      await page.locator("body").waitFor({ state: "visible", timeout: timeout(pageTimeout) });
       for (const action of actions) {
         if (action.before && await stateFingerprint(page) !== action.before) {
           throw new Error("The action's starting state could not be reproduced.");
@@ -56,10 +61,10 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
         }
         const target = page.locator(elementSelector).nth(Number(action.id.slice("element-".length)) - 1);
         if (await target.getAttribute(sourceAttribute) !== action.token) throw new Error("The action element changed.");
-        await target.click({ timeout: 2000 });
-        if (action.expectedUrl) await page.waitForURL(action.expectedUrl, { timeout: 2000 });
+        await target.click({ timeout: timeout(2000) });
+        if (action.expectedUrl) await page.waitForURL(action.expectedUrl, { timeout: timeout(2000) });
       }
-      const image = await page.screenshot({ type: "png", timeout: pageTimeout });
+      const image = await page.screenshot({ type: "png", timeout: timeout(pageTimeout) });
       const capturedAt = new Date().toISOString();
       const url = new URL(page.url());
       const title = (await page.title()).trim();

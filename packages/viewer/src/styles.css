@@ -13,6 +13,7 @@ button { font: inherit; }
 .workspace-header { padding: 20px 28px; background: #fff; border-bottom: 1px solid #dce2d8; }
 .workspace-header p { font-size: 0.82rem; color: #4c5f4e; font-weight: 650; }
 .workspace-header h1 { font-size: 1.7rem; letter-spacing: -0.035em; font-weight: 720; }
+.run-diagnostics { max-width: 100%; overflow-wrap: anywhere; padding-top: 6px; }
 .workspace-content { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
 .flow-canvas { min-width: 0; height: max(430px, calc(100dvh - 96px)); background: #eef1e9; }
 .capture-detail { min-width: 0; padding: 26px; border-left: 1px solid #dce2d8; background: #fff; }
