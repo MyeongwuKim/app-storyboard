@@ -18,12 +18,16 @@ export const sourceLocationSchema = z.object({
   snippet: z.string(),
 });
 
+const rectangleSchema = z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() });
+
 const screenElementSchema = z.object({
   id: z.string(),
   name: z.string(),
   source: sourceLocationSchema.optional(),
   handler: sourceLocationSchema.optional(),
   reason: z.string().optional(),
+  href: z.url().optional(),
+  bounds: rectangleSchema.optional(),
 });
 
 const stateSchema = z.object({

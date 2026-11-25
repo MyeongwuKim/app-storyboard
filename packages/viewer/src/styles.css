@@ -24,7 +24,15 @@ button { font: inherit; }
 .instance-list button[aria-pressed="true"] { background: #e1eee2; }
 .element-details { margin-top: 24px; }
 .element-details pre { max-width: 100%; overflow: auto; padding: 10px; background: #f3f6ee; border-radius: 6px; }
-.capture-detail img { display: block; width: 100%; height: auto; margin-top: 22px; border: 1px solid #dce2d8; border-radius: 10px; }
+.capture-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.capture-tools button { padding: 5px 10px; border: 1px solid #b9c7b6; background: #fff; border-radius: 6px; cursor: pointer; }
+.capture-tools button[aria-pressed="true"] { background: #e1eee2; }
+.capture-tools label { display: inline-flex; align-items: center; gap: 6px; }
+.image-scroll { max-width: 100%; max-height: 78vh; overflow: auto; margin-top: 16px; border: 1px solid #dce2d8; border-radius: 10px; }
+.capture-image { position: relative; }
+.capture-image img { display: block; width: 100%; height: auto; }
+.capture-hotspot { position: absolute; padding: 0; border: 1px solid #416d47; background: #a7d5a444; cursor: pointer; }
+.capture-hotspot[aria-pressed="true"], .capture-hotspot:focus-visible { outline: 2px solid #dc7d15; z-index: 1; }
 .capture-meta { display: flex; flex-wrap: wrap; gap: 26px; margin-top: 16px; }
 .capture-meta dt { color: #526052; font-size: 0.8rem; }
 .capture-meta dd { font-weight: 600; }

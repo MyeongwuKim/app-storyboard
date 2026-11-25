@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Background, Controls, Handle, Position, ReactFlow } from "@xyflow/react";
 import type { Node, NodeProps } from "@xyflow/react";
-import type { AnalysisRun, Capture, Screen } from "@app-storyboard/core/result";
+import type { AnalysisRun, Capture, Screen, ScreenElement } from "@app-storyboard/core/result";
 import { buildFlowGraph } from "./flow-graph.js";
-import { ElementDetails } from "./element-details.js";
+import { CaptureInspector } from "./element-details.js";
 import type { TransitionEdge, TransitionEndpoint } from "./flow-graph.js";
 
 type ScreenNode = Node<{
@@ -51,11 +51,12 @@ function initialState(screen: Screen) {
 
 type ScreenState = Screen["instances"][number]["states"][number];
 
-function CaptureDetail({ screen, state, instance, open }: {
+function CaptureDetail({ screen, state, instance, open, links }: {
   screen?: Screen;
   state?: ScreenState;
   instance?: Screen["instances"][number];
   open: (endpoint: TransitionEndpoint) => void;
+  links: Map<string, TransitionEndpoint>;
 }) {
   if (!screen || !state || !instance) {
     return (
@@ -66,6 +67,12 @@ function CaptureDetail({ screen, state, instance, open }: {
     );
   }
   const { capture, url } = state;
+  const destination = (element: ScreenElement) => {
+    if (!element.href) return;
+    const target = new URL(element.href);
+    target.hash = "";
+    return links.get(target.href);
+  };
   return (
     <aside className="capture-detail" aria-label="Screen details">
       <h2>{screen.title}</h2>
@@ -84,17 +91,13 @@ function CaptureDetail({ screen, state, instance, open }: {
         </ul>
       )}
       {Object.entries(instance.params ?? {}).map(([name, value]) => <p className="capture-url" key={name}>{name} = {value}</p>)}
-      <img
-        src={`/${capture.file}`}
-        width={capture.width}
-        height={capture.height}
-        alt={`Full capture of ${screen.title}`}
-      />
+      <CaptureInspector key={state.capture.file} capture={capture} title={screen.title} elements={state.elements ?? []}
+        canFollow={(element) => Boolean(destination(element))}
+        follow={(element) => { const next = destination(element); if (next) open(next); }} />
       <dl className="capture-meta">
         <div><dt>State</dt><dd>Initial</dd></div>
         <div><dt>Viewport</dt><dd>{capture.width} × {capture.height}</dd></div>
       </dl>
-      <ElementDetails key={state.capture.file} elements={state.elements ?? []} />
     </aside>
   );
 }
@@ -105,6 +108,19 @@ export function Storyboard({ run }: { run: AnalysisRun }) {
   const selected = run.screens.find((screen) => screen.id === destination?.screenId);
   const selectedInstance = selected?.instances.find((instance) => instance.id === destination?.instanceId);
   const selectedState = selectedInstance?.states.find((state) => state.id === destination?.stateId);
+  const links = new Map<string, TransitionEndpoint>();
+  for (const transition of run.transitions) {
+    const { from, to, trigger } = transition;
+    if (trigger !== "direct-url" || from.screenId !== destination?.screenId ||
+        from.instanceId !== destination.instanceId || from.stateId !== destination.stateId) continue;
+    const target = run.screens.find(({ id }) => id === to.screenId)?.instances.find(({ id }) => id === to.instanceId);
+    const url = target?.states.find(({ id }) => id === to.stateId)?.url;
+    if (url) {
+      const address = new URL(url);
+      address.hash = "";
+      links.set(address.href, to);
+    }
+  }
   const { positions, edges } = buildFlowGraph(run, setDestination);
   const nodes: ScreenNode[] = run.screens.map((screen) => ({
     id: screen.id,
@@ -148,7 +164,7 @@ export function Storyboard({ run }: { run: AnalysisRun }) {
             <Controls showInteractive={false} position="bottom-right" />
           </ReactFlow>
         </section>
-        <CaptureDetail screen={selected} state={selectedState} instance={selectedInstance} open={setDestination} />
+        <CaptureDetail screen={selected} state={selectedState} instance={selectedInstance} open={setDestination} links={links} />
       </div>
     </main>
   );
