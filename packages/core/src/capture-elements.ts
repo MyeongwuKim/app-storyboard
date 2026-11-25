@@ -1,19 +1,39 @@
 import type { Page } from "playwright";
 import type { ScreenElement } from "./result.js";
 import { sourceAttribute } from "./source-id.js";
+export const elementSelector = 'a[href],button,input[type=submit],input[type=button],summary,[role=button],[role=tab]';
+
+type BrowserElement = ScreenElement & { token?: string; candidate?: "tab" | "dialog"; blocked?: string };
 
 /** 캡처의 요소 인스턴스를 DOM 순서대로 수집한다. JSX 검증은 분석 프로세스에서 수행한다. */
-export async function captureElements(page: Page): Promise<(ScreenElement & { token?: string })[]> {
-  return page.locator('a[href],button,input[type=submit],input[type=button],summary,[role=button],[role=tab]').evaluateAll((nodes, attribute) =>
+export async function captureElements(page: Page): Promise<BrowserElement[]> {
+  return page.locator(elementSelector).evaluateAll((nodes, attribute) =>
     nodes.map((element, index) => {
       const { x, y, width, height } = element.getBoundingClientRect();
       const visible = width > 0 && height > 0 && getComputedStyle(element).visibility === "visible";
+      const nativeButton = element instanceof HTMLButtonElement && !element.disabled && !element.form;
+      const candidate = nativeButton && element.getAttribute("role") === "tab" ? "tab" as const :
+        nativeButton && element.getAttribute("aria-haspopup") === "dialog" ? "dialog" as const : undefined;
+      let blocked: string | undefined;
+      if (candidate && (!visible || x < 0 || y < 0 || x + width > innerWidth || y + height > innerHeight)) {
+        blocked = "The action is outside the viewport.";
+      }
+      if (candidate && [...document.scripts].some((script) => !script.src && ["", "module", "text/javascript"].includes(script.type))) {
+        blocked = "An inline script cannot be verified.";
+      }
+      if (candidate) {
+        for (let parent: Element | null = element; parent; parent = parent.parentElement) {
+          if (parent.matches("a,form,[inert],[onclick],[onmousedown],[onpointerdown]")) blocked = "An enclosing interaction cannot be verified.";
+        }
+      }
       return {
         id: "element-" + (index + 1),
         name: (element.getAttribute("aria-label") || element.textContent || element.getAttribute("value") || element.localName).trim().replace(/\s+/g, " "),
         token: element.getAttribute(attribute) || undefined,
         href: element instanceof HTMLAnchorElement ? URL.parse(element.href)?.href : undefined,
         bounds: visible ? { x, y, width, height } : undefined,
+        candidate,
+        blocked,
       };
     }), sourceAttribute);
 }

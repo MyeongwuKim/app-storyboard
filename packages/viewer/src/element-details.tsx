@@ -72,6 +72,7 @@ export function CaptureInspector({ capture, title, elements, canFollow, follow }
       {selected && mode === "inspect" && (
         <>
           {selected.reason && <p>{selected.reason}</p>}
+          {selected.skip && <p>{selected.skip}</p>}
           <CodeExcerpt heading="JSX" location={selected.source} />
           <CodeExcerpt heading="Event handler" location={selected.handler} />
           {selected.callGraph && <CallRelations graph={selected.callGraph} />}

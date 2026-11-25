@@ -44,10 +44,12 @@ const screenElementSchema = z.object({
   href: z.url().optional(),
   bounds: rectangleSchema.optional(),
   callGraph: callGraphSchema.optional(),
+  skip: z.string().optional(),
 });
 
 const stateSchema = z.object({
   id: z.string(),
+  label: z.string().optional(),
   url: z.url(),
   capture: captureSchema,
   elements: z.array(screenElementSchema).optional(),
@@ -82,6 +84,7 @@ const observedTransitionSchema = z.object({
   from: transitionEndpointSchema,
   to: transitionEndpointSchema,
   trigger: z.enum(["direct-url", "element-click"]),
+  elementId: z.string().optional(),
 });
 
 /** 검증된 캡처 파일과 화면 계층을 분석기와 오프라인 뷰어가 공유한다. */

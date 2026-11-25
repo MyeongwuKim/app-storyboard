@@ -78,5 +78,6 @@ export function createProjectCode(root: string) {
     };
   }
 
-  return { lookup, checker };
+  const sources = program.getSourceFiles().filter((source) => !source.isDeclarationFile && projectFile(root, source.fileName));
+  return { lookup, checker, sources };
 }

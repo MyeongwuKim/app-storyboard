@@ -3,9 +3,7 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import { capturePage, documentUrl, viewport } from "./capture-page.js";
 import { createBrowserRouterAdapter } from "./browser-router.js";
-import { createProjectCode, projectFile, sourceLocation } from "./project-code.js";
-import { analyzeCalls } from "./call-graph.js";
-import { resolveHookHandler } from "./state-calls.js";
+import { createElementAnalyzer } from "./analyze-elements.js";
 import type { AnalysisRun, ObservedTransition, Screen } from "./result.js";
 
 type CaptureOptions = {
@@ -43,7 +41,8 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
       const failures: Error[] = [];
       const screens: Screen[] = [];
       const groupedScreens = new Map<string, Screen>();
-      let projectCode: ReturnType<typeof createProjectCode> | undefined;
+      const analyzeElements = createElementAnalyzer(projectPath);
+      const transitions: ObservedTransition[] = [];
 
       // 새 링크는 대기열 뒤에 추가한다. 이미 방문했거나 대기 중이면 다시 열지 않는다.
       for (const [key, requested] of queue) {
@@ -61,19 +60,9 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         const endpoint = { screenId: previous?.id ?? `screen-${number}`, instanceId: `instance-${number}`, stateId: "initial" };
 
         await writeFile(join(directory, file), image);
-        const elements = visit.elements.map(({ token, ...element }) => {
-          if (!token) return { ...element, reason: "Element is not instrumented." };
-          projectCode ??= createProjectCode(projectPath);
-          const mapping = projectCode.lookup(token);
-          if (!mapping) return { ...element, reason: "Instrumented source could not be verified." };
-          const resolved = mapping.handler ? undefined : resolveHookHandler(projectCode.checker, mapping.handlerDeclaration);
-          const origin = resolved && projectFile(projectPath, resolved.hook.getSourceFile().fileName) &&
-            projectFile(projectPath, resolved.handler.getSourceFile().fileName) ? resolved : undefined;
-          const fn = origin?.handler ?? (mapping.handler ? mapping.function : undefined);
-          return { ...element, source: mapping.source, handler: fn ? sourceLocation(projectPath, fn) : undefined,
-            callGraph: fn ? analyzeCalls(projectPath, projectCode.checker, fn, origin) : undefined };
-        });
-        const instance = {
+        const analyzed = analyzeElements(visit.elements);
+        const elements = analyzed.map(({ action, ...element }) => element);
+        const instance: Screen["instances"][number] = {
           id: endpoint.instanceId,
           url: url.href,
           params: route.status === "matched" ? route.params : undefined,
@@ -103,10 +92,25 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           const destination = documentUrl(link).href;
           if (!queue.has(destination)) queue.set(destination, link);
         }
+        for (const { action, name } of analyzed) {
+          if (!action) continue;
+          const replay = await capturePage(browser, requested, projectPath, [action]);
+          if (!replay.ok || replay.url.href !== url.href) {
+            const element = elements.find(({ id }) => id === action.id);
+            if (element) element.skip = replay.ok ? "The action left its verified screen." : replay.error.message;
+            continue;
+          }
+          const stateId = "state-" + instance.states.length;
+          const stateFile = `captures/screen-${number}-${stateId}.png`;
+          await writeFile(join(directory, stateFile), replay.image);
+          instance.states.push({ id: stateId, label: name, url: replay.url.href,
+            capture: { kind: "viewport", file: stateFile, ...viewport, capturedAt: replay.capturedAt },
+            elements: analyzeElements(replay.elements).map(({ action, ...element }) => element) });
+          transitions.push({ from: endpoint, to: { ...endpoint, stateId }, trigger: "element-click", elementId: action.id });
+        }
       }
 
       if (!screens.length) throw new Error(failures.map((failure) => failure.message).join("\n"));
-      const transitions: ObservedTransition[] = [];
       // 대상이 시작 URL이었거나 먼저 방문됐어도 양쪽 캡처가 있으면 방향을 보존한다.
       for (const visit of captured.values()) {
         for (const link of visit.links) {

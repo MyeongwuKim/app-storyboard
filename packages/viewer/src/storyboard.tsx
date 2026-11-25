@@ -51,12 +51,13 @@ function initialState(screen: Screen) {
 
 type ScreenState = Screen["instances"][number]["states"][number];
 
-function CaptureDetail({ screen, state, instance, open, links }: {
+function CaptureDetail({ screen, state, instance, open, links, actions }: {
   screen?: Screen;
   state?: ScreenState;
   instance?: Screen["instances"][number];
   open: (endpoint: TransitionEndpoint) => void;
   links: Map<string, TransitionEndpoint>;
+  actions: Map<string, TransitionEndpoint>;
 }) {
   if (!screen || !state || !instance) {
     return (
@@ -68,6 +69,8 @@ function CaptureDetail({ screen, state, instance, open, links }: {
   }
   const { capture, url } = state;
   const destination = (element: ScreenElement) => {
+    const action = actions.get(element.id);
+    if (action) return action;
     if (!element.href) return;
     const target = new URL(element.href);
     target.hash = "";
@@ -91,11 +94,21 @@ function CaptureDetail({ screen, state, instance, open, links }: {
         </ul>
       )}
       {Object.entries(instance.params ?? {}).map(([name, value]) => <p className="capture-url" key={name}>{name} = {value}</p>)}
+      {instance.states.length > 1 && (
+        <ul className="instance-list" aria-label="Instance states">
+          {instance.states.map((item) => (
+            <li key={item.id}><button type="button" aria-pressed={item.id === state.id}
+              onClick={() => open({ screenId: screen.id, instanceId: instance.id, stateId: item.id })}>
+              {item.label ?? "Initial"}
+            </button></li>
+          ))}
+        </ul>
+      )}
       <CaptureInspector key={state.capture.file} capture={capture} title={screen.title} elements={state.elements ?? []}
         canFollow={(element) => Boolean(destination(element))}
         follow={(element) => { const next = destination(element); if (next) open(next); }} />
       <dl className="capture-meta">
-        <div><dt>State</dt><dd>Initial</dd></div>
+        <div><dt>State</dt><dd>{state.label ?? "Initial"}</dd></div>
         <div><dt>Viewport</dt><dd>{capture.width} × {capture.height}</dd></div>
       </dl>
     </aside>
@@ -109,10 +122,15 @@ export function Storyboard({ run }: { run: AnalysisRun }) {
   const selectedInstance = selected?.instances.find((instance) => instance.id === destination?.instanceId);
   const selectedState = selectedInstance?.states.find((state) => state.id === destination?.stateId);
   const links = new Map<string, TransitionEndpoint>();
+  const actions = new Map<string, TransitionEndpoint>();
   for (const transition of run.transitions) {
-    const { from, to, trigger } = transition;
-    if (trigger !== "direct-url" || from.screenId !== destination?.screenId ||
+    const { from, to, trigger, elementId } = transition;
+    if (from.screenId !== destination?.screenId ||
         from.instanceId !== destination.instanceId || from.stateId !== destination.stateId) continue;
+    if (trigger === "element-click") {
+      if (elementId) actions.set(elementId, to);
+      continue;
+    }
     const target = run.screens.find(({ id }) => id === to.screenId)?.instances.find(({ id }) => id === to.instanceId);
     const url = target?.states.find(({ id }) => id === to.stateId)?.url;
     if (url) {
@@ -164,7 +182,7 @@ export function Storyboard({ run }: { run: AnalysisRun }) {
             <Controls showInteractive={false} position="bottom-right" />
           </ReactFlow>
         </section>
-        <CaptureDetail screen={selected} state={selectedState} instance={selectedInstance} open={setDestination} links={links} />
+        <CaptureDetail screen={selected} state={selectedState} instance={selectedInstance} open={setDestination} links={links} actions={actions} />
       </div>
     </main>
   );

@@ -90,9 +90,10 @@ test("captures one real screen and reopens it after Vite shuts down", { timeout:
   assert.equal(configuredRun.projectPath, project);
 
   await vite.close();
+  await new Promise((resolve) => outside.close(resolve));
   await assert.rejects(
-    exec(process.execPath, [cli, "analyze", "--server-url", serverUrl, "--output", temporary]),
-    (error) => error.code === 1 && error.stderr.includes(serverUrl) && /ECONNREFUSED|ERR_CONNECTION_REFUSED/.test(error.stderr),
+    exec(process.execPath, [cli, "analyze", "--server-url", outsideUrl, "--output", temporary]),
+    (error) => error.code === 1 && error.stderr.includes(outsideUrl) && /ECONNREFUSED|ERR_CONNECTION_REFUSED/.test(error.stderr),
   );
 
   // 01번에서 저장한 형식도 새 뷰어에서 열 수 있어야 한다.
