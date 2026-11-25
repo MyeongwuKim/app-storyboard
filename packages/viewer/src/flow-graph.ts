@@ -11,7 +11,7 @@ export type TransitionEdge = Edge<{ destination: TransitionEndpoint }>;
  */
 export function buildFlowGraph(run: AnalysisRun, open: (destination: TransitionEndpoint) => void) {
   const screens = new Map(run.screens.map((screen) => [screen.id, screen]));
-  const transitions = run.transitions;
+  const transitions = run.transitions.filter(({ from, to }) => from.screenId !== to.screenId);
   const connected = new Set(transitions.flatMap(({ from, to }) => [from.screenId, to.screenId]));
   const ordered = [...run.screens.filter(({ id }) => connected.has(id)), ...run.screens.filter(({ id }) => !connected.has(id))];
   const columns = Math.min(2, ordered.length);

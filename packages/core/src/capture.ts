@@ -41,12 +41,15 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
       const failures: Error[] = [];
       const screens: Screen[] = [];
       const groupedScreens = new Map<string, Screen>();
-      const analyzeElements = createElementAnalyzer(projectPath);
+      const analyzeElements = createElementAnalyzer(projectPath, (url) => router.match(url).status === "matched");
       const transitions: ObservedTransition[] = [];
+      const clickedRoutes: { from: ObservedTransition["from"]; key: string; elementId: string }[] = [];
+      const observedRoutes = new Map<string, Awaited<ReturnType<typeof capturePage>>>();
 
       // 새 링크는 대기열 뒤에 추가한다. 이미 방문했거나 대기 중이면 다시 열지 않는다.
       for (const [key, requested] of queue) {
-        const visit = await capturePage(browser, requested, projectPath);
+        const visit = observedRoutes.get(key) ?? await capturePage(browser, requested, projectPath);
+        observedRoutes.delete(key);
         if (!visit.ok) {
           failures.push(visit.error);
           continue;
@@ -60,7 +63,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         const endpoint = { screenId: previous?.id ?? `screen-${number}`, instanceId: `instance-${number}`, stateId: "initial" };
 
         await writeFile(join(directory, file), image);
-        const analyzed = analyzeElements(visit.elements);
+        const analyzed = analyzeElements(visit.elements, url);
         const elements = analyzed.map(({ action, ...element }) => element);
         const instance: Screen["instances"][number] = {
           id: endpoint.instanceId,
@@ -95,9 +98,16 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         for (const { action, name } of analyzed) {
           if (!action) continue;
           const replay = await capturePage(browser, requested, projectPath, [action]);
-          if (!replay.ok || replay.url.href !== url.href) {
+          if (!replay.ok || replay.url.href !== (action.expectedUrl ?? url.href)) {
             const element = elements.find(({ id }) => id === action.id);
             if (element) element.skip = replay.ok ? "The action left its verified screen." : replay.error.message;
+            continue;
+          }
+          if (action.expectedUrl) {
+            const destination = documentUrl(replay.url).href;
+            if (!queue.has(destination)) queue.set(destination, replay.url);
+            if (!captured.has(destination)) observedRoutes.set(destination, replay);
+            clickedRoutes.push({ from: endpoint, key: destination, elementId: action.id });
             continue;
           }
           const stateId = "state-" + instance.states.length;
@@ -105,7 +115,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           await writeFile(join(directory, stateFile), replay.image);
           instance.states.push({ id: stateId, label: name, url: replay.url.href,
             capture: { kind: "viewport", file: stateFile, ...viewport, capturedAt: replay.capturedAt },
-            elements: analyzeElements(replay.elements).map(({ action, ...element }) => element) });
+            elements: analyzeElements(replay.elements, replay.url).map(({ action, ...element }) => element) });
           transitions.push({ from: endpoint, to: { ...endpoint, stateId }, trigger: "element-click", elementId: action.id });
         }
       }
@@ -117,6 +127,10 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           const destination = captured.get(documentUrl(link).href);
           if (destination) transitions.push({ from: visit.endpoint, to: destination.endpoint, trigger: "direct-url" });
         }
+      }
+      for (const { from, key, elementId } of clickedRoutes) {
+        const to = captured.get(key)?.endpoint;
+        if (to) transitions.push({ from, to, trigger: "element-click", elementId });
       }
 
       const run: AnalysisRun = {

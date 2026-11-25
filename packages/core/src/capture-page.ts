@@ -5,6 +5,7 @@ import { sourceAttribute } from "./source-id.js";
 
 export const viewport = { width: 1440, height: 900 };
 const pageTimeout = 15_000;
+export type BrowserAction = { id: string; token: string; expectedUrl?: string };
 
 /** 같은 문서 내 앵커 위치를 탐색 주소와 분리한다. 쿼리는 그대로 유지한다. */
 export function documentUrl(url: URL) {
@@ -31,7 +32,7 @@ async function internalLinks(page: Page, origin: string, current: URL): Promise<
 }
 
 /** 격리된 브라우저 컨텍스트로 화면을 열고 캡처한다. 링크는 실행 없이 DOM에서 읽는다. */
-export async function capturePage(browser: Browser, startUrl: URL, projectPath: string, actions: { id: string; token: string }[] = []) {
+export async function capturePage(browser: Browser, startUrl: URL, projectPath: string, actions: BrowserAction[] = []) {
   const context = await browser.newContext({ viewport, serviceWorkers: "block", acceptDownloads: false });
   try {
     const page = await context.newPage();
@@ -46,10 +47,13 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
       await page.locator("body").waitFor({ state: "visible", timeout: pageTimeout });
       for (const action of actions) {
         const replay = (await captureElements(page)).find((element) => element.id === action.id);
-        if (replay?.token !== action.token || replay.blocked || !replay.candidate) throw new Error("The action could not be reproduced safely.");
+        if (replay?.token !== action.token || replay.blocked || !replay.nativeButton || (!replay.candidate && !action.expectedUrl)) {
+          throw new Error("The action could not be reproduced safely.");
+        }
         const target = page.locator(elementSelector).nth(Number(action.id.slice("element-".length)) - 1);
         if (await target.getAttribute(sourceAttribute) !== action.token) throw new Error("The action element changed.");
         await target.click({ timeout: 2000 });
+        if (action.expectedUrl) await page.waitForURL(action.expectedUrl, { timeout: 2000 });
       }
       const image = await page.screenshot({ type: "png", timeout: pageTimeout });
       const capturedAt = new Date().toISOString();

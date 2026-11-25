@@ -75,7 +75,8 @@ export function renderRisk(checker: ts.TypeChecker, sources: readonly ts.SourceF
       const bootstrap = ts.isPropertyAccessExpression(e) && e.name.text === "render" && ts.isCallExpression(e.expression) &&
         importedName(checker, e.expression.expression, ["react-dom/client"]) === "createRoot";
       const approved = importedName(checker, e, ["react"]) === "useState" ||
-        importedName(checker, e, ["react-dom/client"]) === "createRoot";
+        importedName(checker, e, ["react-dom/client"]) === "createRoot" ||
+        importedName(checker, e, ["react-router", "react-router-dom"]) === "useNavigate";
       if (!domRoot && !bootstrap && !approved) reason = "A render call or effect cannot be proven safe: " + e.getText();
     }
     ts.forEachChild(node, inspect);
