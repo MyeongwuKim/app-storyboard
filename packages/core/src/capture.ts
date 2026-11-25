@@ -2,9 +2,10 @@ import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { capturePage, documentUrl, viewport } from "./capture-page.js";
+import type { BrowserAction } from "./capture-page.js";
 import { createBrowserRouterAdapter } from "./browser-router.js";
 import { createElementAnalyzer } from "./analyze-elements.js";
-import type { AnalysisRun, ObservedTransition, Screen } from "./result.js";
+import type { AnalysisRun, ObservedTransition, Screen, ScreenElement } from "./result.js";
 
 type CaptureOptions = {
   projectPath: string;
@@ -45,6 +46,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
       const transitions: ObservedTransition[] = [];
       const clickedRoutes: { from: ObservedTransition["from"]; key: string; elementId: string }[] = [];
       const observedRoutes = new Map<string, Awaited<ReturnType<typeof capturePage>>>();
+      const stateVisits: CapturedVisit[] = [];
 
       // 새 링크는 대기열 뒤에 추가한다. 이미 방문했거나 대기 중이면 다시 열지 않는다.
       for (const [key, requested] of queue) {
@@ -73,6 +75,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           states: [{
             id: endpoint.stateId,
             url: url.href,
+            fingerprint: visit.fingerprint,
             capture: { kind: "viewport" as const, file, ...viewport, capturedAt: visit.capturedAt },
             elements,
           }],
@@ -95,34 +98,59 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           const destination = documentUrl(link).href;
           if (!queue.has(destination)) queue.set(destination, link);
         }
-        for (const { action, name } of analyzed) {
-          if (!action) continue;
-          const replay = await capturePage(browser, requested, projectPath, [action]);
-          if (!replay.ok || replay.url.href !== (action.expectedUrl ?? url.href)) {
-            const element = elements.find(({ id }) => id === action.id);
-            if (element) element.skip = replay.ok ? "The action left its verified screen." : replay.error.message;
-            continue;
+        const states = new Map([[visit.fingerprint, endpoint]]);
+        const branches: { endpoint: ObservedTransition["from"]; fingerprint: string; actions: BrowserAction[];
+          analyzed: typeof analyzed; elements: ScreenElement[] }[] = [
+          { endpoint, fingerprint: visit.fingerprint, actions: [], analyzed, elements },
+        ];
+        for (const branch of branches) {
+          for (const { action, name } of branch.analyzed) {
+            if (!action || (!action.expectedUrl && branch.actions.length >= 2)) continue;
+            const actions = [...branch.actions, { ...action, before: branch.fingerprint }];
+            const replay = await capturePage(browser, requested, projectPath, actions);
+            if (!replay.ok || replay.url.href !== (action.expectedUrl ?? url.href)) {
+              const element = branch.elements.find(({ id }) => id === action.id);
+              if (element) element.skip = replay.ok ? "The action left its verified screen." : replay.error.message;
+              continue;
+            }
+            if (action.expectedUrl) {
+              const destination = documentUrl(replay.url).href;
+              if (!queue.has(destination)) queue.set(destination, replay.url);
+              if (!captured.has(destination)) observedRoutes.set(destination, replay);
+              clickedRoutes.push({ from: branch.endpoint, key: destination, elementId: action.id });
+              continue;
+            }
+            const existing = states.get(replay.fingerprint);
+            if (existing) {
+              if (existing.stateId !== branch.endpoint.stateId) {
+                transitions.push({ from: branch.endpoint, to: existing, trigger: "element-click", elementId: action.id });
+              }
+              continue;
+            }
+            const stateId = "state-" + instance.states.length;
+            const stateFile = `captures/screen-${number}-${stateId}.png`;
+            const stateEndpoint = { ...endpoint, stateId };
+            const stateAnalysis = analyzeElements(replay.elements, replay.url);
+            const stateElements = stateAnalysis.map(({ action, ...element }) => element);
+            await writeFile(join(directory, stateFile), replay.image);
+            instance.states.push({ id: stateId, label: name, url: replay.url.href, fingerprint: replay.fingerprint,
+              capture: { kind: "viewport", file: stateFile, ...viewport, capturedAt: replay.capturedAt },
+              elements: stateElements });
+            states.set(replay.fingerprint, stateEndpoint);
+            branches.push({ endpoint: stateEndpoint, fingerprint: replay.fingerprint, actions, analyzed: stateAnalysis, elements: stateElements });
+            transitions.push({ from: branch.endpoint, to: stateEndpoint, trigger: "element-click", elementId: action.id });
+            stateVisits.push({ endpoint: stateEndpoint, links: replay.links });
+            for (const link of replay.links) {
+              const destination = documentUrl(link).href;
+              if (!queue.has(destination)) queue.set(destination, link);
+            }
           }
-          if (action.expectedUrl) {
-            const destination = documentUrl(replay.url).href;
-            if (!queue.has(destination)) queue.set(destination, replay.url);
-            if (!captured.has(destination)) observedRoutes.set(destination, replay);
-            clickedRoutes.push({ from: endpoint, key: destination, elementId: action.id });
-            continue;
-          }
-          const stateId = "state-" + instance.states.length;
-          const stateFile = `captures/screen-${number}-${stateId}.png`;
-          await writeFile(join(directory, stateFile), replay.image);
-          instance.states.push({ id: stateId, label: name, url: replay.url.href,
-            capture: { kind: "viewport", file: stateFile, ...viewport, capturedAt: replay.capturedAt },
-            elements: analyzeElements(replay.elements, replay.url).map(({ action, ...element }) => element) });
-          transitions.push({ from: endpoint, to: { ...endpoint, stateId }, trigger: "element-click", elementId: action.id });
         }
       }
 
       if (!screens.length) throw new Error(failures.map((failure) => failure.message).join("\n"));
       // 대상이 시작 URL이었거나 먼저 방문됐어도 양쪽 캡처가 있으면 방향을 보존한다.
-      for (const visit of captured.values()) {
+      for (const visit of [...captured.values(), ...stateVisits]) {
         for (const link of visit.links) {
           const destination = captured.get(documentUrl(link).href);
           if (destination) transitions.push({ from: visit.endpoint, to: destination.endpoint, trigger: "direct-url" });

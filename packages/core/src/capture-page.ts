@@ -2,10 +2,11 @@ import type { Browser, Page } from "playwright";
 import { restrictCaptureRequests } from "./request-policy.js";
 import { captureElements, elementSelector } from "./capture-elements.js";
 import { sourceAttribute } from "./source-id.js";
+import { stateFingerprint } from "./state-fingerprint.js";
 
 export const viewport = { width: 1440, height: 900 };
 const pageTimeout = 15_000;
-export type BrowserAction = { id: string; token: string; expectedUrl?: string };
+export type BrowserAction = { id: string; token: string; expectedUrl?: string; before?: string };
 
 /** 같은 문서 내 앵커 위치를 탐색 주소와 분리한다. 쿼리는 그대로 유지한다. */
 export function documentUrl(url: URL) {
@@ -46,6 +47,9 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
       }
       await page.locator("body").waitFor({ state: "visible", timeout: pageTimeout });
       for (const action of actions) {
+        if (action.before && await stateFingerprint(page) !== action.before) {
+          throw new Error("The action's starting state could not be reproduced.");
+        }
         const replay = (await captureElements(page)).find((element) => element.id === action.id);
         if (replay?.token !== action.token || replay.blocked || !replay.nativeButton || (!replay.candidate && !action.expectedUrl)) {
           throw new Error("The action could not be reproduced safely.");
@@ -61,7 +65,8 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
       const title = (await page.title()).trim();
       const links = await internalLinks(page, startUrl.origin, url);
       const elements = await captureElements(page);
-      return { ok: true, url, title, image, links, elements, capturedAt } as const;
+      const fingerprint = await stateFingerprint(page);
+      return { ok: true, url, title, image, links, elements, fingerprint, capturedAt } as const;
     } catch (error) {
       const reason = getDocumentError() ?? error;
       const message = reason instanceof Error ? reason.message : String(reason);

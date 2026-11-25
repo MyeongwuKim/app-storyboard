@@ -50,6 +50,7 @@ const screenElementSchema = z.object({
 const stateSchema = z.object({
   id: z.string(),
   label: z.string().optional(),
+  fingerprint: z.string().optional(),
   url: z.url(),
   capture: captureSchema,
   elements: z.array(screenElementSchema).optional(),
