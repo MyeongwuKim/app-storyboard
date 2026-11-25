@@ -88,6 +88,8 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         }
 
         const { url, title, links } = visit;
+        if (visit.partialCollection) diagnostics.push({ url: url.href,
+          message: "The DOM exposes only part of the list. Unrendered items were not collected by bounded scrolling." });
         const number = captured.size + 1;
         const file = `captures/screen-${number}.png`;
         const route = router.match(url);

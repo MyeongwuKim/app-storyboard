@@ -1,6 +1,6 @@
 import type { Browser, Page } from "playwright";
 import { restrictCaptureRequests } from "./request-policy.js";
-import { captureElements, elementSelector } from "./capture-elements.js";
+import { captureElements, elementSelector, partialCollection } from "./capture-elements.js";
 import { sourceAttribute } from "./source-id.js";
 import { stateFingerprint } from "./state-fingerprint.js";
 import type { NetworkSettings, Viewport } from "./result.js";
@@ -68,8 +68,20 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
         }
         const target = page.locator(elementSelector).nth(Number(action.id.slice("element-".length)) - 1);
         if (await target.getAttribute(sourceAttribute) !== action.token) throw new Error("The action element changed.");
+        const originalScroll = replay.offscreen ? await page.evaluate(() => [scrollX, scrollY] as const) : undefined;
+        if (originalScroll) {
+          await target.scrollIntoViewIfNeeded({ timeout: timeout(2000) });
+          const revealed = (await captureElements(page)).find((element) => element.id === action.id);
+          if (revealed?.token !== action.token || revealed.offscreen || revealed.blocked ||
+              (action.before && await stateFingerprint(page) !== action.before)) {
+            throw new Error("Bounded scrolling changed the action or revealed additional content.");
+          }
+        }
         await target.click({ timeout: timeout(2000) });
         if (action.expectedUrl) await page.waitForURL(action.expectedUrl, { timeout: timeout(2000) });
+        if (originalScroll && !action.expectedUrl) {
+          await page.evaluate(([left, top]) => window.scrollTo({ left, top, behavior: "instant" }), originalScroll);
+        }
       }
       const image = await page.screenshot({ type: "png", timeout: timeout(pageTimeout) });
       const capturedAt = new Date().toISOString();
@@ -80,7 +92,8 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
       const fingerprint = await stateFingerprint(page);
       const longPage = await page.evaluate(() => document.documentElement.scrollHeight > innerHeight);
       const fullImage = longPage ? await page.screenshot({ type: "png", fullPage: true, scale: "css", timeout: timeout(pageTimeout) }) : undefined;
-      return { ok: true, url, title, image, fullImage, links, elements, fingerprint, capturedAt, network: policy.snapshot() } as const;
+      return { ok: true, url, title, image, fullImage, links, elements, fingerprint, capturedAt,
+        partialCollection: await partialCollection(page), network: policy.snapshot() } as const;
     } catch (error) {
       const reason = policy.getDocumentError() ?? error;
       const message = reason instanceof Error ? reason.message : String(reason);

@@ -3,7 +3,18 @@ import type { ScreenElement } from "./result.js";
 import { sourceAttribute } from "./source-id.js";
 export const elementSelector = 'a[href],button,input[type=submit],input[type=button],summary,[role=button],[role=tab]';
 
-type BrowserElement = ScreenElement & { token?: string; candidate?: "tab" | "dialog" | "accordion"; nativeButton: boolean; blocked?: string };
+type BrowserElement = ScreenElement & { token?: string; candidate?: "tab" | "dialog" | "accordion"; nativeButton: boolean;
+  offscreen: boolean; blocked?: string };
+
+/** DOM이 일부만 노출한 목록이 확인되면 그 근거를 수집한다. 목록 전체를 스크롤해 추측하지 않는다. */
+export async function partialCollection(page: Page) {
+  return page.evaluate(() => [...document.querySelectorAll("[aria-rowcount],[aria-setsize]")].some((element) => {
+    if (element.hasAttribute("aria-rowcount")) {
+      return Number(element.getAttribute("aria-rowcount")) > element.querySelectorAll('[role="row"],tr').length;
+    }
+    return Number(element.getAttribute("aria-setsize")) > (element.parentElement?.children.length ?? 0);
+  }));
+}
 
 /** 캡처의 요소 인스턴스를 DOM 순서대로 수집한다. JSX 검증은 분석 프로세스에서 수행한다. */
 export async function captureElements(page: Page): Promise<BrowserElement[]> {
@@ -11,6 +22,7 @@ export async function captureElements(page: Page): Promise<BrowserElement[]> {
     nodes.map((element, index) => {
       const { x, y, width, height } = element.getBoundingClientRect();
       const visible = width > 0 && height > 0 && getComputedStyle(element).visibility === "visible";
+      const offscreen = visible && (x < 0 || y < 0 || x + width > innerWidth || y + height > innerHeight);
       const nativeButton = element instanceof HTMLButtonElement && !element.disabled && !element.form;
       const candidate = nativeButton && element.getAttribute("role") === "tab" ? "tab" as const :
         nativeButton && element.getAttribute("aria-haspopup") === "dialog" ? "dialog" as const :
@@ -25,8 +37,9 @@ export async function captureElements(page: Page): Promise<BrowserElement[]> {
           break;
         }
       }
-      if (nativeButton && (!visible || x < 0 || y < 0 || x + width > innerWidth || y + height > innerHeight)) {
-        blocked = "The action is outside the viewport.";
+      if (nativeButton && (!visible || (offscreen && (fullPositionReason || width > innerWidth || height > innerHeight ||
+          element.closest("[aria-rowcount],[aria-setsize]"))))) {
+        blocked = "The action cannot be reached by bounded document scrolling.";
       }
       if (nativeButton && [...document.scripts].some((script) => !script.src && ["", "module", "text/javascript"].includes(script.type))) {
         blocked = "An inline script cannot be verified.";
@@ -46,6 +59,7 @@ export async function captureElements(page: Page): Promise<BrowserElement[]> {
         fullPositionReason,
         candidate,
         nativeButton,
+        offscreen,
         blocked,
       };
     }), sourceAttribute);

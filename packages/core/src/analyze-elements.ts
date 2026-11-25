@@ -12,7 +12,7 @@ export function createElementAnalyzer(root: string, isKnownRoute: (url: URL) => 
   let risk: string | undefined;
   let checked = false;
 
-  return (elements: Awaited<ReturnType<typeof captureElements>>, url: URL) => elements.map(({ token, candidate, blocked, nativeButton, ...element }) => {
+  return (elements: Awaited<ReturnType<typeof captureElements>>, url: URL) => elements.map(({ token, candidate, blocked, nativeButton, offscreen, ...element }) => {
     if (!token) return { ...element, reason: "Element is not instrumented.", action: undefined };
     project ??= createProjectCode(root);
     const mapping = project.lookup(token);
