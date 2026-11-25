@@ -14,8 +14,9 @@ function CodeExcerpt({ heading, location }: { heading: string; location?: Source
 }
 
 /** 캡처 위 선택 영역과 요소 목록을 동기화한다. Flow 모드는 관찰된 결과만 연다. */
-export function CaptureInspector({ capture, title, elements, canFollow, follow }: {
+export function CaptureInspector({ capture: viewport, fullCapture, title, elements, canFollow, follow }: {
   capture: Capture;
+  fullCapture?: Capture;
   title: string;
   elements: ScreenElement[];
   canFollow: (element: ScreenElement) => boolean;
@@ -24,6 +25,8 @@ export function CaptureInspector({ capture, title, elements, canFollow, follow }
   const [selectedId, setSelectedId] = useState<string>();
   const [mode, setMode] = useState<"inspect" | "flow">("inspect");
   const [zoom, setZoom] = useState(100);
+  const [full, setFull] = useState(false);
+  const capture = full && fullCapture ? fullCapture : viewport;
   const selected = elements.find((element) => element.id === selectedId);
   const enabled = (element: ScreenElement) => mode === "inspect" || canFollow(element);
   const activate = (element: ScreenElement) => {
@@ -32,8 +35,12 @@ export function CaptureInspector({ capture, title, elements, canFollow, follow }
   };
   return (
     <>
-      {!!elements.length && (
+      {(!!elements.length || fullCapture) && (
         <div className="capture-tools">
+          {fullCapture && <>
+            <button type="button" aria-pressed={!full} onClick={() => setFull(false)}>Viewport</button>
+            <button type="button" aria-pressed={full} onClick={() => setFull(true)}>Full page</button>
+          </>}
           <button type="button" aria-pressed={mode === "inspect"} onClick={() => setMode("inspect")}>Elements</button>
           <button type="button" aria-pressed={mode === "flow"} onClick={() => setMode("flow")}>Flow</button>
           <label>Zoom <input type="range" min="100" max="200" step="25" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label>
@@ -43,8 +50,9 @@ export function CaptureInspector({ capture, title, elements, canFollow, follow }
         <div className="capture-image" style={{ width: zoom + "%" }}>
           <img src={"/" + capture.file} width={capture.width} height={capture.height} alt={"Full capture of " + title} />
           {elements.map((element) => {
-            if (!element.bounds || !enabled(element)) return null;
-            const { x, y, width, height } = element.bounds;
+            const position = full ? element.fullBounds : element.bounds;
+            if (!position || !enabled(element)) return null;
+            const { x, y, width, height } = position;
             const left = Math.max(0, x);
             const top = Math.max(0, y);
             const right = Math.min(capture.width, x + width);
@@ -73,6 +81,7 @@ export function CaptureInspector({ capture, title, elements, canFollow, follow }
         <>
           {selected.reason && <p>{selected.reason}</p>}
           {selected.skip && <p>{selected.skip}</p>}
+          {full && selected.fullPositionReason && <p>{selected.fullPositionReason}</p>}
           <CodeExcerpt heading="JSX" location={selected.source} />
           <CodeExcerpt heading="Event handler" location={selected.handler} />
           {selected.callGraph && <CallRelations graph={selected.callGraph} />}

@@ -24,7 +24,8 @@ export async function serveStoryboard(directory: string) {
   const run = await readRun(directory);
   const index = await readFile(join(webDirectory, "index.html"), "utf8");
   const captureFiles = new Set(run.screens.flatMap((screen) =>
-    screen.instances.flatMap((instance) => instance.states.map((state) => "/" + state.capture.file))
+    screen.instances.flatMap((instance) => instance.states.flatMap((state) =>
+      ["/" + state.capture.file, ...(state.fullCapture ? ["/" + state.fullCapture.file] : [])]))
   ));
   const host = "127.0.0.1";
   const server = createServer(async (request, response) => {

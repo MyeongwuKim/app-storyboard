@@ -1,11 +1,11 @@
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { capturePage, documentUrl, viewport } from "./capture-page.js";
+import { capturePage, documentUrl } from "./capture-page.js";
 import type { BrowserAction } from "./capture-page.js";
 import { createBrowserRouterAdapter } from "./browser-router.js";
 import { createElementAnalyzer } from "./analyze-elements.js";
-import type { AnalysisRun, ExplorationLimits, NetworkSettings, ObservedTransition, Screen, ScreenElement } from "./result.js";
+import type { AnalysisRun, Capture, ExplorationLimits, NetworkSettings, ObservedTransition, Screen, ScreenElement, Viewport } from "./result.js";
 
 type CaptureOptions = {
   projectPath: string;
@@ -14,6 +14,7 @@ type CaptureOptions = {
   limits: ExplorationLimits;
   screenQueryKeys: string[];
   network: NetworkSettings;
+  viewport: Viewport;
 };
 
 type CapturedVisit = {
@@ -25,7 +26,7 @@ type CapturedVisit = {
  * 각 문서에서 처음 발견한 URL로 탐색하고, 캡처에 성공한 두 상태 사이의 전이를 저장한다.
  * 일부 방문이 실패하면 결과 경로와 실패 목록을 반환한다. 성공한 캡처가 없으면 오류로 종료한다.
  */
-export async function captureStoryboard({ projectPath, startUrls, outputDirectory, limits, screenQueryKeys, network }: CaptureOptions) {
+export async function captureStoryboard({ projectPath, startUrls, outputDirectory, limits, screenQueryKeys, network, viewport }: CaptureOptions) {
   const queue = new Map<string, URL>();
   const observedUrls = new Map<string, Set<string>>();
   function enqueue(url: URL) {
@@ -47,6 +48,18 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
     const directory = await mkdtemp(join(outputDirectory, "run-"));
     try {
       await mkdir(join(directory, "captures"));
+      async function saveCapture(file: string, visit: Extract<Awaited<ReturnType<typeof capturePage>>, { ok: true }>) {
+        await writeFile(join(directory, file), visit.image);
+        const capture: Capture = { kind: "viewport", file, ...viewport, capturedAt: visit.capturedAt };
+        let fullCapture: Capture | undefined;
+        if (visit.fullImage) {
+          const fullFile = file.replace(/\.png$/, "-full.png");
+          await writeFile(join(directory, fullFile), visit.fullImage);
+          fullCapture = { kind: "full-page", file: fullFile, width: visit.fullImage.readUInt32BE(16),
+            height: visit.fullImage.readUInt32BE(20), capturedAt: visit.capturedAt };
+        }
+        return { capture, fullCapture };
+      }
       const captured = new Map<string, CapturedVisit>();
       const failures: Error[] = [];
       const screens: Screen[] = [];
@@ -66,7 +79,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           diagnostics.push({ url: requested.href, message: limit + " reached before visiting this URL." });
           continue;
         }
-        const visit = observedRoutes.get(key) ?? await capturePage(browser, requested, projectPath, network, [], deadline);
+        const visit = observedRoutes.get(key) ?? await capturePage(browser, requested, projectPath, network, viewport, [], deadline);
         observedRoutes.delete(key);
         if (!visit.ok) {
           failures.push(visit.error);
@@ -74,7 +87,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           continue;
         }
 
-        const { url, title, image, links } = visit;
+        const { url, title, links } = visit;
         const number = captured.size + 1;
         const file = `captures/screen-${number}.png`;
         const route = router.match(url);
@@ -101,7 +114,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         if (priorState) continue;
         nodeCount += addedNodes;
 
-        await writeFile(join(directory, file), image);
+        const captures = await saveCapture(file, visit);
         const analyzed = analyzeElements(visit.elements, url);
         const elements = analyzed.map(({ action, ...element }) => element);
         const instance: Screen["instances"][number] = priorInstance ?? {
@@ -116,7 +129,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
             url: url.href,
             label: priorInstance ? url.search || url.pathname : undefined,
             fingerprint: visit.fingerprint,
-            capture: { kind: "viewport" as const, file, ...viewport, capturedAt: visit.capturedAt },
+            ...captures,
             elements,
             network: visit.network,
         });
@@ -156,7 +169,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
               continue;
             }
             const actions = [...branch.actions, { ...action, before: branch.fingerprint }];
-            const replay = await capturePage(browser, requested, projectPath, network, actions, deadline);
+            const replay = await capturePage(browser, requested, projectPath, network, viewport, actions, deadline);
             if (!replay.ok || replay.url.href !== (action.expectedUrl ?? url.href)) {
               if (element) element.skip = replay.ok ? "The action left its verified screen." : replay.error.message;
               continue;
@@ -182,9 +195,9 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
             const stateEndpoint = { ...endpoint, stateId };
             const stateAnalysis = analyzeElements(replay.elements, replay.url);
             const stateElements = stateAnalysis.map(({ action, ...element }) => element);
-            await writeFile(join(directory, stateFile), replay.image);
+            const captures = await saveCapture(stateFile, replay);
             instance.states.push({ id: stateId, label: name, url: replay.url.href, fingerprint: replay.fingerprint,
-              capture: { kind: "viewport", file: stateFile, ...viewport, capturedAt: replay.capturedAt },
+              ...captures,
               elements: stateElements, network: replay.network });
             states.set(replay.fingerprint, stateEndpoint);
             branches.push({ endpoint: stateEndpoint, fingerprint: replay.fingerprint, actions, analyzed: stateAnalysis, elements: stateElements });

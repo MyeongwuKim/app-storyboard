@@ -3,9 +3,8 @@ import { restrictCaptureRequests } from "./request-policy.js";
 import { captureElements, elementSelector } from "./capture-elements.js";
 import { sourceAttribute } from "./source-id.js";
 import { stateFingerprint } from "./state-fingerprint.js";
-import type { NetworkSettings } from "./result.js";
+import type { NetworkSettings, Viewport } from "./result.js";
 
-export const viewport = { width: 1440, height: 900 };
 const pageTimeout = 15_000;
 export type BrowserAction = { id: string; token: string; expectedUrl?: string; before?: string };
 
@@ -36,7 +35,7 @@ async function internalLinks(page: Page, origin: string, current: URL): Promise<
 
 /** 격리된 브라우저 컨텍스트로 화면을 열고 캡처한다. 링크는 실행 없이 DOM에서 읽는다. */
 export async function capturePage(browser: Browser, startUrl: URL, projectPath: string, network: NetworkSettings,
-  actions: BrowserAction[] = [], deadline = Infinity) {
+  viewport: Viewport, actions: BrowserAction[] = [], deadline = Infinity) {
   const timeout = (cap: number) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error("maxDurationMs reached.");
@@ -79,7 +78,9 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
       const links = await internalLinks(page, startUrl.origin, url);
       const elements = await captureElements(page);
       const fingerprint = await stateFingerprint(page);
-      return { ok: true, url, title, image, links, elements, fingerprint, capturedAt, network: policy.snapshot() } as const;
+      const longPage = await page.evaluate(() => document.documentElement.scrollHeight > innerHeight);
+      const fullImage = longPage ? await page.screenshot({ type: "png", fullPage: true, scale: "css", timeout: timeout(pageTimeout) }) : undefined;
+      return { ok: true, url, title, image, fullImage, links, elements, fingerprint, capturedAt, network: policy.snapshot() } as const;
     } catch (error) {
       const reason = policy.getDocumentError() ?? error;
       const message = reason instanceof Error ? reason.message : String(reason);

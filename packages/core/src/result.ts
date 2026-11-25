@@ -5,8 +5,12 @@ const viewportSchema = z.object({
   height: z.number().int().positive(),
 });
 
+export const viewportSettingsSchema = z.union([z.enum(["web", "mobile"]), viewportSchema]).default("web")
+  .transform((value) => value === "web" ? { width: 1440, height: 900 } :
+    value === "mobile" ? { width: 390, height: 844 } : value);
+
 const captureSchema = viewportSchema.extend({
-  kind: z.literal("viewport"),
+  kind: z.enum(["viewport", "full-page"]),
   file: z.string().regex(/^captures\/[a-z0-9-]+\.png$/),
   capturedAt: z.iso.datetime(),
 });
@@ -43,6 +47,8 @@ const screenElementSchema = z.object({
   reason: z.string().optional(),
   href: z.url().optional(),
   bounds: rectangleSchema.optional(),
+  fullBounds: rectangleSchema.optional(),
+  fullPositionReason: z.string().optional(),
   callGraph: callGraphSchema.optional(),
   skip: z.string().optional(),
 });
@@ -66,6 +72,7 @@ const stateSchema = z.object({
   fingerprint: z.string().optional(),
   url: z.url(),
   capture: captureSchema,
+  fullCapture: captureSchema.optional(),
   elements: z.array(screenElementSchema).optional(),
   network: screenNetworkSchema.optional(),
 });
@@ -145,3 +152,4 @@ export type CallGraph = z.infer<typeof callGraphSchema>;
 export type ExplorationLimits = z.infer<typeof explorationLimitsSchema>;
 export type NetworkSettings = z.infer<typeof networkSettingsSchema>;
 export type ScreenNetwork = z.infer<typeof screenNetworkSchema>;
+export type Viewport = z.infer<typeof viewportSchema>;

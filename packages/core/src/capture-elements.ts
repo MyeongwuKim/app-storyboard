@@ -16,6 +16,15 @@ export async function captureElements(page: Page): Promise<BrowserElement[]> {
         nativeButton && element.getAttribute("aria-haspopup") === "dialog" ? "dialog" as const :
           nativeButton && element.hasAttribute("aria-expanded") && element.hasAttribute("aria-controls") ? "accordion" as const : undefined;
       let blocked: string | undefined;
+      let fullPositionReason: string | undefined = visible ? undefined : "The element is not visible in the captured document.";
+      for (let parent: Element | null = element; parent && parent !== document.body; parent = parent.parentElement) {
+        const style = getComputedStyle(parent);
+        if (["sticky", "fixed"].includes(style.position) ||
+            (/auto|scroll|hidden|clip/.test(style.overflowY) && parent.scrollHeight > parent.clientHeight)) {
+          fullPositionReason = "A fixed, sticky, or clipped position cannot be mapped to the full page.";
+          break;
+        }
+      }
       if (nativeButton && (!visible || x < 0 || y < 0 || x + width > innerWidth || y + height > innerHeight)) {
         blocked = "The action is outside the viewport.";
       }
@@ -33,6 +42,8 @@ export async function captureElements(page: Page): Promise<BrowserElement[]> {
         token: element.getAttribute(attribute) || undefined,
         href: element instanceof HTMLAnchorElement ? URL.parse(element.href)?.href : undefined,
         bounds: visible ? { x, y, width, height } : undefined,
+        fullBounds: fullPositionReason ? undefined : { x: x + scrollX, y: y + scrollY, width, height },
+        fullPositionReason,
         candidate,
         nativeButton,
         blocked,

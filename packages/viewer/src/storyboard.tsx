@@ -111,7 +111,7 @@ function CaptureDetail({ screen, state, instance, open, links, actions }: {
           ))}
         </ul>
       )}
-      <CaptureInspector key={state.capture.file} capture={capture} title={screen.title} elements={state.elements ?? []}
+      <CaptureInspector key={state.capture.file} capture={capture} fullCapture={state.fullCapture} title={screen.title} elements={state.elements ?? []}
         canFollow={(element) => Boolean(destination(element))}
         follow={(element) => { const next = destination(element); if (next) open(next); }} />
       <dl className="capture-meta">
