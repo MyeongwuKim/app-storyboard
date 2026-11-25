@@ -20,6 +20,20 @@ export const sourceLocationSchema = z.object({
 
 const rectangleSchema = z.object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() });
 
+const callNodeSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: z.enum(["function", "boundary"]),
+  source: sourceLocationSchema.optional(),
+  reason: z.string().optional(),
+});
+
+const callGraphSchema = z.object({
+  entryId: z.string(),
+  nodes: z.array(callNodeSchema),
+  edges: z.array(z.object({ from: z.string(), to: z.string(), location: sourceLocationSchema })),
+});
+
 const screenElementSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -28,6 +42,7 @@ const screenElementSchema = z.object({
   reason: z.string().optional(),
   href: z.url().optional(),
   bounds: rectangleSchema.optional(),
+  callGraph: callGraphSchema.optional(),
 });
 
 const stateSchema = z.object({
@@ -93,3 +108,5 @@ export type Capture = z.infer<typeof captureSchema>;
 export type ObservedTransition = z.infer<typeof observedTransitionSchema>;
 export type SourceLocation = z.infer<typeof sourceLocationSchema>;
 export type ScreenElement = z.infer<typeof screenElementSchema>;
+export type CallNode = z.infer<typeof callNodeSchema>;
+export type CallGraph = z.infer<typeof callGraphSchema>;

@@ -24,6 +24,8 @@ button { font: inherit; }
 .instance-list button[aria-pressed="true"] { background: #e1eee2; }
 .element-details { margin-top: 24px; }
 .element-details pre { max-width: 100%; overflow: auto; padding: 10px; background: #f3f6ee; border-radius: 6px; }
+.call-relations { padding: 0 0 0 14px; border-left: 2px solid #b9c7b6; list-style: none; }
+.call-relations summary { padding: 5px 0; cursor: pointer; overflow-wrap: anywhere; }
 .capture-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .capture-tools button { padding: 5px 10px; border: 1px solid #b9c7b6; background: #fff; border-radius: 6px; cursor: pointer; }
 .capture-tools button[aria-pressed="true"] { background: #e1eee2; }

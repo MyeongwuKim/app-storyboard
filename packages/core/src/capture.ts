@@ -4,6 +4,7 @@ import { chromium } from "playwright";
 import { capturePage, documentUrl, viewport } from "./capture-page.js";
 import { createBrowserRouterAdapter } from "./browser-router.js";
 import { createProjectCode } from "./project-code.js";
+import { analyzeCalls } from "./call-graph.js";
 import type { AnalysisRun, ObservedTransition, Screen } from "./result.js";
 
 type CaptureOptions = {
@@ -64,7 +65,8 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           projectCode ??= createProjectCode(projectPath);
           const mapping = projectCode.lookup(token);
           return mapping
-            ? { ...element, source: mapping.source, handler: mapping.handler }
+            ? { ...element, source: mapping.source, handler: mapping.handler,
+              callGraph: mapping.handler && mapping.function ? analyzeCalls(projectPath, projectCode.checker, mapping.function) : undefined }
             : { ...element, reason: "Instrumented source could not be verified." };
         });
         const instance = {

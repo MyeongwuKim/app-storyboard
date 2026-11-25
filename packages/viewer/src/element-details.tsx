@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Capture, ScreenElement, SourceLocation } from "@app-storyboard/core/result";
+import { CallRelations } from "./call-graph.js";
 
 function CodeExcerpt({ heading, location }: { heading: string; location?: SourceLocation }) {
   if (!location) return <p>{heading}: Unconfirmed</p>;
@@ -73,6 +74,7 @@ export function CaptureInspector({ capture, title, elements, canFollow, follow }
           {selected.reason && <p>{selected.reason}</p>}
           <CodeExcerpt heading="JSX" location={selected.source} />
           <CodeExcerpt heading="Event handler" location={selected.handler} />
+          {selected.callGraph && <CallRelations graph={selected.callGraph} />}
         </>
       )}
     </section>}
