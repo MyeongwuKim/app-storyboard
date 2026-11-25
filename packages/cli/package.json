@@ -1,0 +1,17 @@
+{
+  "name": "app-storyboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "app-storyboard": "./bin/app-storyboard.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@app-storyboard/core": "0.1.0",
+    "@app-storyboard/viewer": "0.1.0"
+  }
+}

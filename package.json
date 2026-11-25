@@ -1,0 +1,24 @@
+{
+  "name": "app-storyboard-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/core",
+    "packages/viewer",
+    "packages/cli"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "npm run build -w @app-storyboard/core && npm run build -w @app-storyboard/viewer && npm run build -w app-storyboard",
+    "typecheck": "npm run build -w @app-storyboard/core && npm run typecheck --workspaces",
+    "test": "node --test tests/*.test.mjs",
+    "fixture": "vite tests/fixtures/vite-app --host 127.0.0.1 --strictPort"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.19",
+    "typescript": "5.9.3",
+    "vite": "7.3.7"
+  }
+}

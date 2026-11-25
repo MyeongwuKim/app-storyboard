@@ -1,0 +1,60 @@
+import { readFile, stat } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+
+const configName = "app-storyboard.config.json";
+type CaptureFlags = { config?: string; project?: string; "server-url"?: string; "start-url"?: string; output?: string };
+
+function isSettings(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function configuredString(settings: Record<string, unknown>, key: string) {
+  const value = settings[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value.trim()) throw new Error(`Config ${key} must be a non-empty string.`);
+  return value;
+}
+
+/** CLI 옵션을 우선 적용하고 현재 디렉터리 또는 설정 파일을 기준으로 경로를 해석한다. */
+export async function resolveCaptureOptions(flags: CaptureFlags, cwd: string) {
+  const configPath = resolve(cwd, flags.config ?? configName);
+  let settings: Record<string, unknown> = {};
+  try {
+    const data: unknown = JSON.parse(await readFile(configPath, "utf8"));
+    if (!isSettings(data)) throw new Error("Expected a JSON object.");
+    settings = data;
+  } catch (error) {
+    if (flags.config !== undefined || !(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      throw new Error(`Could not load config ${configPath}: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+
+  const configuredProject = flags.project === undefined ? configuredString(settings, "projectPath") : undefined;
+  const projectPath = flags.project !== undefined
+    ? resolve(cwd, flags.project)
+    : configuredProject === undefined ? cwd : resolve(dirname(configPath), configuredProject);
+  if (!(await stat(projectPath).catch(() => undefined))?.isDirectory()) {
+    throw new Error(`Project directory does not exist: ${projectPath}`);
+  }
+
+  const serverValue = flags["server-url"] ?? configuredString(settings, "serverUrl");
+  if (!serverValue) throw new Error("Set the local Vite URL with --server-url or config serverUrl.");
+  const server = URL.parse(serverValue);
+  if (!server || !["http:", "https:"].includes(server.protocol) ||
+      !["localhost", "127.0.0.1", "[::1]"].includes(server.hostname) || server.username || server.password) {
+    throw new Error(`Expected a local HTTP(S) development server URL: ${serverValue}`);
+  }
+
+  const startValue = flags["start-url"] ?? configuredString(settings, "startUrl") ?? server.href;
+  const startUrl = URL.parse(startValue, server);
+  if (!startUrl || startUrl.origin !== server.origin || startUrl.username || startUrl.password) {
+    throw new Error(`Start URL must be on ${server.origin}: ${startValue}`);
+  }
+
+  const configuredOutput = flags.output === undefined ? configuredString(settings, "outputDirectory") : undefined;
+  const outputDirectory = flags.output !== undefined
+    ? resolve(cwd, flags.output)
+    : resolve(projectPath, configuredOutput ?? ".app-storyboard");
+
+  return { projectPath, startUrl, outputDirectory };
+}

@@ -1,0 +1,23 @@
+{
+  "name": "@app-storyboard/viewer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./server": "./dist/server/serve.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.server.json && vite build --outDir dist/web",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit"
+  },
+  "dependencies": {
+    "@app-storyboard/core": "0.1.0",
+    "@xyflow/react": "^12.10.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.18",
+    "@types/react-dom": "^19.2.0"
+  }
+}

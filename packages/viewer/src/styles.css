@@ -1,0 +1,50 @@
+:root {
+  color-scheme: light;
+  font: 15px/1.5 Inter, system-ui, sans-serif;
+  color: #202921;
+  background: #f7f8f4;
+  font-synthesis: none;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+h1, h2, p, dl, dd { margin: 0; }
+button { font: inherit; }
+.workspace { min-height: 100dvh; display: grid; grid-template-rows: auto 1fr; }
+.workspace-header { padding: 20px 28px; background: #fff; border-bottom: 1px solid #dce2d8; }
+.workspace-header p { font-size: 0.82rem; color: #4c5f4e; font-weight: 650; }
+.workspace-header h1 { font-size: 1.7rem; letter-spacing: -0.035em; font-weight: 720; }
+.workspace-content { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+.flow-canvas { min-width: 0; height: max(430px, calc(100dvh - 96px)); background: #eef1e9; }
+.capture-detail { min-width: 0; padding: 26px; border-left: 1px solid #dce2d8; background: #fff; }
+.capture-detail h2 { font-size: 1.3rem; line-height: 1.3; overflow-wrap: anywhere; }
+.empty-detail, .capture-url { margin-top: 8px; color: #526052; }
+.capture-url { overflow-wrap: anywhere; font-size: 0.83rem; }
+.capture-detail img { display: block; width: 100%; height: auto; margin-top: 22px; border: 1px solid #dce2d8; border-radius: 10px; }
+.capture-meta { display: flex; flex-wrap: wrap; gap: 26px; margin-top: 16px; }
+.capture-meta dt { color: #526052; font-size: 0.8rem; }
+.capture-meta dd { font-weight: 600; }
+.screen-card {
+  display: grid;
+  width: 284px;
+  padding: 9px;
+  color: inherit;
+  text-align: left;
+  background: #fff;
+  border: 1px solid #b9c7b6;
+  border-radius: 13px;
+  box-shadow: 0 3px 12px #1b2d1c14;
+  cursor: pointer;
+}
+.screen-card[aria-pressed="true"] { outline: 2px solid #2d6c44; }
+.screen-card:focus-visible { outline: 3px solid #2d6c44; outline-offset: 3px; }
+.screen-card img { display: block; width: 100%; height: auto; border-radius: 7px; }
+.screen-title, .screen-path { margin-inline: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.screen-title { margin-top: 8px; font-weight: 700; }
+.screen-path { color: #526052; font-size: 0.82rem; }
+.message { padding: 24px; }
+@media (max-width: 720px) {
+  .workspace-content { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .workspace-header, .capture-detail { padding: 17px; }
+  .flow-canvas { height: 320px; }
+  .capture-detail { border-left: 0; border-top: 1px solid #dce2d8; }
+}
