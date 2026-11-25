@@ -46,10 +46,11 @@ async function isRenderFile(root: string, type: string, url: URL) {
  */
 export async function restrictCaptureRequests(context: BrowserContext, page: Page, startUrl: URL, projectPath: string, network: NetworkSettings) {
   const root = await realpath(projectPath);
-  const documentUrl = new URL(startUrl);
+  let documentUrl = new URL(startUrl);
   documentUrl.hash = "";
   let documentRequested = false;
   let documentError: unknown;
+  let redirect: { url: URL; status: number } | undefined;
   let initial = true;
   const blocked: ScreenNetwork["blocked"] = [];
   const outcomes = new Map<string, boolean>();
@@ -108,7 +109,16 @@ export async function restrictCaptureRequests(context: BrowserContext, page: Pag
     }
     try {
       if (response.status() >= 300 && response.status() < 400 && response.headers().location) {
-        if (firstDocument) documentError = new Error(`HTTP ${response.status()} redirect is disabled during capture.`);
+        if (firstDocument) {
+          const destination = URL.parse(response.headers().location, documentUrl);
+          if (destination?.origin === startUrl.origin && ["http:", "https:"].includes(destination.protocol) &&
+              !destination.username && !destination.password) {
+            redirect = { url: destination, status: response.status() };
+            // Chromium의 자동 리디렉션 대신 다음 문서를 동일 정책으로 명시적으로 연다.
+            return await route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html>" });
+          }
+          documentError = new Error(`HTTP ${response.status()} redirect could not be followed safely.`);
+        }
         return await block("Redirects are blocked during capture.");
       }
       await route.fulfill({ response });
@@ -121,6 +131,17 @@ export async function restrictCaptureRequests(context: BrowserContext, page: Pag
   return {
     getDocumentError: () => documentError,
     lockData: () => { initial = false; },
+    takeRedirect() {
+      const next = redirect;
+      if (next) {
+        redirect = undefined;
+        documentError = undefined;
+        documentRequested = false;
+        documentUrl = new URL(next.url);
+        documentUrl.hash = "";
+      }
+      return next;
+    },
     requiredPending: () => required.some((url) => !outcomes.has(url)),
     snapshot: (): ScreenNetwork => ({ blocked, missingRequired: required.filter((url) => outcomes.get(url) !== true) }),
   };

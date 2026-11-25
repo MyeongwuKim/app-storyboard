@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { explorationLimitsSchema, networkSettingsSchema, viewportSettingsSchema } from "@app-storyboard/core/result";
+import { explorationLimitsSchema, networkSettingsSchema, readinessSettingsSchema, viewportSettingsSchema } from "@app-storyboard/core/result";
 
 const configName = "app-storyboard.config.json";
 type CaptureFlags = { config?: string; project?: string; "server-url"?: string; "start-url"?: string[]; output?: string };
@@ -76,5 +76,5 @@ export async function resolveCaptureOptions(flags: CaptureFlags, cwd: string) {
   }
   return { projectPath, startUrls, outputDirectory, limits: explorationLimitsSchema.parse(settings),
     screenQueryKeys: [...new Set<string>(screenQueryKeys)], network: networkSettingsSchema.parse(settings.network ?? {}),
-    viewport: viewportSettingsSchema.parse(settings.viewport) };
+    viewport: viewportSettingsSchema.parse(settings.viewport), readiness: readinessSettingsSchema.parse(settings.readiness ?? {}) };
 }

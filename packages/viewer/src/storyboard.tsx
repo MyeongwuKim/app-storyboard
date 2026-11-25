@@ -97,6 +97,9 @@ function CaptureDetail({ screen, state, instance, open, links, actions }: {
       {Object.entries(instance.params ?? {}).map(([name, value]) => <p className="capture-url" key={name}>{name} = {value}</p>)}
       {[...new URL(url).searchParams].map(([name, value], index) => <p className="capture-url" key={index}>{name} = {value}</p>)}
       {!!state.network?.missingRequired.length && <p role="status">Incomplete capture: required test data was unavailable.</p>}
+      {state.readiness && state.readiness.status !== "ready" && <p role="status">
+        {state.readiness.status}{state.readiness.timedOut ? " · Wait expired" : ""}: {state.readiness.reasons.join(" ")}
+      </p>}
       {!!state.network?.blocked.length && <details className="run-diagnostics">
         <summary>Blocked browser requests</summary>
         <ul>{state.network.blocked.map(({ url, method, reason }, index) => <li key={index}>{method} {url} · {reason}</li>)}</ul>
@@ -174,7 +177,8 @@ export function Storyboard({ run }: { run: AnalysisRun }) {
           <details className="run-diagnostics">
             <summary>Exploration diagnostics</summary>
             {run.limits && <p>{Object.entries(run.limits).map(([key, value]) => key + " = " + value).join(" · ")}</p>}
-            <ul>{run.diagnostics.map(({ url, message }, index) => <li key={index}>{message} {url}</li>)}</ul>
+            <ul>{run.diagnostics.map(({ url, destination, message }, index) =>
+              <li key={index}>{message} {url}{destination ? " → " + destination : ""}</li>)}</ul>
           </details>
         )}
       </header>

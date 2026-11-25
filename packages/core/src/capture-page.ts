@@ -3,7 +3,8 @@ import { restrictCaptureRequests } from "./request-policy.js";
 import { captureElements, elementSelector, partialCollection } from "./capture-elements.js";
 import { sourceAttribute } from "./source-id.js";
 import { stateFingerprint } from "./state-fingerprint.js";
-import type { NetworkSettings, Viewport } from "./result.js";
+import type { NetworkSettings, ReadinessSettings, Viewport } from "./result.js";
+import { waitForReadiness } from "./readiness.js";
 
 const pageTimeout = 15_000;
 export type BrowserAction = { id: string; token: string; expectedUrl?: string; before?: string };
@@ -35,7 +36,7 @@ async function internalLinks(page: Page, origin: string, current: URL): Promise<
 
 /** 격리된 브라우저 컨텍스트로 화면을 열고 캡처한다. 링크는 실행 없이 DOM에서 읽는다. */
 export async function capturePage(browser: Browser, startUrl: URL, projectPath: string, network: NetworkSettings,
-  viewport: Viewport, actions: BrowserAction[] = [], deadline = Infinity) {
+  viewport: Viewport, readiness: ReadinessSettings, actions: BrowserAction[] = [], deadline = Infinity) {
   const timeout = (cap: number) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error("maxDurationMs reached.");
@@ -44,21 +45,36 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
   const context = await browser.newContext({ viewport, serviceWorkers: "block", acceptDownloads: false });
   try {
     const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
     const policy = await restrictCaptureRequests(context, page, startUrl, projectPath, network);
+    const redirects: { from: string; to: string; status: number }[] = [];
     try {
-      const response = await page.goto(startUrl.href, { waitUntil: "load", timeout: timeout(pageTimeout) });
+      let address = startUrl;
+      let response;
+      for (;;) {
+        response = await page.goto(address.href, { waitUntil: "load", timeout: timeout(pageTimeout) });
+        const redirect = policy.takeRedirect();
+        if (!redirect) break;
+        if (redirects.length >= 5 || address.href === redirect.url.href || redirects.some(({ from }) => from === redirect.url.href)) {
+          throw new Error("Same-origin redirect limit reached.");
+        }
+        redirects.push({ from: address.href, to: redirect.url.href, status: redirect.status });
+        address = redirect.url;
+      }
       if (!response?.ok()) throw new Error(`HTTP ${response?.status() ?? "response unavailable"}`);
       const contentType = response.headers()["content-type"]?.split(";")[0].trim().toLowerCase();
       if (contentType !== "text/html" && contentType !== "application/xhtml+xml") {
         throw new Error(`Expected an HTML screen, received ${contentType ?? "no Content-Type"}.`);
       }
-      await page.locator("body").waitFor({ state: "visible", timeout: timeout(pageTimeout) });
       const requiredDeadline = Date.now() + timeout(1500);
       while (policy.requiredPending() && Date.now() < requiredDeadline) {
         await page.waitForTimeout(25);
       }
       if (actions.length) policy.lockData();
+      let ready = await waitForReadiness(page, readiness, errors, deadline);
       for (const action of actions) {
+        if (ready.status !== "ready") throw new Error("The previous screen was not ready for an action.");
         if (action.before && await stateFingerprint(page) !== action.before) {
           throw new Error("The action's starting state could not be reproduced.");
         }
@@ -82,6 +98,7 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
         if (originalScroll && !action.expectedUrl) {
           await page.evaluate(([left, top]) => window.scrollTo({ left, top, behavior: "instant" }), originalScroll);
         }
+        ready = await waitForReadiness(page, readiness, errors, deadline);
       }
       const image = await page.screenshot({ type: "png", timeout: timeout(pageTimeout) });
       const capturedAt = new Date().toISOString();
@@ -93,11 +110,14 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
       const longPage = await page.evaluate(() => document.documentElement.scrollHeight > innerHeight);
       const fullImage = longPage ? await page.screenshot({ type: "png", fullPage: true, scale: "css", timeout: timeout(pageTimeout) }) : undefined;
       return { ok: true, url, title, image, fullImage, links, elements, fingerprint, capturedAt,
+        readiness: ready, redirects,
         partialCollection: await partialCollection(page), network: policy.snapshot() } as const;
     } catch (error) {
       const reason = policy.getDocumentError() ?? error;
       const message = reason instanceof Error ? reason.message : String(reason);
-      return { ok: false, error: new Error(`Could not capture ${startUrl.href}: ${message}`, { cause: reason }) } as const;
+      const code = /ECONNREFUSED|ERR_CONNECTION_REFUSED/i.test(message) ? "connection-refused" :
+        /^HTTP \d{3}/.test(message) ? "http-error" : "navigation-failed";
+      return { ok: false, code, error: new Error(`Could not capture ${startUrl.href}: ${message}`, { cause: reason }) } as const;
     }
   } finally {
     await context.close();

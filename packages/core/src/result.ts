@@ -66,6 +66,24 @@ const screenNetworkSchema = z.object({
   missingRequired: z.array(z.url()),
 });
 
+export const readinessSettingsSchema = z.object({
+  stableForMs: z.number().int().min(0).default(75),
+  maxWaitMs: z.number().int().positive().default(1500),
+  screens: z.array(z.object({
+    path: z.string().startsWith("/"),
+    maxWaitMs: z.number().int().positive().optional(),
+    visible: z.array(z.string()).optional(),
+    hidden: z.array(z.string()).optional(),
+    text: z.array(z.string()).optional(),
+  })).default([]),
+});
+
+const captureReadinessSchema = z.object({
+  status: z.enum(["ready", "condition-unmet", "timeout", "render-failed"]),
+  reasons: z.array(z.string()),
+  timedOut: z.boolean(),
+});
+
 const stateSchema = z.object({
   id: z.string(),
   label: z.string().optional(),
@@ -75,6 +93,7 @@ const stateSchema = z.object({
   fullCapture: captureSchema.optional(),
   elements: z.array(screenElementSchema).optional(),
   network: screenNetworkSchema.optional(),
+  readiness: captureReadinessSchema.optional(),
 });
 
 const instanceSchema = z.object({
@@ -118,7 +137,9 @@ export const explorationLimitsSchema = z.object({
   maxDurationMs: z.number().int().positive().default(120_000),
 });
 
-const diagnosticSchema = z.object({ url: z.string(), message: z.string() });
+const diagnosticSchema = z.object({
+  url: z.string(), message: z.string(), destination: z.url().optional(), code: z.string().optional(),
+});
 
 /** 검증된 캡처 파일과 화면 계층을 분석기와 오프라인 뷰어가 공유한다. */
 export const analysisRunSchema = z.object({
@@ -153,3 +174,5 @@ export type ExplorationLimits = z.infer<typeof explorationLimitsSchema>;
 export type NetworkSettings = z.infer<typeof networkSettingsSchema>;
 export type ScreenNetwork = z.infer<typeof screenNetworkSchema>;
 export type Viewport = z.infer<typeof viewportSchema>;
+export type CaptureReadiness = z.infer<typeof captureReadinessSchema>;
+export type ReadinessSettings = z.infer<typeof readinessSettingsSchema>;
