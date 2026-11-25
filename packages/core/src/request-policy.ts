@@ -2,6 +2,7 @@ import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { BrowserContext, Page } from "playwright";
 import type { NetworkSettings, ScreenNetwork } from "./result.js";
+import { graphqlReads } from "./graphql-reads.js";
 
 const renderResources = new Set(["script", "stylesheet", "image", "font", "media"]);
 const viteRuntime = new Set(["/@vite/client", "/@vite/env", "/@react-refresh"]);
@@ -63,6 +64,7 @@ export async function restrictCaptureRequests(context: BrowserContext, page: Pag
   const mocks = new Map(network.mocks.map((rule) => [address(rule.url), rule]));
   const allow = new Set(network.allowReads.map(({ url }) => address(url)));
   const required = [...new Set(network.requiredReads.map(({ url }) => address(url)))];
+  const checkGraphql = graphqlReads(network.allowGraphqlReads, address);
 
   await context.routeWebSocket("**/*", (socket) => socket.close());
   await context.route("**/*", async (route) => {
@@ -82,9 +84,10 @@ export async function restrictCaptureRequests(context: BrowserContext, page: Pag
       outcomes.set(url.href, mock.status >= 200 && mock.status < 300);
       return;
     }
-    const allowedData = data && initial && method === "GET" && allow.has(url.href);
+    const graphReason = data && initial && method === "POST" ? checkGraphql(url.href, request.headers()["content-type"], request.postData()) : undefined;
+    const allowedData = data && initial && (method === "GET" && allow.has(url.href) || method === "POST" && !graphReason);
     if (data && !allowedData) return block(!initial ? "Data requests are blocked during an action replay." :
-      method !== "GET" ? "The method is not an allowed read." : "The request has no matching test read rule.");
+      graphReason ?? (method !== "GET" ? "The method is not an allowed read." : "The request has no matching test read rule."));
     const firstDocument = type === "document" && !documentRequested &&
       url.href === documentUrl.href && request.frame() === page.mainFrame();
 
@@ -109,7 +112,7 @@ export async function restrictCaptureRequests(context: BrowserContext, page: Pag
         return await block("Redirects are blocked during capture.");
       }
       await route.fulfill({ response });
-      if (allowedData) outcomes.set(url.href, response.ok());
+      if (allowedData && method === "GET") outcomes.set(url.href, response.ok());
     } finally {
       await response.dispose();
     }

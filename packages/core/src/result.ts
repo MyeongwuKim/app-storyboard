@@ -52,6 +52,7 @@ export const networkSettingsSchema = z.object({
   mocks: z.array(readRuleSchema.extend({ json: z.json(), status: z.number().int().min(200).max(599).default(200) })).default([]),
   allowReads: z.array(readRuleSchema).default([]),
   requiredReads: z.array(readRuleSchema).default([]),
+  allowGraphqlReads: z.array(z.object({ url: z.string().min(1), operationName: z.string().min(1), document: z.string().min(1) })).default([]),
 });
 
 const screenNetworkSchema = z.object({
