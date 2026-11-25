@@ -23,7 +23,7 @@ const rectangleSchema = z.object({ x: z.number(), y: z.number(), width: z.number
 const callNodeSchema = z.object({
   id: z.string(),
   name: z.string(),
-  kind: z.enum(["function", "boundary", "hook", "store-action", "state-update"]),
+  kind: z.enum(["function", "boundary", "hook", "store-action", "state-update", "router", "api", "bridge"]),
   source: sourceLocationSchema.optional(),
   reason: z.string().optional(),
 });

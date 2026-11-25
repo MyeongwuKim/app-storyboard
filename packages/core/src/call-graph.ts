@@ -2,6 +2,7 @@ import ts from "typescript";
 import { functionNode, projectFile, resolveDeclaration, sourceLocation } from "./project-code.js";
 import type { CallGraph, CallNode } from "./result.js";
 import { isStateUpdate, resolveStoreAction } from "./state-calls.js";
+import { integrationCall } from "./integration-calls.js";
 
 function functionLabel(node: ts.FunctionLikeDeclaration) {
   if (node.name) return node.name.getText();
@@ -53,9 +54,10 @@ export function analyzeCalls(root: string, checker: ts.TypeChecker, handler: ts.
         } else {
           to = "call-" + (nodes.length + 1);
           const stateUpdate = isStateUpdate(checker, declaration);
-          nodes.push({ id: to, name: node.expression.getText(), kind: stateUpdate ? "state-update" : "boundary", source: location,
-            reason: stateUpdate ? undefined : store ? "Unresolved Zustand selector or action." :
-              declaration && !local ? "External implementation." : "Unresolved call target." });
+          const integration = integrationCall(checker, node.expression);
+          nodes.push({ id: to, name: node.expression.getText(), kind: integration?.kind ?? (stateUpdate ? "state-update" : "boundary"), source: location,
+            reason: integration?.reason ?? (stateUpdate ? undefined : store ? "Unresolved Zustand selector or action." :
+              declaration && !local ? "External implementation." : "Unresolved call target.") });
         }
         edges.push({ from, to, location });
       }
