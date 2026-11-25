@@ -3,6 +3,7 @@ import { Background, Controls, Handle, Position, ReactFlow } from "@xyflow/react
 import type { Node, NodeProps } from "@xyflow/react";
 import type { AnalysisRun, Capture, Screen } from "@app-storyboard/core/result";
 import { buildFlowGraph } from "./flow-graph.js";
+import { ElementDetails } from "./element-details.js";
 import type { TransitionEdge, TransitionEndpoint } from "./flow-graph.js";
 
 type ScreenNode = Node<{
@@ -93,6 +94,7 @@ function CaptureDetail({ screen, state, instance, open }: {
         <div><dt>State</dt><dd>Initial</dd></div>
         <div><dt>Viewport</dt><dd>{capture.width} × {capture.height}</dd></div>
       </dl>
+      <ElementDetails key={state.capture.file} elements={state.elements ?? []} />
     </aside>
   );
 }

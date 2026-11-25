@@ -1,0 +1,80 @@
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import ts from "typescript";
+import { decodeSourceId, sourceFingerprint } from "./source-id.js";
+import type { SourceLocation } from "./result.js";
+
+export function projectFile(root: string, file: string) {
+  const path = relative(root, file);
+  return !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep) && !path.split(sep).includes("node_modules");
+}
+
+export function sourceLocation(root: string, node: ts.Node): SourceLocation {
+  const source = node.getSourceFile();
+  const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
+  return { file: relative(root, source.fileName).split(sep).join("/"), line: line + 1, column: character + 1, snippet: node.getText(source) };
+}
+
+export function resolveDeclaration(checker: ts.TypeChecker, expression: ts.Node) {
+  let symbol = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(expression) ? expression.name : expression);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  return symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+}
+
+export function functionNode(node: ts.Node | undefined): ts.FunctionLikeDeclaration | undefined {
+  if (node && ts.isVariableDeclaration(node)) return functionNode(node.initializer);
+  if (node && ts.isPropertyAssignment(node)) return functionNode(node.initializer);
+  if (node && ts.isFunctionLike(node) && "body" in node && node.body) return node;
+}
+
+/** 프로젝트의 원본과 DOM 식별자를 검증하고 같은 스냅샷에서 이벤트 선언을 찾는다. */
+export function createProjectCode(root: string) {
+  const configPath = ts.findConfigFile(root, ts.sys.fileExists);
+  const config = configPath ? ts.readConfigFile(configPath, ts.sys.readFile) : undefined;
+  const parsed = config?.config && configPath ? ts.parseJsonConfigFileContent(config.config, ts.sys, root, undefined, configPath) : undefined;
+  const roots = ts.sys.readDirectory(root, [".tsx", ".jsx", ".ts", ".js"], ["**/node_modules/**", "**/.git/**", "**/dist/**", "**/.app-storyboard/**"]);
+  const program = ts.createProgram(roots, {
+    target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+    ...parsed?.options, allowJs: true, jsx: ts.JsxEmit.Preserve, noEmit: true, types: [], skipLibCheck: true,
+  });
+  const checker = program.getTypeChecker();
+  const sourceRoot = realpathSync(root);
+  const tags = new Map<string, Map<number, ts.JsxOpeningLikeElement>>();
+
+  function lookup(id: string) {
+    const identity = decodeSourceId(id);
+    if (!identity) return;
+    const [file, offset, fingerprint] = identity;
+    let path: string;
+    try { path = realpathSync(resolve(root, file)); } catch { return; }
+    if (!projectFile(sourceRoot, path)) return;
+
+    const source = program.getSourceFile(resolve(root, file)) ?? program.getSourceFile(path);
+    if (!source || sourceFingerprint(source.text) !== fingerprint) return;
+    let byOffset = tags.get(path);
+    if (!byOffset) {
+      byOffset = new Map();
+      const index = byOffset;
+      function visit(node: ts.Node) {
+        if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) index.set(node.getStart(source), node);
+        ts.forEachChild(node, visit);
+      }
+      visit(source);
+      tags.set(path, index);
+    }
+    const tag = byOffset.get(offset);
+    if (!tag) return;
+    const attribute = tag.attributes.properties.find((value): value is ts.JsxAttribute =>
+      ts.isJsxAttribute(value) && value.name.getText() === "onClick");
+    const expression = attribute?.initializer && ts.isJsxExpression(attribute.initializer) ? attribute.initializer.expression : undefined;
+    const declaration = expression && (functionNode(expression) ?? functionNode(resolveDeclaration(checker, expression)));
+    return {
+      source: sourceLocation(root, tag),
+      handler: declaration && projectFile(root, declaration.getSourceFile().fileName) ? sourceLocation(root, declaration) : undefined,
+      function: declaration,
+      tag,
+    };
+  }
+
+  return { lookup, checker };
+}

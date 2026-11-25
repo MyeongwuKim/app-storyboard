@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import { capturePage, documentUrl, viewport } from "./capture-page.js";
 import { createBrowserRouterAdapter } from "./browser-router.js";
+import { createProjectCode } from "./project-code.js";
 import type { AnalysisRun, ObservedTransition, Screen } from "./result.js";
 
 type CaptureOptions = {
@@ -40,6 +41,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
       const failures: Error[] = [];
       const screens: Screen[] = [];
       const groupedScreens = new Map<string, Screen>();
+      let projectCode: ReturnType<typeof createProjectCode> | undefined;
 
       // 새 링크는 대기열 뒤에 추가한다. 이미 방문했거나 대기 중이면 다시 열지 않는다.
       for (const [key, requested] of queue) {
@@ -57,6 +59,14 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         const endpoint = { screenId: previous?.id ?? `screen-${number}`, instanceId: `instance-${number}`, stateId: "initial" };
 
         await writeFile(join(directory, file), image);
+        const elements = visit.elements.map(({ token, ...element }) => {
+          if (!token) return { ...element, reason: "Element is not instrumented." };
+          projectCode ??= createProjectCode(projectPath);
+          const mapping = projectCode.lookup(token);
+          return mapping
+            ? { ...element, source: mapping.source, handler: mapping.handler }
+            : { ...element, reason: "Instrumented source could not be verified." };
+        });
         const instance = {
           id: endpoint.instanceId,
           url: url.href,
@@ -66,6 +76,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
             id: endpoint.stateId,
             url: url.href,
             capture: { kind: "viewport" as const, file, ...viewport, capturedAt: visit.capturedAt },
+            elements,
           }],
         };
         const screen: Screen = previous ?? {

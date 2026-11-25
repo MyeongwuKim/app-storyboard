@@ -11,10 +11,26 @@ const captureSchema = viewportSchema.extend({
   capturedAt: z.iso.datetime(),
 });
 
+export const sourceLocationSchema = z.object({
+  file: z.string(),
+  line: z.number().int().positive(),
+  column: z.number().int().positive(),
+  snippet: z.string(),
+});
+
+const screenElementSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  source: sourceLocationSchema.optional(),
+  handler: sourceLocationSchema.optional(),
+  reason: z.string().optional(),
+});
+
 const stateSchema = z.object({
   id: z.string(),
   url: z.url(),
   capture: captureSchema,
+  elements: z.array(screenElementSchema).optional(),
 });
 
 const instanceSchema = z.object({
@@ -71,3 +87,5 @@ export type AnalysisRun = z.infer<typeof analysisRunSchema>;
 export type Screen = z.infer<typeof screenSchema>;
 export type Capture = z.infer<typeof captureSchema>;
 export type ObservedTransition = z.infer<typeof observedTransitionSchema>;
+export type SourceLocation = z.infer<typeof sourceLocationSchema>;
+export type ScreenElement = z.infer<typeof screenElementSchema>;

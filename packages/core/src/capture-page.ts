@@ -1,5 +1,6 @@
 import type { Browser, Page } from "playwright";
 import { restrictCaptureRequests } from "./request-policy.js";
+import { captureElements } from "./capture-elements.js";
 
 export const viewport = { width: 1440, height: 900 };
 const pageTimeout = 15_000;
@@ -47,7 +48,8 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
       const url = new URL(page.url());
       const title = (await page.title()).trim();
       const links = await internalLinks(page, startUrl.origin, url);
-      return { ok: true, url, title, image, links, capturedAt } as const;
+      const elements = await captureElements(page);
+      return { ok: true, url, title, image, links, elements, capturedAt } as const;
     } catch (error) {
       const reason = getDocumentError() ?? error;
       const message = reason instanceof Error ? reason.message : String(reason);

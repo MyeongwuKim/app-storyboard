@@ -1,0 +1,21 @@
+{
+  "name": "@app-storyboard/vite-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@app-storyboard/core": "0.1.0",
+    "magic-string": "^0.30.21",
+    "typescript": "5.9.3"
+  },
+  "peerDependencies": {
+    "vite": "^7 || ^8"
+  }
+}
