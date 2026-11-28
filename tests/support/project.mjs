@@ -36,14 +36,15 @@ export async function startProject(test, files, options = {}) {
 }
 
 export async function analyzeProject({ project, url }, ...args) {
-  const result = await exec(process.execPath, [cli, "analyze", "--server-url", url, ...args], { cwd: project });
+  const result = await exec(process.execPath, [cli, "capture", "--server-url", url, ...args], { cwd: project });
   const directory = result.stdout.trim();
   const manifest = JSON.parse(await readFile(join(directory, "result.json"), "utf8"));
   return { directory, manifest, stderr: result.stderr };
 }
 
-export async function openViewer(test, directory) {
-  const viewer = spawn(process.execPath, [cli, "view", "--result", directory], { stdio: ["ignore", "pipe", "pipe"] });
+export async function openViewer(test, ...directories) {
+  const resultArgs = directories.flatMap((directory) => ["--result", directory]);
+  const viewer = spawn(process.execPath, [cli, "view", ...resultArgs], { stdio: ["ignore", "pipe", "pipe"] });
   test.after(async () => {
     if (viewer.exitCode === null && viewer.signalCode === null) {
       const exited = once(viewer, "exit");

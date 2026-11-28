@@ -3,6 +3,7 @@ import { functionNode, projectFile, resolveDeclaration, sourceLocation } from ".
 import type { CallGraph, CallNode } from "./result.js";
 import { isStateUpdate, resolveStoreAction } from "./state-calls.js";
 import { integrationCall } from "./integration-calls.js";
+import { callbackFunction } from "./jsx-callbacks.js";
 
 function functionLabel(node: ts.FunctionLikeDeclaration) {
   if (node.name) return node.name.getText();
@@ -15,7 +16,9 @@ function functionLabel(node: ts.FunctionLikeDeclaration) {
  * 외부 호출과 해석할 수 없는 호출은 호출 위치에서 경계로 남긴다.
  */
 export function analyzeCalls(root: string, checker: ts.TypeChecker, handler: ts.FunctionLikeDeclaration,
-  origin?: { hook: ts.FunctionLikeDeclaration; call: ts.CallExpression }): CallGraph {
+  origin?: { hook: ts.FunctionLikeDeclaration; call: ts.CallExpression },
+  callbacks?: { resolve: (expression: ts.Node) => ts.FunctionLikeDeclaration | undefined; inspect: (node: ts.FunctionLikeDeclaration) => void;
+    binding?: (expression: ts.Node) => ts.Expression | undefined }): CallGraph {
   const nodes: CallNode[] = [];
   const edges: CallGraph["edges"] = [];
   const known = new Map<ts.FunctionLikeDeclaration, string>();
@@ -39,27 +42,32 @@ export function analyzeCalls(root: string, checker: ts.TypeChecker, handler: ts.
     edges.push({ from, to: entryId, location: sourceLocation(root, origin.call), relation: "returns-handler" });
   }
   for (const fn of pending) {
+    callbacks?.inspect(fn);
     const from = known.get(fn)!;
     function visit(node: ts.Node) {
       if (functionNode(node) === node) return;
       if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
         const location = sourceLocation(root, node);
-        const declaration = resolveDeclaration(checker, node.expression);
+        const bound = callbacks?.binding?.(node.expression);
+        const expression = bound ?? node.expression;
+        const declaration = resolveDeclaration(checker, expression);
         const local = declaration && projectFile(root, declaration.getSourceFile().fileName);
         const store = resolveStoreAction(checker, declaration);
-        const target = store?.action ?? functionNode(node.expression) ?? (local ? functionNode(declaration) : undefined);
+        const prop = callbacks?.resolve(node.expression);
+        const target = store?.action ?? prop ?? (local ? callbackFunction(checker, node.expression, declaration) : functionNode(node.expression));
         let to: string;
         if (target) {
           to = addFunction(target, store ? "store-action" : undefined);
         } else {
           to = "call-" + (nodes.length + 1);
           const stateUpdate = isStateUpdate(checker, declaration);
-          const integration = integrationCall(checker, node.expression);
-          nodes.push({ id: to, name: node.expression.getText(), kind: integration?.kind ?? (stateUpdate ? "state-update" : "boundary"), source: location,
+          const integration = integrationCall(checker, expression);
+          nodes.push({ id: to, name: expression.getText(), kind: integration?.kind ?? (stateUpdate ? "state-update" : "boundary"),
+            source: bound && stateUpdate ? sourceLocation(root, bound) : location,
             reason: integration?.reason ?? (stateUpdate ? undefined : store ? "Unresolved Zustand selector or action." :
               declaration && !local ? "External implementation." : "Unresolved call target.") });
         }
-        edges.push({ from, to, location });
+        edges.push({ from, to, location, relation: prop || bound ? "prop-callback" : undefined });
       }
       ts.forEachChild(node, visit);
     }

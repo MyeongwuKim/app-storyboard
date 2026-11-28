@@ -33,9 +33,11 @@ createRoot(document.getElementById("root")).render(location.pathname === "/accou
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.goto(await openViewer(t, router.directory));
-  await page.getByRole("button", { name: "Open screen /places/:id", exact: true }).click();
-  await page.getByRole("button", { name: "/places/73", exact: true }).click();
+  await page.getByRole("button", { name: "Open screen /places/:id · /places/73", exact: true }).click();
+  await page.getByRole("button", { name: "Information", exact: true }).click();
+  await page.getByRole("button", { name: "Elements", exact: true }).click();
   await page.getByRole("button", { name: "Inspect berth", exact: true }).click();
+  await page.getByRole("button", { name: "로직 보기" }).click();
   await page.getByText("recordInspection → inspectBerth", { exact: true }).click();
   await page.getByText(/Call site · inspection.ts:10:/).waitFor();
   const evidence = fileURLToPath(new URL("../.app-storyboard/evidence/", import.meta.url));
@@ -44,7 +46,10 @@ createRoot(document.getElementById("root")).render(location.pathname === "/accou
 
   await page.goto(await openViewer(t, plain.directory));
   await page.getByRole("button", { name: "Open screen /", exact: true }).click();
+  await page.getByRole("button", { name: "Information", exact: true }).click();
+  await page.getByRole("button", { name: "Elements", exact: true }).click();
   await page.getByRole("button", { name: "Offline source", exact: true }).click();
+  await page.getByRole("button", { name: "로직 보기" }).click();
   await page.getByText("Element is not instrumented.", { exact: true }).waitFor();
   await page.getByRole("img", { name: "Full capture of /", exact: true }).evaluate((element) => element.decode());
 });

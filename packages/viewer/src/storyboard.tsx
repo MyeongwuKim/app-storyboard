@@ -1,213 +1,256 @@
-import { useState } from "react";
-import { Background, Controls, Handle, Position, ReactFlow } from "@xyflow/react";
-import type { Node, NodeProps } from "@xyflow/react";
-import type { AnalysisRun, Capture, Screen, ScreenElement } from "@app-storyboard/core/result";
-import { buildFlowGraph } from "./flow-graph.js";
-import { CaptureInspector } from "./element-details.js";
-import type { TransitionEdge, TransitionEndpoint } from "./flow-graph.js";
+import { useMemo, useState } from "react";
+import type { ReactNode } from "react";
+import { Background, BackgroundVariant, Controls, ReactFlow, ReactFlowProvider, useReactFlow } from "@xyflow/react";
+import type { AnalysisRun, ScreenElement, WireframeElement } from "@app-storyboard/core/result";
+import { CandidateDetail, CaptureDetail, WireframeDetail } from "./capture-detail.js";
+import { DiscoveryDetails } from "./discovery-details.js";
+import { ActionEdge, BoardSections, CandidateFrame, ScreenFrame } from "./flow-elements.js";
+import type { StoryboardNode } from "./flow-elements.js";
+import { buildBoard, isIncomplete, isSupportingTransition, layoutBoard, makeEdges, routeCanvasEdges } from "./flow-graph.js";
+import { useBoardDetailPanel } from "./board-detail-panel.js";
+import type { BoardTransition, TransitionEdge } from "./flow-graph.js";
+import { buildOverview, layoutOverview } from "./overview.js";
 
-type ScreenNode = Node<{
-  title: string;
-  pathname: string;
-  capture: Capture;
-  active: boolean;
-  open: () => void;
-}, "screen">;
+const nodeTypes = { frame: ScreenFrame, candidate: CandidateFrame };
+const edgeTypes = { storyboard: ActionEdge };
+const fitOptions = { padding: 0.16, maxZoom: 1 };
 
-/** 초기 State 캡처를 노드 안에 표시하고 클릭 및 키보드 선택을 상세 패널에 전달한다. */
-function ScreenCard({ data }: NodeProps<ScreenNode>) {
-  return (
-    <>
-      <Handle id="left-out" type="source" position={Position.Left} className="screen-port screen-port-upper" />
-      <Handle id="right-in" type="target" position={Position.Right} className="screen-port screen-port-upper" />
-      <Handle id="right-out" type="source" position={Position.Right} className="screen-port screen-port-lower" />
-      <Handle id="left-in" type="target" position={Position.Left} className="screen-port screen-port-lower" />
-      <Handle id="top-out" type="source" position={Position.Top} className="screen-port screen-port-offset-left" />
-      <Handle id="bottom-in" type="target" position={Position.Bottom} className="screen-port screen-port-offset-left" />
-      <Handle id="bottom-out" type="source" position={Position.Bottom} className="screen-port screen-port-offset-right" />
-      <Handle id="top-in" type="target" position={Position.Top} className="screen-port screen-port-offset-right" />
-      <button
-        type="button"
-        className="screen-card nodrag nopan"
-        aria-label={`Open screen ${data.title}`}
-        aria-pressed={data.active}
-        onClick={data.open}
-      >
-        <img src={`/${data.capture.file}`} width={data.capture.width} height={data.capture.height} alt="" />
-        <span className="screen-title">{data.title}</span>
-        <span className="screen-path">{data.pathname}</span>
-      </button>
-    </>
-  );
-}
+type StoryboardProps = { run: AnalysisRun; captureBase: string; sessionControl?: ReactNode };
 
-const nodeTypes = { screen: ScreenCard };
-
-function initialState(screen: Screen) {
-  const instance = screen.instances[0];
-  // 결과 스키마에서 초기 상태 참조가 존재하는지 확인한다.
-  return instance.states.find((state) => state.id === instance.initialStateId)!;
-}
-
-type ScreenState = Screen["instances"][number]["states"][number];
-
-function CaptureDetail({ screen, state, instance, open, links, actions, mode, setMode }: {
-  screen?: Screen;
-  state?: ScreenState;
-  instance?: Screen["instances"][number];
-  open: (endpoint: TransitionEndpoint) => void;
-  links: Map<string, TransitionEndpoint>;
-  actions: Map<string, TransitionEndpoint>;
-  mode: "inspect" | "flow";
-  setMode: (mode: "inspect" | "flow") => void;
-}) {
-  if (!screen || !state || !instance) {
-    return (
-      <aside className="capture-detail" aria-label="Screen details">
-        <h2>Screen details</h2>
-        <p className="empty-detail">Select a screen or an arrow to open a capture.</p>
-      </aside>
-    );
-  }
-  const { capture, url } = state;
-  const destination = (element: ScreenElement) => {
-    const action = actions.get(element.id);
-    if (action) return action;
-    if (!element.href || element.directBlocked) return;
-    const target = new URL(element.href);
-    target.hash = "";
-    target.searchParams.sort();
-    return links.get(target.href);
-  };
-  return (
-    <aside className="capture-detail" aria-label="Screen details">
-      <h2>{screen.title}</h2>
-      <p className="capture-url">{url}</p>
-      {screen.routing?.status === "unknown" && <p className="capture-url">{screen.routing.reason}</p>}
-      {screen.instances.length > 1 && (
-        <ul className="instance-list" aria-label="Screen instances">
-          {screen.instances.map((item) => (
-            <li key={item.id}>
-              <button type="button" aria-pressed={item.id === instance.id}
-                onClick={() => open({ screenId: screen.id, instanceId: item.id, stateId: item.initialStateId })}>
-                {new URL(item.url).pathname + new URL(item.url).search}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {Object.entries(instance.params ?? {}).map(([name, value]) => <p className="capture-url" key={name}>{name} = {value}</p>)}
-      {[...new URL(url).searchParams].map(([name, value], index) => <p className="capture-url" key={index}>{name} = {value}</p>)}
-      {!!state.network?.missingRequired.length && <p role="status">Incomplete capture: required test data was unavailable.</p>}
-      {state.readiness && state.readiness.status !== "ready" && <p role="status">
-        {state.readiness.status}{state.readiness.timedOut ? " · Wait expired" : ""}: {state.readiness.reasons.join(" ")}
-      </p>}
-      {!!state.network?.blocked.length && <details className="run-diagnostics">
-        <summary>Blocked browser requests</summary>
-        <ul>{state.network.blocked.map(({ url, method, reason }, index) => <li key={index}>{method} {url} · {reason}</li>)}</ul>
-      </details>}
-      {instance.states.length > 1 && (
-        <ul className="instance-list" aria-label="Instance states">
-          {instance.states.map((item) => (
-            <li key={item.id}><button type="button" aria-pressed={item.id === state.id}
-              onClick={() => open({ screenId: screen.id, instanceId: instance.id, stateId: item.id })}>
-              {item.label ?? "Initial"}
-            </button></li>
-          ))}
-        </ul>
-      )}
-      <CaptureInspector key={state.capture.file} capture={capture} fullCapture={state.fullCapture} title={screen.title} elements={state.elements ?? []}
-        mode={mode} setMode={setMode}
-        canFollow={(element) => Boolean(destination(element))}
-        follow={(element) => { const next = destination(element); if (next) open(next); }} />
-      <dl className="capture-meta">
-        <div><dt>State</dt><dd>{state.label ?? "Initial"}</dd></div>
-        <div><dt>Viewport</dt><dd>{capture.width} × {capture.height}</dd></div>
-      </dl>
-    </aside>
-  );
-}
-
-/** 저장된 Screen을 React Flow 노드로 표시하고 선택한 캡처를 옆에서 연다. */
-export function Storyboard({ run }: { run: AnalysisRun }) {
-  const [destination, setDestination] = useState<TransitionEndpoint>();
-  const [mode, setMode] = useState<"inspect" | "flow">("inspect");
-  const selected = run.screens.find((screen) => screen.id === destination?.screenId);
-  const selectedInstance = selected?.instances.find((instance) => instance.id === destination?.instanceId);
-  const selectedState = selectedInstance?.states.find((state) => state.id === destination?.stateId);
-  const links = new Map<string, TransitionEndpoint>();
-  const actions = new Map<string, TransitionEndpoint>();
-  for (const transition of run.transitions) {
-    const { from, to, trigger, elementId } = transition;
-    if (from.screenId !== destination?.screenId ||
-        from.instanceId !== destination.instanceId || from.stateId !== destination.stateId) continue;
-    if (trigger === "element-click") {
-      if (elementId) actions.set(elementId, to);
-      continue;
+/** 분석된 화면의 자동 배치를 보여준다. 캔버스의 확대, 선택, 표시 필터만 관리한다. */
+function StoryboardCanvas({ run, captureBase, sessionControl }: StoryboardProps) {
+  const board = useMemo(() => buildBoard(run), [run]);
+  const [selection, setSelection] = useState<{ id: string; edge?: BoardTransition }>();
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [showDirect, setShowDirect] = useState(false);
+  const [showUnverified, setShowUnverified] = useState(() => board.frames.every(({ state }) => isIncomplete(state)));
+  const [showSupporting, setShowSupporting] = useState(false);
+  const [feature, setFeature] = useState("");
+  const [captureMode, setCaptureMode] = useState<"view" | "inspect" | "flow">("view");
+  const [focusedElement, setFocusedElement] = useState<ScreenElement>();
+  const [focusedWireframe, setFocusedWireframe] = useState<WireframeElement>();
+  const reactFlow = useReactFlow<StoryboardNode, TransitionEdge>();
+  const discovery = run.discovery;
+  const overview = useMemo(() => {
+    const representation = discovery?.structure && buildOverview(board, discovery);
+    return representation && representation.groups.length ? representation : undefined;
+  }, [board, discovery]);
+  const layout = useMemo(() => overview && overview.groups.length ? layoutOverview(board, overview, feature, run) :
+    layoutBoard(board, collapsed, showDirect, showUnverified, showSupporting, feature),
+    [overview, board, collapsed, showDirect, showUnverified, showSupporting, feature, run]);
+  const routes = useMemo(() => routeCanvasEdges(layout, showSupporting, selection?.id), [layout, showSupporting, selection?.id]);
+  const selected = selection && board.byId.get(selection.id);
+  const selectedCandidate = selection && board.candidates.find(({ id }) => id === selection.id);
+  const panel = useBoardDetailPanel();
+  const structure = run.discovery?.structure;
+  const rootsWithStates = board.frames.filter(({ isInitial, variations }) => isInitial && variations);
+  const allCollapsed = rootsWithStates.length > 0 && rootsWithStates.every(({ id }) => collapsed.has(id));
+  const titleCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { isInitial, screen, preview, title } of board.frames) {
+      if (isInitial) {
+        const name = preview?.frame ? title : screen.title;
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
     }
-    const target = run.screens.find(({ id }) => id === to.screenId)?.instances.find(({ id }) => id === to.instanceId);
-    const url = transition.href ?? target?.states.find(({ id }) => id === to.stateId)?.url;
-    if (url) {
-      const address = new URL(url);
-      address.hash = "";
-      address.searchParams.sort();
-      links.set(address.href, to);
+    return counts;
+  }, [board]);
+
+  function open(id: string, edge?: BoardTransition, preserveMode = false) {
+    const frame = board.byId.get(id);
+    if (!frame && !board.candidates.some((candidate) => candidate.id === id)) return;
+    if (frame && !frame.isInitial && collapsed.has(frame.rootId)) {
+      setCollapsed((current) => {
+        const next = new Set(current);
+        next.delete(frame.rootId);
+        return next;
+      });
     }
+    if (!preserveMode) setCaptureMode("view");
+    setFocusedElement(undefined);
+    setFocusedWireframe(undefined);
+    if (!selection || panel.collapsed) {
+      const section = layout.sections.find(({ ids }) => ids.includes(id));
+      if (section) requestAnimationFrame(() => requestAnimationFrame(() => {
+        const compact = matchMedia("(max-width: 700px)").matches;
+        void reactFlow.fitView({ ...fitOptions, duration: 180, padding: compact ? 0.12 : 0.24,
+          nodes: (compact ? [id] : section.ids).map((member) => ({ id: member })) });
+      }));
+    }
+    setSelection({ id, edge });
+    panel.expand();
   }
-  const { positions, edges } = buildFlowGraph(run, setDestination);
-  const nodes: ScreenNode[] = run.screens.map((screen) => ({
-    id: screen.id,
-    type: "screen",
-    position: positions.get(screen.id)!,
-    data: {
-      title: screen.title,
-      pathname: screen.pathname,
-      capture: initialState(screen).capture,
-      active: screen.id === destination?.screenId,
-      open: () => setDestination({
-        screenId: screen.id,
-        instanceId: screen.instances[0].id,
-        stateId: screen.instances[0].initialStateId,
-      }),
-    },
-  }));
+
+  function updateCollapsed(next: ReadonlySet<string>) {
+    if (selected && !selected.isInitial && next.has(selected.rootId)) setSelection({ id: selected.rootId });
+    setCollapsed(next);
+    fitCanvas();
+  }
+
+  function fitCanvas() {
+    requestAnimationFrame(() => void reactFlow.fitView({ ...fitOptions, padding: 0.29, duration: 220 }));
+  }
+
+  function fitBoard() {
+    if (!layout.tabs.length) return fitCanvas();
+    const width = Math.max(...layout.tabs.map((tab) => tab.x + tab.width));
+    const height = Math.max(...layout.tabs.map((tab) => tab.y + tab.height));
+    void reactFlow.fitBounds({ x: 0, y: 0, width, height }, { padding: 0.12, duration: 220 });
+  }
+
+  function toggleUnverified() {
+    setShowUnverified(!showUnverified);
+    fitCanvas();
+  }
+
+  function toggle(rootId: string) {
+    const next = new Set(collapsed);
+    if (next.has(rootId)) next.delete(rootId);
+    else next.add(rootId);
+    updateCollapsed(next);
+  }
+
+  const edges = makeEdges(routes, selection?.id, selection?.edge?.id).map((edge): TransitionEdge => {
+    const data = edge.data!;
+    const openEdge = () => open(data.connection.to, data.connection);
+    return {
+      ...edge,
+      data: { ...data, open: openEdge },
+      domAttributes: {
+        onKeyDown: (event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          openEdge();
+        },
+      },
+    };
+  });
+  const sectionFor = new Map(layout.sections.flatMap((section) => section.ids.map((id) => [id, section] as const)));
+  const nodes: StoryboardNode[] = layout.frames.map((frame) => {
+    const name = frame.isInitial && !frame.preview?.frame ? frame.screen.title : frame.title;
+    const suffix = frame.isInitial && (titleCounts.get(name) ?? 0) > 1 ? " · " + frame.path : "";
+    return { id: frame.id, type: "frame", position: layout.positions.get(frame.id)!,
+      data: { frame, captureBase, active: selected?.id === frame.id, accessibleName: "Open screen " + name + suffix, collapsed: collapsed.has(frame.id),
+        section: sectionFor.get(frame.id)?.title ?? "", root: sectionFor.get(frame.id)?.root === frame.id,
+        open: () => open(frame.id), toggle: () => toggle(frame.id), inspect: (element) => { setFocusedElement(element); panel.expand(); },
+        focusedElement: selected?.id === frame.id ? focusedElement?.id : undefined,
+        semanticScreen: overview?.semantic.has(frame.id),
+        overviewStateCount: overview ? overview.children.get(frame.id)?.length ?? 0 : undefined } };
+  });
+  for (const candidate of layout.candidates) {
+    const section = sectionFor.get(candidate.id);
+    nodes.push({ id: candidate.id, type: "candidate", position: layout.positions.get(candidate.id)!,
+      draggable: false, data: { ...candidate, section: section?.title ?? "", root: section?.root === candidate.id,
+        active: selection?.id === candidate.id, open: () => open(candidate.id),
+        focusedElement: selection?.id === candidate.id ? focusedWireframe?.id : undefined,
+        inspect: (item) => { open(candidate.id); setFocusedWireframe(item); } } });
+  }
+  const unverified = board.unverifiedFrameIds.size + board.candidates.filter(({ discovered }) => discovered).length;
+  const incomplete = board.frames.filter(({ state }) => isIncomplete(state)).length;
+  const observed = board.transitions.filter(({ observed }) => observed).length;
+  const shown = overview ? overview.overviewNodes.size : board.frames.length;
+  const available = overview ? board.frames.filter(({ id, state }) => overview.overviewNodes.has(id) && !isIncomplete(state)).length : undefined;
+  const renderedPreviews = discovery?.previews?.filter(({ status }) => status === "rendered").length;
+  const selectedParent = selection && overview?.parents.get(selection.id);
+  const selectedTarget = selection && (board.targetByNode.get(selection.id) ??
+    (selectedParent ? board.targetByNode.get(selectedParent) : undefined));
+  const context = overview && selection ? { states: overview.children.get(selection.id) ?? [],
+    dataProfiles: discovery?.dataProfiles?.filter(({ targetId }) => targetId === selectedTarget?.id),
+    dataDiagnostics: selectedTarget ? [...new Set(discovery?.diagnostics.filter((message) => message.startsWith(selectedTarget.id + ": ")))] : undefined,
+    parent: selectedParent ? { id: selectedParent, title: board.byId.get(selectedParent)?.title ??
+      board.candidates.find(({ id }) => id === selectedParent)?.label ?? "Parent" } : undefined,
+    openState: (id: string) => open(id, undefined, true) } : undefined;
+  const outgoing = selection ? board.transitions.filter((edge) => edge.role !== "hierarchy" && edge.from === selection.id &&
+    (edge.observed || edge.inferred || showDirect)) : [];
 
   return (
     <main className="workspace">
       <header className="workspace-header">
-        <p>App Storyboard Explorer</p>
-        <h1>Storyboard</h1>
-        {!!run.diagnostics?.length && (
-          <details className="run-diagnostics">
+        <div className="workspace-name">
+          <span className="workspace-mark" aria-hidden="true"><i /><i /><i /></span>
+          <div><h1>Storyboard</h1><p>{run.projectPath.split(/[\\/]/).filter(Boolean).slice(-2).join(" / ")}</p></div>
+        </div>
+        <div className="workspace-summary">
+          {discovery?.wireframes ? <span>{discovery.wireframes.length} source wireframes</span> : overview ? <><span>{renderedPreviews === undefined ? `${available}/${shown} overview captures verified` :
+            `${renderedPreviews} component previews · ${observed} app actions`}</span><span>{discovery?.targets.length} source targets</span></> :
+            <><span>{board.frames.length} frames</span><span>{observed} observed actions</span></>}
+          {run.session && !sessionControl && <span>{run.session === "guest" ? "Guest run" : "Test session run"}</span>}
+          {!overview && incomplete > 0 && <span className="capture-warning">{incomplete} incomplete</span>}
+        </div>
+        <div className="board-tools" aria-label="Board controls">
+          {sessionControl}
+          {overview && <select value={feature} aria-label="Filter by feature" onChange={(event) => {
+            setFeature(event.currentTarget.value);
+            setSelection(undefined);
+            fitCanvas();
+          }}><option value="">All features</option>
+            {overview.groups.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
+          </select>}
+          {!overview && !discovery?.wireframes && <><select aria-label="Jump to section" defaultValue="" onChange={(event) => {
+            const section = layout.sections.find(({ id }) => id === event.currentTarget.value);
+            if (section) void reactFlow.fitView({ ...fitOptions, duration: 220, nodes: section.ids.map((id) => ({ id })) });
+            event.currentTarget.value = "";
+          }}>
+            <option value="">Jump to section</option>
+            {layout.sections.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
+          </select>
+          {rootsWithStates.length > 0 && <button type="button" onClick={() => updateCollapsed(allCollapsed ? new Set() : new Set(rootsWithStates.map(({ id }) => id)))}>
+            {allCollapsed ? "Expand states" : "Collapse states"}
+          </button>}
+          <button type="button" aria-pressed={showDirect} onClick={() => setShowDirect(!showDirect)}>URL discovery</button>
+          {unverified > 0 && <button type="button" aria-pressed={showUnverified} onClick={toggleUnverified}>
+            Unverified screens ({unverified})
+          </button>}</>}
+          {board.transitions.some((edge) => edge.role !== "hierarchy" && isSupportingTransition(edge)) &&
+            <button type="button" aria-pressed={showSupporting} onClick={() => setShowSupporting(!showSupporting)}>Supporting actions</button>}
+          <button type="button" onClick={fitBoard}>Fit board</button>
+          {run.discovery && <DiscoveryDetails discovery={run.discovery} open={open} />}
+          {(run.exploration || !!run.diagnostics?.length) && <details className="run-diagnostics">
             <summary>Exploration diagnostics</summary>
-            {run.limits && <p>{Object.entries(run.limits).map(([key, value]) => key + " = " + value).join(" · ")}</p>}
-            <ul>{run.diagnostics.map(({ url, destination, message }, index) =>
-              <li key={index}>{message} {url}{destination ? " → " + destination : ""}</li>)}</ul>
-          </details>
-        )}
+            <ul>
+              {run.exploration && <li>
+                <strong>{run.exploration.usedNodes} of {run.exploration.maxNodes} frames used</strong>
+                {` · ${run.exploration.remainingNodes} remaining · ${run.exploration.skippedScreens} screens skipped · ${run.exploration.skippedActions} actions skipped`}
+              </li>}
+              {run.diagnostics?.map(({ url, destination, message }, index) =>
+                <li key={index}><strong>{new URL(url).pathname}</strong> {message}{destination ? " → " + new URL(destination).pathname : ""}</li>)}
+            </ul>
+          </details>}
+        </div>
       </header>
-      <div className="workspace-content">
-        <section className="flow-canvas" aria-label="Screen storyboard">
-          <ReactFlow<ScreenNode, TransitionEdge>
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            onEdgeClick={(_, edge) => setDestination(edge.data?.destination)}
-            edgesReconnectable={false}
-            deleteKeyCode={null}
-            nodesConnectable={false}
-            nodesDraggable={false}
-            nodesFocusable={false}
-            fitView
-            fitViewOptions={{ maxZoom: 1, padding: 0.16 }}
-          >
-            <Background gap={24} size={1.1} color="#c0c8bb" />
-            <Controls showInteractive={false} position="bottom-right" />
-          </ReactFlow>
-        </section>
-        <CaptureDetail screen={selected} state={selectedState} instance={selectedInstance} open={setDestination}
-          links={links} actions={actions} mode={mode} setMode={setMode} />
-      </div>
+      <section className="flow-canvas" data-panel={selected || selectedCandidate ? panel.collapsed ? "collapsed" : "open" : "none"}
+        style={panel.style} aria-label="Screen storyboard">
+        <ReactFlow<StoryboardNode, TransitionEdge>
+          nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+          onNodeClick={(_, node) => open(node.id)}
+          onEdgeClick={(_, edge) => edge.data?.open?.()}
+          nodesDraggable={false} edgesReconnectable={false} deleteKeyCode={null} nodesConnectable={false} nodesFocusable={false}
+          fitView fitViewOptions={overview && layout.sections.length > 1 ? { ...fitOptions, padding: 0.29,
+            nodes: layout.sections[0].ids.map((id) => ({ id })) } : fitOptions}
+          minZoom={0.035} maxZoom={2}
+        >
+          <Background variant={BackgroundVariant.Dots} gap={21} size={1.5} color="#dcdbea" />
+          <BoardSections sections={layout.sections} tabs={layout.tabs} />
+          <Controls showInteractive={false} position="bottom-left" />
+        </ReactFlow>
+        {(selected || selectedCandidate) && panel.render(<>
+        {selected && <CaptureDetail key={selected.id} frame={selected} captureBase={captureBase} incoming={selection?.edge}
+          outgoing={outgoing} context={context}
+          structure={structure} target={board.targetByNode.get(selected.id)} byId={board.byId}
+          mode={captureMode} setMode={setCaptureMode} element={focusedElement} setElement={setFocusedElement}
+          open={(id, edge) => open(id, edge, true)} close={() => setSelection(undefined)} />}
+        {selectedCandidate && (selectedCandidate.wireframe ?
+          <WireframeDetail key={selectedCandidate.id} candidate={selectedCandidate} structure={structure}
+            element={focusedWireframe} inspect={setFocusedWireframe} outgoing={outgoing} open={open} states={context?.states}
+            close={() => setSelection(undefined)} /> :
+          <CandidateDetail key={selectedCandidate.id} candidate={selectedCandidate} structure={structure} context={context} outgoing={outgoing}
+            close={() => setSelection(undefined)} />)}
+        </>)}
+      </section>
     </main>
   );
+}
+
+export function Storyboard(props: StoryboardProps) {
+  return <ReactFlowProvider><StoryboardCanvas {...props} /></ReactFlowProvider>;
 }

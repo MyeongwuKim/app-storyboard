@@ -1,0 +1,39 @@
+import { execFileSync } from "node:child_process";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+
+const workspace = fileURLToPath(new URL("../", import.meta.url));
+const destination = resolve(process.argv[2] ?? ".app-storyboard/package");
+const stage = await mkdtemp(join(tmpdir(), "app-storyboard-pack-"));
+async function manifest(directory) {
+  return JSON.parse(await readFile(join(workspace, directory, "package.json"), "utf8"));
+}
+
+// 내부 워크스페이스 모듈과 뷰어 번들을 하나의 설치 가능한 패키지로 묶는다.
+try {
+  const [root, cli, core, plugin] = await Promise.all(["", "packages/cli", "packages/core", "packages/vite-plugin"].map(manifest));
+  const alias = Object.fromEntries(Object.entries(core.exports).map(([name, file]) =>
+    [`@app-storyboard/core/${name.slice(2)}`, join(workspace, "packages/core", file)]));
+  alias["@app-storyboard/viewer/server"] = join(workspace, "packages/viewer/dist/server/serve.js");
+  alias["@app-storyboard/vite-plugin"] = join(workspace, "packages/vite-plugin/dist/index.js");
+  await build({ entryPoints: [join(workspace, "packages/cli/dist/cli.js")], outfile: join(stage, "dist/cli.js"),
+    alias, bundle: true, packages: "external", platform: "node", format: "esm", target: "node22" });
+  await Promise.all([
+    cp(join(workspace, "packages/cli/bin"), join(stage, "bin"), { recursive: true }),
+    cp(join(workspace, "packages/viewer/dist/web"), join(stage, "web"), { recursive: true }),
+    cp(join(workspace, "packages/cli/skills"), join(stage, "skills"), { recursive: true }),
+    mkdir(destination, { recursive: true }),
+  ]);
+  const { "@app-storyboard/core": internalCore, ...pluginDependencies } = plugin.dependencies;
+  await writeFile(join(stage, "package.json"), JSON.stringify({ name: cli.name, version: cli.version, type: cli.type,
+    bin: cli.bin, engines: root.engines, files: ["bin", "dist", "web", "skills"],
+    dependencies: { ...core.dependencies, ...pluginDependencies } }, null, 2) + "\n");
+  const npm = process.env.npm_execpath;
+  const args = ["pack", stage, "--ignore-scripts", "--pack-destination", destination];
+  execFileSync(npm ? process.execPath : "npm", npm ? [npm, ...args] : args, { stdio: "inherit" });
+} finally {
+  await rm(stage, { recursive: true, force: true });
+}

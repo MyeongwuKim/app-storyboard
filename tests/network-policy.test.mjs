@@ -2,7 +2,47 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
+import { restrictCaptureRequests } from "../packages/core/dist/request-policy.js";
 import { analyzeProject, html, startProject } from "./support/project.mjs";
+
+test("cancels in-flight route cleanup at capture teardown and blocks new requests", async () => {
+  const start = new URL("http://127.0.0.1:5173/");
+  let handle;
+  const context = { routeWebSocket() {}, route(_pattern, callback) { handle = callback; } };
+  const policy = await restrictCaptureRequests(context, {}, start, process.cwd(), {
+    mocks: [], allowReads: [{ url: "/poll", method: "GET" }], requiredReads: [], graphqlMocks: [], allowGraphqlReads: [],
+  });
+  const disposing = Promise.withResolvers();
+  const disposed = Promise.withResolvers();
+  const route = {
+    request: () => ({ url: () => start.href + "poll", resourceType: () => "fetch", method: () => "GET" }),
+    fetch: async () => ({ status: () => 200, dispose: () => { disposing.resolve(); return disposed.promise; } }),
+    fulfill: async () => undefined,
+  };
+  const running = handle(route);
+  await disposing.promise;
+  policy.prepareClose();
+  disposed.reject(new Error("apiResponse.dispose: Target page, context or browser has been closed"));
+  await running;
+  let aborted = false;
+  await handle({ abort: async () => { aborted = true; } });
+  assert.ok(aborted);
+});
+
+test("renders apps that import scoped Vite-optimized dependencies", async (t) => {
+  const app = await startProject(t, {
+    "index.html": html,
+    "main.tsx": `import React from "react";
+import { createRoot } from "react-dom/client";
+import { Position } from "@xyflow/react";
+createRoot(document.getElementById("root")!).render(<button>{Position.Left}</button>);`,
+  }, { optimizeDeps: { include: ["@xyflow/react"] } });
+
+  const run = await analyzeProject(app);
+  const state = run.manifest.screens[0].instances[0].states[0];
+  assert.equal(state.readiness.status, "ready");
+  assert.deepEqual(state.elements.map(({ name }) => name), ["left"]);
+});
 
 test("renders explicit test reads and mocks without sending blocked browser data requests", async (t) => {
   const externalHits = [];

@@ -1,9 +1,9 @@
 import { readFile, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { explorationLimitsSchema, networkSettingsSchema, readinessSettingsSchema, viewportSettingsSchema } from "@app-storyboard/core/result";
+import { explorationLimitsSchema, navigationSettingsSchema, networkSettingsSchema, privacySettingsSchema, readinessSettingsSchema, scenariosSchema, viewportSettingsSchema } from "@app-storyboard/core/result";
 
 const configName = "app-storyboard.config.json";
-type CaptureFlags = { config?: string; project?: string; "server-url"?: string; "start-url"?: string[]; output?: string };
+export type CaptureFlags = { config?: string; project?: string; "server-url"?: string; "start-url"?: string[]; output?: string; "storage-state"?: string };
 
 function isSettings(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -25,8 +25,8 @@ function configuredStarts(settings: Record<string, unknown>, fallback: string): 
   return values;
 }
 
-/** CLI 옵션을 우선 적용하고 현재 디렉터리 또는 설정 파일을 기준으로 경로를 해석한다. */
-export async function resolveCaptureOptions(flags: CaptureFlags, cwd: string) {
+/** 발견만 실행해도 같은 프로젝트 경로와 결과 디렉터리를 사용한다. */
+export async function resolveProjectSettings(flags: CaptureFlags, cwd: string) {
   const configPath = resolve(cwd, flags.config ?? configName);
   let settings: Record<string, unknown> = {};
   try {
@@ -47,7 +47,16 @@ export async function resolveCaptureOptions(flags: CaptureFlags, cwd: string) {
     throw new Error(`Project directory does not exist: ${projectPath}`);
   }
 
-  const serverValue = flags["server-url"] ?? configuredString(settings, "serverUrl");
+  const configuredOutput = flags.output === undefined ? configuredString(settings, "outputDirectory") : undefined;
+  const outputDirectory = flags.output !== undefined
+    ? resolve(cwd, flags.output)
+    : resolve(projectPath, configuredOutput ?? ".app-storyboard");
+  return { projectPath, outputDirectory, settings, serverValue: flags["server-url"] ?? configuredString(settings, "serverUrl") };
+}
+
+/** 브라우저에 전달할 URL과 설정을 검증한다. */
+export function resolveCaptureOptions(flags: CaptureFlags, cwd: string, project: Awaited<ReturnType<typeof resolveProjectSettings>>, serverValue: string) {
+  const { projectPath, outputDirectory, settings } = project;
   if (!serverValue) throw new Error("Set the local Vite URL with --server-url or config serverUrl.");
   const server = URL.parse(serverValue);
   if (!server || !["http:", "https:"].includes(server.protocol) ||
@@ -56,6 +65,8 @@ export async function resolveCaptureOptions(flags: CaptureFlags, cwd: string) {
   }
 
   const startValues = flags["start-url"] ?? configuredStarts(settings, server.href);
+  const defaultStart = flags["start-url"] === undefined && settings.startUrls === undefined && settings.startUrl === undefined &&
+    server.pathname === "/" && !server.search && !server.hash;
   const startUrls = startValues.map((value) => {
     const url = URL.parse(value, server);
     if (!value.trim() || !url || !["http:", "https:"].includes(url.protocol) ||
@@ -65,16 +76,18 @@ export async function resolveCaptureOptions(flags: CaptureFlags, cwd: string) {
     return url;
   });
 
-  const configuredOutput = flags.output === undefined ? configuredString(settings, "outputDirectory") : undefined;
-  const outputDirectory = flags.output !== undefined
-    ? resolve(cwd, flags.output)
-    : resolve(projectPath, configuredOutput ?? ".app-storyboard");
-
   const screenQueryKeys = settings.screenQueryKeys ?? [];
   if (!Array.isArray(screenQueryKeys) || !screenQueryKeys.every((item) => typeof item === "string" && item.trim())) {
     throw new Error("Config screenQueryKeys must contain non-empty query key names.");
   }
-  return { projectPath, startUrls, outputDirectory, limits: explorationLimitsSchema.parse(settings),
+  const statePath = flags["storage-state"];
+  if (statePath !== undefined && !statePath.trim()) throw new Error("--storage-state requires a local test session file or - for stdin.");
+  const storageStatePath = statePath === undefined || statePath === "-" ? statePath : resolve(cwd, statePath);
+
+  return { projectPath, startUrls, defaultStart, outputDirectory, storageStatePath, server,
+    privacy: privacySettingsSchema.parse(settings.privacy ?? {}), navigation: navigationSettingsSchema.parse(settings.navigation ?? {}),
+    limits: explorationLimitsSchema.parse(settings),
     screenQueryKeys: [...new Set<string>(screenQueryKeys)], network: networkSettingsSchema.parse(settings.network ?? {}),
+    scenarios: scenariosSchema.parse(settings.scenarios),
     viewport: viewportSettingsSchema.parse(settings.viewport), readiness: readinessSettingsSchema.parse(settings.readiness ?? {}) };
 }

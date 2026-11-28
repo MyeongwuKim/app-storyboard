@@ -42,7 +42,10 @@ declare const go: (href: string) => void;`,
   const page = await browser.newPage();
   await page.goto(await openViewer(t, result.directory));
   await page.getByRole("button", { name: "Open screen /", exact: true }).click();
+  await page.getByRole("button", { name: "Information", exact: true }).click();
+  await page.getByRole("button", { name: "Elements", exact: true }).click();
   await page.getByRole("button", { name: "Inspect", exact: true }).click();
+  await page.getByRole("button", { name: "로직 보기" }).click();
   await page.getByText("inspect → next", { exact: true }).click();
   await page.getByText("Call site · first.ts:2:29", { exact: true }).waitFor();
   await page.getByText("next()", { exact: true }).first().waitFor();

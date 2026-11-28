@@ -27,16 +27,29 @@ export function functionNode(node: ts.Node | undefined): ts.FunctionLikeDeclarat
   if (node && ts.isFunctionLike(node) && "body" in node && node.body) return node;
 }
 
-/** 프로젝트의 원본과 DOM 식별자를 검증하고 같은 스냅샷에서 이벤트 선언을 찾는다. */
-export function createProjectCode(root: string) {
+/** 솔루션 tsconfig도 실제 소스가 속한 설정을 찾아 경로 별칭을 적용한다. */
+function compilerOptions(root: string, roots: string[]) {
   const configPath = ts.findConfigFile(root, ts.sys.fileExists);
-  const config = configPath ? ts.readConfigFile(configPath, ts.sys.readFile) : undefined;
-  const parsed = config?.config && configPath ? ts.parseJsonConfigFileContent(config.config, ts.sys, root, undefined, configPath) : undefined;
-  const roots = ts.sys.readDirectory(root, [".tsx", ".jsx", ".ts", ".js", ".mjs", ".mts", ".cjs", ".cts"],
+  if (!configPath) return;
+  const host = { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => undefined };
+  const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, host);
+  const expected = new Set(roots);
+  const referenced = (parsed?.projectReferences ?? []).flatMap(({ path }) => {
+    if (!projectFile(root, path)) return [];
+    const config = ts.getParsedCommandLineOfConfigFile(path.endsWith(".json") ? path : resolve(path, "tsconfig.json"), {}, host);
+    return config ? [{ config, matches: config.fileNames.filter((file) => expected.has(file)).length }] : [];
+  }).sort((a, b) => b.matches - a.matches)[0];
+  return referenced?.matches ? { ...referenced.config.options, ...parsed?.options,
+    paths: { ...referenced.config.options.paths, ...parsed?.options.paths } } : parsed?.options;
+}
+
+/** 프로젝트의 원본과 DOM 식별자를 검증하고 같은 스냅샷에서 이벤트 선언을 찾는다. */
+export function createProjectCode(root: string, files?: readonly string[]) {
+  const roots = files ? files.map((file) => resolve(root, file)) : ts.sys.readDirectory(root, [".tsx", ".jsx", ".ts", ".js", ".mjs", ".mts", ".cjs", ".cts"],
     ["**/node_modules/**", "**/.git/**", "**/dist/**", "**/.app-storyboard/**"]);
   const program = ts.createProgram(roots, {
     target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
-    ...parsed?.options, allowJs: true, jsx: ts.JsxEmit.Preserve, noEmit: true, types: [], skipLibCheck: true,
+    ...compilerOptions(root, roots), allowJs: true, jsx: ts.JsxEmit.Preserve, noEmit: true, types: [], skipLibCheck: true,
   });
   const checker = program.getTypeChecker();
   const sourceRoot = realpathSync(root);
@@ -77,6 +90,7 @@ export function createProjectCode(root: string) {
       source: sourceLocation(root, tag),
       handler: declaration && projectFile(root, declaration.getSourceFile().fileName) ? sourceLocation(root, declaration) : undefined,
       function: declaration,
+      expression,
       handlerDeclaration,
       customLink: tag.attributes.properties.some((property) => ts.isJsxSpreadAttribute(property) ||
         ts.isJsxAttribute(property) && /^on[A-Z]/.test(property.name.getText())),
@@ -88,5 +102,5 @@ export function createProjectCode(root: string) {
   const referenced = new Set(localSources.flatMap((source) => source.statements.filter(ts.isImportDeclaration)
     .flatMap((statement) => checker.getSymbolAtLocation(statement.moduleSpecifier)?.declarations ?? [])));
   const sources = localSources.filter((source) => !/(^|\/)vite\.config\.[cm]?[jt]s$/.test(source.fileName) || referenced.has(source));
-  return { lookup, checker, sources };
+  return { lookup, checker, program, sources };
 }

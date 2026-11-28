@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analysisRunSchema } from "@app-storyboard/core/result";
+import { supplementScreenFlow } from "./screen-flow.js";
 
 const webDirectory = fileURLToPath(new URL("../web/", import.meta.url));
 const assetTypes: Readonly<Record<string, string>> = {
@@ -19,14 +20,28 @@ async function readRun(directory: string) {
   }
 }
 
-/** 저장된 분석 결과와 뷰어 빌드를 대상 앱과 독립된 루프백 주소에서 제공한다. */
-export async function serveStoryboard(directory: string) {
-  const run = await readRun(directory);
-  const index = await readFile(join(webDirectory, "index.html"), "utf8");
-  const captureFiles = new Set(run.screens.flatMap((screen) =>
-    screen.instances.flatMap((instance) => instance.states.flatMap((state) =>
-      ["/" + state.capture.file, ...(state.fullCapture ? ["/" + state.fullCapture.file] : [])]))
-  ));
+/** 실행별 결과와 캡처 파일을 한 루프백 주소에서 제공한다. 기존 결과 URL은 첫 실행을 사용한다. */
+export async function serveStoryboard(input: string | readonly string[]) {
+  const directories = typeof input === "string" ? [input] : [...new Set(input)];
+  if (!directories.length) throw new Error("Provide at least one saved run directory.");
+  const [index, results] = await Promise.all([
+    readFile(join(webDirectory, "index.html"), "utf8"),
+    Promise.all(directories.map(async (directory, index) => {
+      const run = await readRun(directory);
+      const captureFiles = new Set(run.screens.flatMap((screen) =>
+        screen.instances.flatMap((instance) => instance.states.flatMap((state) =>
+          ["/" + state.capture.file, ...(state.fullCapture ? ["/" + state.fullCapture.file] : [])]))
+      ));
+      for (const { frame } of run.discovery?.previews ?? []) {
+        if (frame) captureFiles.add("/" + frame.capture.file);
+        if (frame?.fullCapture) captureFiles.add("/" + frame.fullCapture.file);
+      }
+      const enriched = await supplementScreenFlow(run);
+      return { id: String(index + 1), session: run.session, directory, captureFiles, manifest: JSON.stringify(enriched) };
+    })),
+  ]);
+  const resultsById = new Map(results.map((result) => [result.id, result]));
+  const runList = JSON.stringify(results.map(({ id, session }) => ({ id, session })));
   const host = "127.0.0.1";
   const server = createServer(async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
@@ -43,18 +58,24 @@ export async function serveStoryboard(directory: string) {
     }
 
     const pathname = request.url?.split("?")[0] ?? "";
+    const scoped = /^\/runs\/(\d+)(\/.*)$/.exec(pathname);
+    const result = scoped ? resultsById.get(scoped[1]) : results[0];
+    const resultPath = scoped?.[2] ?? pathname;
     let contentType: string;
     let body: Buffer | string;
     try {
       if (pathname === "/") {
         contentType = "text/html; charset=utf-8";
         body = index;
-      } else if (pathname === "/result.json") {
+      } else if (pathname === "/runs.json") {
         contentType = "application/json; charset=utf-8";
-        body = JSON.stringify(run);
-      } else if (captureFiles.has(pathname)) {
+        body = runList;
+      } else if (result && resultPath === "/result.json") {
+        contentType = "application/json; charset=utf-8";
+        body = result.manifest;
+      } else if (result?.captureFiles.has(resultPath)) {
         contentType = "image/png";
-        body = await readFile(join(directory, pathname.slice(1)));
+        body = await readFile(join(result.directory, resultPath.slice(1)));
       } else if (/^\/assets\/[\w.-]+\.(js|css)$/.test(pathname)) {
         contentType = assetTypes[extname(pathname)];
         body = await readFile(join(webDirectory, pathname.slice(1)));

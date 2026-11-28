@@ -1,56 +1,385 @@
-import { MarkerType } from "@xyflow/react";
-import type { Edge } from "@xyflow/react";
-import type { AnalysisRun, ObservedTransition } from "@app-storyboard/core/result";
+import { MarkerType, Position } from "@xyflow/react";
+import type { Edge, XYPosition } from "@xyflow/react";
+import type { AnalysisRun, ObservedTransition, PreviewReport, Screen, Wireframe } from "@app-storyboard/core/result";
+import type { GraphTransition } from "@app-storyboard/core/structure";
+import { mountedScreenTransitions } from "@app-storyboard/core/transition-mounts";
+import { edgeGeometry, orthogonalPath, segments } from "./board-edge-routing.js";
+import type { Box } from "./board-edge-routing.js";
+import { arrangeGroup, contextualEdgesFor, stackGroups } from "./board-layout.js";
+import { groupFlows } from "./flow-groups.js";
+import type { Group } from "./flow-groups.js";
 
-export type TransitionEndpoint = ObservedTransition["to"];
-export type TransitionEdge = Edge<{ destination: TransitionEndpoint }>;
+export type TransitionEndpoint = ObservedTransition["from"];
+type State = Screen["instances"][number]["states"][number];
+export type BoardTarget = NonNullable<AnalysisRun["discovery"]>["targets"][number];
 
-/**
- * 연결된 화면을 앞에, 연결 없는 시작 화면을 별도 줄에 배치한다.
- * 양방향 전이는 서로 다른 포트를 사용해 각각 선택할 수 있게 한다.
- */
-export function buildFlowGraph(run: AnalysisRun, open: (destination: TransitionEndpoint) => void) {
-  const screens = new Map(run.screens.map((screen) => [screen.id, screen]));
-  const transitions = run.transitions.filter(({ from, to }) => from.screenId !== to.screenId);
-  const connected = new Set(transitions.flatMap(({ from, to }) => [from.screenId, to.screenId]));
-  const ordered = [...run.screens.filter(({ id }) => connected.has(id)), ...run.screens.filter(({ id }) => !connected.has(id))];
-  const columns = Math.min(2, ordered.length);
-  const looseStart = Math.ceil(connected.size / columns) * columns;
-  const positions = new Map(ordered.map(({ id }, index) => {
-    const cell = index < connected.size ? index : looseStart + index - connected.size;
-    return [id, { x: (cell % columns) * 416, y: Math.floor(cell / columns) * 300 }];
+export type BoardFrame = {
+  id: string;
+  rootId: string;
+  endpoint: TransitionEndpoint;
+  screen: Screen;
+  state: State;
+  path: string;
+  aliases?: string[];
+  title: string;
+  params?: Record<string, string>;
+  isInitial: boolean;
+  variations: number;
+  preview?: PreviewReport;
+  previewOnly?: boolean;
+  appState?: State;
+};
+
+export type BoardCandidate = { id: string; url?: string; label: string; reason: string; discovered?: boolean; target?: BoardTarget; preview?: PreviewReport;
+  wireframe?: Wireframe; path?: string };
+export type BoardSection = Group & { x: number; y: number; width: number; height: number };
+
+export type BoardTransition = {
+  id: string;
+  from: string;
+  to: string;
+  label: string;
+  observed: boolean;
+  primary: boolean;
+  transition?: ObservedTransition;
+  role?: "primary" | "supporting" | "hierarchy";
+  inferred?: boolean;
+  destinationTitle?: string;
+  graph?: GraphTransition;
+};
+
+export type TransitionEdge = Edge<{
+  connection: BoardTransition;
+  geometry?: NonNullable<ReturnType<typeof edgeGeometry>>;
+  emphasis: "normal" | "related" | "muted" | "selected";
+  open?: () => void;
+}, "storyboard">;
+
+export const frameWidth = 236;
+export const wireframeCardHeight = 334;
+
+/** 캔버스 표시 여부만 판단한다. 원래 전이와 코드 흐름에는 분류 결과를 저장하지 않는다. */
+export function isSupportingTransition({ role, primary, label }: BoardTransition) {
+  return role === "supporting" || role === "hierarchy" || primary ||
+    /^(?:back|go back|return(?: to)?|close|dismiss|cancel|go home)\b/i.test(label.trim()) ||
+    /(?:뒤로\s*가기|뒤로|닫기|이전으로|홈으로(?:\s*가기)?|(?:홈|이전 화면)\s*(?:으로\s*)?(?:돌아가기|복귀))$/u.test(label.trim());
+}
+
+export function boardNodeHeight(frame?: BoardFrame, candidate?: BoardCandidate) {
+  return frame ? Math.ceil(frameWidth * frame.state.capture.height / frame.state.capture.width) + 104 :
+    candidate?.wireframe ? wireframeCardHeight : 190;
+}
+
+/** 화면 상태의 참조 키다. 여러 인스턴스가 같은 state ID를 사용해도 충돌하지 않는다. */
+export function frameId({ screenId, instanceId, stateId }: TransitionEndpoint) {
+  return JSON.stringify([screenId, instanceId, stateId]);
+}
+
+/** 준비 조건과 필수 읽기 결과를 함께 확인한다. 준비 정보가 없는 기존 결과도 열 수 있다. */
+export function isIncomplete(state: State) {
+  return Boolean(state.readiness && state.readiness.status !== "ready" ||
+    state.network?.missingRequired.length || state.network?.renderFailures?.length);
+}
+
+/** 기존 화면 계층을 스크린샷 노드로 펼치고, 전이의 이름은 원래 요소나 명시된 동작에서 가져온다. */
+export function buildBoard(run: AnalysisRun) {
+  const frames = run.screens.flatMap((screen) => screen.instances.flatMap((instance) => {
+    const rootId = frameId({ screenId: screen.id, instanceId: instance.id, stateId: instance.initialStateId });
+    const initial = instance.states.find((state) => state.id === instance.initialStateId)!;
+    return [initial, ...instance.states.filter((state) => state !== initial)].map((state): BoardFrame => {
+      const endpoint = { screenId: screen.id, instanceId: instance.id, stateId: state.id };
+      const url = new URL(state.url);
+      const isInitial = state === initial;
+      return { id: frameId(endpoint), rootId, endpoint, screen, state, isInitial, variations: instance.states.length - 1,
+        path: url.pathname + url.search, params: instance.params, aliases: isInitial ? instance.observedUrls : undefined,
+        title: isInitial ? state.heading || screen.title :
+          (state.heading && state.heading !== initial.heading ? state.heading : state.label) || screen.title };
+    });
   }));
 
-  const edges: TransitionEdge[] = transitions.map(({ from, to, trigger }, index) => {
-    const origin = positions.get(from.screenId)!;
-    const target = positions.get(to.screenId)!;
-    const horizontal = origin.y === target.y;
-    const forward = horizontal ? origin.x < target.x : origin.y < target.y;
-    const sourceSide = horizontal ? (forward ? "right" : "left") : (forward ? "bottom" : "top");
-    const targetSide = horizontal ? (forward ? "left" : "right") : (forward ? "top" : "bottom");
-    const label = trigger === "direct-url" ? "Direct URL visit" : "Element click";
+  const byId = new Map(frames.map((frame) => [frame.id, frame]));
+  const missing = run.candidates ?? [];
+  const candidates: BoardCandidate[] = missing.map(({ url, label, reason }, index) => ({ id: "candidate-" + index, url, label, reason }));
+  const evidence: Pick<BoardTransition, "from" | "to" | "primary" | "observed">[] = [];
+  const sourceParents: typeof evidence = [];
+  for (const frame of frames) {
+    if (!frame.isInitial) evidence.push({ from: frame.rootId, to: frame.id, primary: false, observed: false });
+  }
+  for (const [index, candidate] of missing.entries()) {
+    for (const link of candidate.links) {
+      const from = frameId(link.from);
+      if (byId.has(from)) evidence.push({ from, to: candidates[index].id, primary: link.relationship === "primary-navigation", observed: false });
+    }
+  }
+  const planned = run.discovery?.targets ?? [];
+  const wireframes = run.discovery?.wireframes && new Map(run.discovery.wireframes.map((item) => [item.targetId, item]));
+  const previews = new Map(run.discovery?.previews?.map((report) => [report.targetId, report]));
+  const targetsById = new Map(planned.map((target) => [target.id, target]));
+  const structure = run.discovery?.structure;
+  const graph = new Map(structure?.transitions.map((edge) => [edge.id, edge]));
+  const entryPaths = new Map<string, Set<string>>();
+  for (const { from, to, role } of graph.values()) {
+    const path = targetsById.get(from)?.path;
+    if (role !== "primary" || !path) continue;
+    const paths = entryPaths.get(to) ?? new Set<string>();
+    paths.add(path);
+    entryPaths.set(to, paths);
+  }
+  function entryPath(id: string) {
+    const paths = entryPaths.get(id);
+    return paths?.size === 1 ? [...paths][0] : null;
+  }
+  const mounted = mountedScreenTransitions(structure?.transitions ?? [], new Map(planned.map((target) => [target.id, target])));
+  const plannedNodes = new Map<string, string>();
+  const targetByNode = new Map<string, BoardTarget>();
+  const previewNodes = new Set<string>();
+  function associate(id: string, target: BoardTarget) {
+    plannedNodes.set(target.id, id);
+    const previous = targetByNode.get(id);
+    if (!previous || previous.status !== "captured" && target.status === "captured") targetByNode.set(id, target);
+    if (structure?.screens[target.id]?.preview) previewNodes.add(id);
+  }
+  for (const item of planned) {
+    if (structure?.screens[item.id]?.duplicateOf) continue;
+    if (wireframes) {
+      const wireframe = wireframes.get(item.id);
+      if (!wireframe) continue;
+      const id = "discovery:" + item.id;
+      let path = item.path ?? entryPath(item.id);
+      const seen = new Set([item.id]);
+      for (let parent = item.parentId; !path && parent && !seen.has(parent); parent = targetsById.get(parent)?.parentId ?? null) {
+        path = targetsById.get(parent)?.path ?? entryPath(parent);
+        seen.add(parent);
+      }
+      associate(id, item);
+      candidates.push({ id, label: item.title, reason: "", discovered: true, target: item, wireframe, path: path ?? undefined });
+      continue;
+    }
+    const report = previews.get(item.id);
+    const appFrame = item.endpoint && byId.get(frameId(item.endpoint));
+    if (appFrame && (item.status === "captured" || !report?.frame)) {
+      associate(appFrame.id, item);
+      appFrame.preview ??= report;
+    } else if (report?.status === "rendered" && report.frame) {
+      const screenId = "preview:" + item.id;
+      const endpoint = { screenId, instanceId: screenId, stateId: report.frame.id };
+      const id = frameId(endpoint);
+      let pathname = item.path;
+      const seen = new Set<string>([item.id]);
+      for (let parent = item.parentId; !pathname && parent && !seen.has(parent); parent = targetsById.get(parent)?.parentId ?? null) {
+        pathname = targetsById.get(parent)?.path ?? entryPath(parent);
+        seen.add(parent);
+      }
+      pathname ??= entryPath(item.id);
+      const url = new URL(pathname ?? "/", run.startUrl);
+      const screen: Screen = { id: screenId, title: item.title, pathname: url.pathname,
+        instances: [{ id: screenId, url: url.href, initialStateId: report.frame.id, states: [report.frame] }] };
+      const frame: BoardFrame = { id, rootId: id, endpoint, screen, state: report.frame, path: url.pathname + url.search,
+        title: item.title, isInitial: item.kind === "route", variations: 0, preview: report, previewOnly: true, appState: appFrame ? appFrame.state : undefined };
+      frames.push(frame);
+      byId.set(id, frame);
+      associate(id, item);
+    } else if (item.kind !== "component" || report) {
+      const id = "discovery:" + item.id;
+      associate(id, item);
+      candidates.push({ id, url: item.path ? new URL(item.path, run.startUrl).href : undefined,
+        label: item.title, reason: item.reason ?? "Awaiting a verified capture.", discovered: true, target: item, preview: report });
+    }
+  }
+  for (const edge of structure?.transitions ?? []) {
+    if (edge.surface !== "screen") continue;
+    const destination = byId.get(plannedNodes.get(edge.to) ?? "");
+    const target = destination && targetByNode.get(destination.id);
+    if (destination && target && !destination.isInitial) destination.title = target.title;
+    const candidate = candidates.find(({ target: value }) => value?.id === edge.to);
+    if (candidate && edge.execution?.reason) candidate.reason = edge.execution.reason;
+  }
+  for (const item of planned) {
+    const canonical = structure?.screens[item.id]?.duplicateOf;
+    const id = canonical && plannedNodes.get(canonical);
+    if (id) plannedNodes.set(item.id, id);
+  }
+  for (const item of planned) {
+    const from = item.parentId && plannedNodes.get(item.parentId);
+    const to = plannedNodes.get(item.id);
+    if (from && to && from !== to) sourceParents.push({ from, to, primary: false, observed: false });
+    const frame = to && byId.get(to);
+    if (frame && frame.previewOnly && from && from !== frame.id) frame.rootId = byId.get(from)?.rootId ?? from;
+  }
+  const plannedEdges = (structure?.transitions ?? []).flatMap((entry): BoardTransition[] => {
+    const from = plannedNodes.get(entry.from);
+    const to = plannedNodes.get(entry.to);
+    return from && to && from !== to ? [{ ...entry, id: "source:" + entry.id, from, to, inferred: true, destinationTitle: targetByNode.get(to)?.title,
+      observed: false, primary: false, graph: entry }] : [];
+  });
+  const supporting = new Set(plannedEdges.filter(({ role }) => role === "supporting").map(({ from, to }) => JSON.stringify([from, to])));
+  const roots = new Set((run.navigation?.roots ?? []).map(({ url }) => new URL(url).pathname));
+  const observedTransitions = run.transitions.flatMap((transition, index): BoardTransition[] => {
+    const from = byId.get(frameId(transition.from));
+    const to = byId.get(frameId(transition.to));
+    if (!from || !to) return [];
+    const elements = from.state.elements?.filter((item) => transition.elementId ? item.id === transition.elementId : item.href === transition.href) ?? [];
+    const element = elements.find((item) => !item.navigation) ?? elements[0];
+    const primary = transition.relationship === "primary-navigation" || element?.navigation === "primary";
+    const recorded = transition.transitionId ? graph.get(transition.transitionId) : undefined;
+    const relation = recorded && !recorded.surface ? mounted.get(JSON.stringify([recorded.from, recorded.to])) ?? recorded : recorded;
+    evidence.push({ from: from.id, to: to.id, primary, observed: transition.trigger !== "direct-url" });
+    if (transition.trigger !== "direct-url" && (isIncomplete(from.state) || isIncomplete(to.state))) return [];
+    const supportingAction = transition.dataEvent === "state" || primary || from.path !== to.path && roots.has(from.path) && roots.has(to.path) ||
+      !from.isInitial && to.isInitial && from.rootId === to.rootId || supporting.has(JSON.stringify([from.id, to.id])) ||
+      sourceParents.some((edge) => edge.from === to.id && edge.to === from.id);
+    return [{ id: "transition-" + index, from: from.id, to: to.id,
+      label: transition.label || element?.name || (transition.trigger === "direct-url" ? "Direct URL visit" : "Click"),
+      observed: transition.trigger !== "direct-url", primary, transition, graph: relation, destinationTitle: to.title,
+      role: relation?.surface === "screen" ? "primary" : supportingAction ? "supporting" : "primary" }];
+  });
+  const transitions = [...observedTransitions, ...plannedEdges];
+  const orderedFlow = plannedEdges.filter(({ role }) => role === "primary");
+  const hierarchy = plannedEdges.filter(({ role }) => role === "hierarchy");
+  const runtimeGroups = groupFlows(run, frames, candidates, evidence, sourceParents);
+  const featureViews = (structure?.features ?? []).flatMap(({ id, name, targets }) => {
+    const ids = [...new Set(targets.flatMap((target) => plannedNodes.get(target) ?? []))]
+      .filter((item) => !previewNodes.has(item));
+    if (!ids.length) return [];
+    const firstRoute = ids.find((id) => targetByNode.get(id)?.kind === "route");
+    return [{ id, title: name, ids, kind: "root" as const, root: firstRoute ?? ids[0] }];
+  });
+  const featureClaims = new Set<string>();
+  const featureGroups = featureViews.flatMap((group) => {
+    const ids = group.ids.filter((id) => !featureClaims.has(id));
+    ids.forEach((id) => featureClaims.add(id));
+    return ids.length ? [{ ...group, ids, root: ids.includes(group.root) ? group.root : ids[0] }] : [];
+  });
+  const groups = [...featureGroups, ...runtimeGroups.map((group) => ({ ...group,
+    root: group.root && !featureClaims.has(group.root) ? group.root : undefined,
+    ids: group.ids.filter((id) => !featureClaims.has(id)) })).filter(({ ids }) => ids.length)];
+  const coreCandidates = new Set(orderedFlow.flatMap(({ from, to }) => [from, to]));
+  if (structure) for (const [id, target] of targetByNode) if (target.kind === "route") coreCandidates.add(id);
+  // 미완료 캡처 중 내비게이션 루트와 검증된 상태가 있는 화면의 대표 프레임은 흐름의 시작점으로 유지한다.
+  const anchors = new Set([...groups.map(({ root }) => root), ...frames.filter(({ state }) => !isIncomplete(state)).map(({ rootId }) => rootId)]);
+  const unverifiedFrameIds = new Set(frames.filter(({ id, state }) => !anchors.has(id) && isIncomplete(state)).map(({ id }) => id));
+  return { frames, byId, candidates, transitions, evidence: structure ? [...orderedFlow, ...hierarchy, ...evidence] : [...evidence, ...sourceParents],
+    groups, featureViews, unverifiedFrameIds, coreCandidates, previewNodes, targetByNode, plannedNodes };
+}
+
+/** 접힌 상태의 전이는 대표 화면에 붙인다. 미검증 후보와 캡처의 표시 여부를 레이아웃에 반영한다. */
+export function layoutBoard(board: ReturnType<typeof buildBoard>, collapsed: ReadonlySet<string>, showDirect: boolean,
+  showUnverified = false, showSupporting = false, feature = "") {
+  const selectedGroup = board.featureViews.find(({ id }) => id === feature);
+  const inScope = (id: string) => (!selectedGroup || selectedGroup.ids.includes(id)) && (showUnverified || !board.previewNodes.has(id));
+  const frames = board.frames.filter((frame) => inScope(frame.id) && (showUnverified || !board.unverifiedFrameIds.has(frame.id) || board.coreCandidates.has(frame.id)) &&
+    (frame.isInitial || !collapsed.has(frame.rootId)));
+  const candidates = board.candidates.filter((candidate) => inScope(candidate.id) &&
+    (showUnverified || !candidate.discovered || board.coreCandidates.has(candidate.id) || Boolean(selectedGroup)));
+  const visibleIds = new Set([...frames, ...candidates].map(({ id }) => id));
+  const visible = (id: string) => {
+    const frame = board.byId.get(id);
+    return frame && collapsed.has(frame.rootId) ? frame.rootId : id;
+  };
+  const connections = new Map<string, BoardTransition>();
+  const observedEndpoints = new Set(board.transitions.filter((edge) => edge.observed && (showSupporting || !isSupportingTransition(edge)))
+    .map(({ from, to }) => JSON.stringify([visible(from), visible(to)])));
+  for (const entry of board.transitions) {
+    const from = visible(entry.from);
+    const to = visible(entry.to);
+    if (from === to || !visibleIds.has(from) || !visibleIds.has(to) || isSupportingTransition(entry) && !showSupporting ||
+      !entry.observed && (!entry.inferred && !showDirect || observedEndpoints.has(JSON.stringify([from, to])))) continue;
+    const key = JSON.stringify([from, to, entry.label, entry.observed]);
+    if (!connections.has(key)) connections.set(key, { ...entry, from, to });
+  }
+
+  const pair = ({ from, to }: Pick<BoardTransition, "from" | "to">) => JSON.stringify([from, to]);
+  const forwardPairs = new Set(board.transitions.filter((edge) => !isSupportingTransition(edge)).map(pair));
+  const supportingPairs = new Set(board.transitions.filter(isSupportingTransition).map(pair).filter((key) => !forwardPairs.has(key)));
+  const placementLinks = board.evidence.flatMap((entry) => {
+    const { from, to, primary } = entry;
+    if (primary || supportingPairs.has(pair(entry))) return [];
+    const start = board.byId.has(from) ? visible(from) : from;
+    const end = board.byId.has(to) ? visible(to) : to;
+    return start === end ? [] : [{ from: start, to: end }];
+  });
+  const candidateById = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+  const groups = (selectedGroup ? [selectedGroup] : board.groups).flatMap((group) => {
+    const ids = group.ids.filter((id) => visibleIds.has(id));
+    if (!ids.length) return [];
+    const allowed = new Set(ids);
+    return arrangeGroup({ ...group, ids }, placementLinks.filter(({ from, to }) => allowed.has(from) && allowed.has(to)),
+      frameWidth, (id) => boardNodeHeight(board.byId.get(id), candidateById.get(id)));
+  });
+  const { sections, positions } = stackGroups(groups);
+  const displayed = [...connections.values()];
+  return { frames, candidates, sections, tabs: [], connections: displayed, positions, contextualEdges: contextualEdgesFor(sections, displayed) };
+}
+
+type CanvasLayout = {
+  connections: BoardTransition[];
+  positions: ReadonlyMap<string, XYPosition>;
+  sections: BoardSection[];
+  frames: BoardFrame[];
+  candidates: BoardCandidate[];
+  contextualEdges: ReadonlySet<string>;
+};
+
+/** 화면 테두리를 피해서 그룹 내부 전이와 선택된 화면의 그룹 간 전이만 그린다. */
+export function routeCanvasEdges(layout: CanvasLayout, showSupporting: boolean, active?: string) {
+  const { frames, candidates, sections, positions, connections, contextualEdges } = layout;
+  const frameById = new Map(frames.map((frame) => [frame.id, frame]));
+  const candidateById = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+  const sectionFor = new Map(sections.flatMap((section) => section.ids.map((id) => [id, section] as const)));
+  const clearance = 18;
+  const boxes = Array.from(positions, ([id, { x, y }]): Box => ({ left: x - clearance, top: y - 22,
+    right: x + frameWidth + clearance, bottom: y + boardNodeHeight(frameById.get(id), candidateById.get(id)) + 22 }));
+  const used: ReturnType<typeof segments> = [];
+  const ordered = connections.filter((edge) =>
+    (showSupporting || !isSupportingTransition(edge)) && (!contextualEdges.has(edge.id) || active === edge.from || active === edge.to)
+  ).sort((a, b) =>
+    Number(contextualEdges.has(a.id)) - Number(contextualEdges.has(b.id)) ||
+    Number(isSupportingTransition(a)) - Number(isSupportingTransition(b)) || Number(b.observed) - Number(a.observed));
+
+  return ordered.flatMap((connection) => {
+    const { from, to } = connection;
+    const start = positions.get(from)!;
+    const end = positions.get(to)!;
+    const right = start.x <= end.x;
+    const targetLeft = right && start.x < end.x;
+    const portY = (id: string, tall: boolean) => candidateById.has(id) ? 62 : tall ? 125 : 90;
+    const source = { x: start.x + (right ? frameWidth : 0), y: start.y + portY(from, !right) };
+    const target = { x: end.x + (targetLeft ? 0 : frameWidth), y: end.y + portY(to, !targetLeft) };
+    const exit = { x: source.x + (right ? clearance : -clearance), y: source.y };
+    const entry = { x: target.x + (targetLeft ? -clearance : clearance), y: target.y };
+    const origin = sectionFor.get(from), destination = sectionFor.get(to);
+    const otherGroups = sections.filter((section) => section !== origin && section !== destination)
+      .map(({ x, y, width, height }) => ({ left: x - 8, top: y - 8, right: x + width + 8, bottom: y + height + 8 }));
+    const path = orthogonalPath(exit, entry, [...boxes, ...otherGroups], used);
+    if (!path) return [];
+    const geometry = edgeGeometry([source, ...path, target], boxes);
+    if (!geometry) return [];
+    // 필터가 켜질 때만 나타나는 경로는 기본 배치의 우선순위에 영향을 주지 않는다.
+    if (!contextualEdges.has(connection.id) && !isSupportingTransition(connection)) used.push(...segments(path));
+    return [{ connection, geometry, right, targetLeft }];
+  });
+}
+
+/** 선택에 따라 경로의 강조와 표시 범위를 바꾼다. 배치한 좌표는 그대로 사용한다. */
+export function makeEdges(routes: ReturnType<typeof routeCanvasEdges>, active?: string, selected?: string): TransitionEdge[] {
+  return routes.map(({ connection, geometry, right, targetLeft }): TransitionEdge => {
+    const { id, from, to, label, observed } = connection;
+    const related = active === from || active === to;
+    const emphasis = selected === id ? "selected" : related ? "related" : active ? "muted" : "normal";
+    const provenance = connection.graph?.provenance;
+    const color = observed || emphasis === "selected" || related ? "#5648bc" : provenance === "source" ? "#626990" : "#73738d";
     return {
-      id: `transition-${index}`,
-      source: from.screenId,
-      target: to.screenId,
-      sourceHandle: sourceSide + "-out",
-      targetHandle: targetSide + "-in",
-      markerEnd: { type: MarkerType.ArrowClosed, width: 19, height: 19, color: "#3f6550" },
-      style: { stroke: "#3f6550", strokeWidth: 2 },
-      label,
-      labelStyle: { fill: "#2c513d", fontSize: 13 },
-      labelBgStyle: { fill: "#eef1e9" },
-      ariaLabel: `${screens.get(from.screenId)!.title} → ${screens.get(to.screenId)!.title} (${label})`,
+      id, type: "storyboard", source: from, target: to,
+      sourceHandle: right ? Position.Right + "-out" : Position.Left + "-out",
+      targetHandle: targetLeft ? Position.Left + "-in" : Position.Right + "-in",
+      markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color },
+      ariaLabel: observed ? label : (provenance === "source" ? "Source link · " : provenance === "inferred" ? "Inferred transition · " :
+        connection.inferred ? "Source plan · " : "URL discovery · ") + label,
       ariaRole: "button",
-      data: { destination: to },
-      domAttributes: {
-        onKeyDown: (event) => {
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          open(to);
-        },
-      },
+      zIndex: related || emphasis === "selected" ? 1 : 0,
+      style: { stroke: color, strokeWidth: emphasis === "selected" ? 3.2 : related ? 2.5 : 1.65,
+        opacity: emphasis === "muted" ? 0.22 : 1, strokeDasharray: observed || provenance === "source" ? undefined : "5 5" },
+      data: { connection, geometry, emphasis },
     };
   });
-  return { positions, edges };
 }

@@ -23,6 +23,11 @@ function zustandInitializer(checker: ts.TypeChecker, expression: ts.Expression |
     ? functionNode(expression.arguments[0]) : undefined;
 }
 
+/** 선언이 Zustand의 store 생성 호출로 연결되는지 확인한다. */
+export function isStoreDeclaration(checker: ts.TypeChecker, declaration: ts.Node | undefined) {
+  return Boolean(declaration && ts.isVariableDeclaration(declaration) && zustandInitializer(checker, declaration.initializer));
+}
+
 /** 함수의 몸체가 하나의 명시적 반환값을 확정할 수 있는 좁은 경우를 해석한다. */
 export function returnedExpression(node: ts.FunctionLikeDeclaration) {
   if (!node.body) return;

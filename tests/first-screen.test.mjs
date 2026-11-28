@@ -56,7 +56,7 @@ test("captures one real screen and reopens it after Vite shuts down", { timeout:
   const serverUrl = vite.resolvedUrls.local[0];
   const startUrl = "/?external=" + encodeURIComponent(outsideUrl);
 
-  const result = await exec(process.execPath, [cli, "analyze", "--server-url", serverUrl,
+  const result = await exec(process.execPath, [cli, "capture", "--server-url", serverUrl,
     "--start-url", startUrl, "--output", temporary], { cwd: fixture });
   const directory = result.stdout.trim();
   const run = JSON.parse(await readFile(join(directory, "result.json"), "utf8"));
@@ -78,13 +78,13 @@ test("captures one real screen and reopens it after Vite shuts down", { timeout:
   const project = fixture.replace(/\/$/, "");
   const config = join(temporary, "settings.json");
   await writeFile(config, JSON.stringify({ projectPath: relative(temporary, project), serverUrl }));
-  const fromConfig = await exec(process.execPath, [cli, "analyze", "--config", config, "--output", temporary]);
+  const fromConfig = await exec(process.execPath, [cli, "capture", "--config", config, "--output", temporary]);
   const fromConfigRun = JSON.parse(await readFile(join(fromConfig.stdout.trim(), "result.json"), "utf8"));
   assert.equal(fromConfigRun.projectPath, project);
   assert.equal(fromConfigRun.startUrl, serverUrl);
 
   await writeFile(config, JSON.stringify({ projectPath: "missing", serverUrl: "http://not-local.test" }));
-  const configured = await exec(process.execPath, [cli, "analyze", "--config", config,
+  const configured = await exec(process.execPath, [cli, "capture", "--config", config,
     "--project", project, "--server-url", serverUrl, "--output", temporary]);
   const configuredRun = JSON.parse(await readFile(join(configured.stdout.trim(), "result.json"), "utf8"));
   assert.equal(configuredRun.projectPath, project);
@@ -92,7 +92,7 @@ test("captures one real screen and reopens it after Vite shuts down", { timeout:
   await vite.close();
   await new Promise((resolve) => outside.close(resolve));
   await assert.rejects(
-    exec(process.execPath, [cli, "analyze", "--server-url", outsideUrl, "--output", temporary]),
+    exec(process.execPath, [cli, "capture", "--server-url", outsideUrl, "--output", temporary]),
     (error) => error.code === 1 && error.stderr.includes(outsideUrl) && /ECONNREFUSED|ERR_CONNECTION_REFUSED/.test(error.stderr),
   );
 
@@ -133,6 +133,7 @@ test("captures one real screen and reopens it after Vite shuts down", { timeout:
     await page.goto(viewerUrl);
     const screenNode = page.getByRole("button", { name: "Open screen Harbor Field Notes", exact: true });
     await screenNode.click();
+    await page.getByRole("button", { name: "Information", exact: true }).click();
     const image = page.getByRole("img", { name: "Full capture of Harbor Field Notes" });
     await image.waitFor({ state: "visible" });
     const panelPixel = await image.evaluate(async (element) => {

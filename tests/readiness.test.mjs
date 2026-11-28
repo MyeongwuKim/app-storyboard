@@ -79,3 +79,31 @@ createRoot(document.getElementById("root")!).render(path === "/loading"
   await page.getByRole("button", { name: "Open screen /loading", exact: true }).click();
   await page.getByText(/condition-unmet.*Wait expired/).waitFor();
 });
+
+test("keeps navigation-only captures, blocked render scripts and unavailable screen data out of ready states", async (t) => {
+  const app = await startProject(t, {
+    "index.html": html,
+    "main.tsx": `import React from "react";
+import { createRoot } from "react-dom/client";
+if (location.pathname === "/missing-script") {
+  const script = document.createElement("script");
+  script.src = "/not-a-project-resource.js";
+  document.head.append(script);
+}
+if (location.pathname === "/missing-data") fetch("/test-feed").catch(() => {});
+createRoot(document.getElementById("root")!).render(<>
+  {location.pathname !== "/" && <main><h1>Framed content</h1></main>}
+  <nav aria-label="Bottom tabs"><a href="/">Home</a><a href="/missing-script">More</a></nav>
+</>);`,
+    "app-storyboard.config.json": JSON.stringify({ readiness: { maxWaitMs: 350 } }),
+  });
+  const result = await analyzeProject(app, "--start-url", "/", "--start-url", "/missing-script", "--start-url", "/missing-data");
+  const [shell, broken, noData] = result.manifest.screens.map((screen) => screen.instances[0].states[0]);
+  assert.match(shell.readiness.reasons.join(" "), /outside navigation/);
+  assert.equal(shell.readiness.status, "condition-unmet");
+  assert.equal(broken.readiness.status, "render-failed");
+  assert.match(broken.network.renderFailures[0], /not-a-project-resource/);
+  assert.equal(noData.readiness.status, "condition-unmet");
+  assert.match(noData.readiness.reasons.join(" "), /GET \/test-feed/);
+  assert.equal(result.manifest.transitions.length, 0);
+});

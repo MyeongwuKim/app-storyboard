@@ -51,6 +51,7 @@ function App() {
   const page = await browser.newPage();
   await page.goto(await openViewer(t, result.directory));
   await page.getByRole("button", { name: "Open screen /", exact: true }).click();
+  await page.getByRole("button", { name: "Information", exact: true }).click();
   await page.getByRole("button", { name: "Flow", exact: true }).click();
   await page.getByRole("button", { name: "Select on image: Details", exact: true }).click();
   await page.getByRole("button", { name: "Close details", exact: true }).waitFor();

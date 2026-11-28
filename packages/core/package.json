@@ -5,8 +5,16 @@
   "type": "module",
   "exports": {
     "./capture": "./dist/capture.js",
+    "./preview-capture": "./dist/preview-capture.js",
+    "./project-code": "./dist/project-code.js",
+    "./plan": "./dist/plan.js",
     "./result": "./dist/result.js",
-    "./source-id": "./dist/source-id.js"
+    "./source-relations": "./dist/source-relations.js",
+    "./structure": "./dist/structure.js",
+    "./transition-mounts": "./dist/transition-mounts.js",
+    "./source-id": "./dist/source-id.js",
+    "./data-contracts": "./dist/data-contracts.js",
+    "./wireframes": "./dist/wireframes.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

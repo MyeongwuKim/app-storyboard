@@ -32,8 +32,8 @@ createRoot(document.getElementById("root")!).render(
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.goto(viewer);
-  await page.getByRole("button", { name: "Open screen /places/:id", exact: true }).click();
-  await page.getByRole("button", { name: "/places/73", exact: true }).click();
+  await page.getByRole("button", { name: "Open screen /places/:id · /places/73", exact: true }).click();
+  await page.getByRole("button", { name: "Information", exact: true }).click();
   await page.getByText("id = 73", { exact: true }).waitFor();
   assert.match(await page.getByRole("img", { name: "Full capture of /places/:id" }).getAttribute("src"), /screen-2/);
 });

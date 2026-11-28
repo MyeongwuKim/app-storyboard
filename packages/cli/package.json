@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@app-storyboard/core": "0.1.0",
+    "@app-storyboard/vite-plugin": "0.1.0",
     "@app-storyboard/viewer": "0.1.0"
   }
 }

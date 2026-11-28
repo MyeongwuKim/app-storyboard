@@ -29,10 +29,13 @@ createRoot(document.getElementById("root")!).render(location.pathname === "/deta
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.goto(await openViewer(t, result.directory));
   await page.getByRole("button", { name: "Open screen /", exact: true }).click();
+  await page.getByRole("button", { name: "Information", exact: true }).click();
   const image = page.getByRole("img", { name: "Full capture of /", exact: true });
   await image.evaluate((element) => element.decode());
   const secondHotspot = page.getByRole("button", { name: "Select on image: Inspect 2" });
+  await page.getByRole("button", { name: "Elements", exact: true }).click();
   await secondHotspot.click();
+  await page.getByRole("button", { name: "로직 보기" }).click();
   await page.getByText("main.tsx:3", { exact: true }).waitFor();
   const slider = page.getByRole("slider", { name: "Zoom" });
   await slider.press("End");
@@ -41,7 +44,9 @@ createRoot(document.getElementById("root")!).render(location.pathname === "/deta
   const hotspot = await secondHotspot.boundingBox();
   assert.ok(Math.abs(hotspot.x - (displayed.x + second.bounds.x / 1440 * displayed.width)) < 2);
   assert.equal(await secondHotspot.getAttribute("aria-pressed"), "true");
+  await page.getByRole("button", { name: "URL discovery", exact: true }).click();
   await page.getByRole("button", { name: "Flow", exact: true }).click();
   await page.getByRole("button", { name: "Select on image: Details", exact: true }).click();
+  await page.getByRole("button", { name: "Information", exact: true }).click();
   await page.getByRole("img", { name: "Full capture of /details", exact: true }).waitFor();
 });

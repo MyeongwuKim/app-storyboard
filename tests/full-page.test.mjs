@@ -30,6 +30,8 @@ createRoot(document.getElementById("root")!).render(<main>
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     await page.goto(await openViewer(t, run.directory));
     await page.getByRole("button", { name: "Open screen /", exact: true }).click();
+    await page.getByRole("button", { name: "Information", exact: true }).click();
+    await page.getByRole("button", { name: "Elements", exact: true }).click();
     await page.getByRole("button", { name: "Full page", exact: true }).click();
     await page.getByRole("slider", { name: "Zoom" }).press("End");
     await page.setViewportSize({ width: 820, height: 900 });
@@ -40,6 +42,7 @@ createRoot(document.getElementById("root")!).render(<main>
     const display = await image.boundingBox();
     assert.ok(Math.abs(area.y - (display.y + bottom.fullBounds.y * display.height / state.fullCapture.height)) < 2);
     await hotspot.click();
+    await page.getByRole("button", { name: "로직 보기" }).click();
     await page.getByText("main.tsx:3", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Pinned", exact: true }).click();
     await page.getByText("A fixed, sticky, or clipped position cannot be mapped to the full page.", { exact: true }).waitFor();

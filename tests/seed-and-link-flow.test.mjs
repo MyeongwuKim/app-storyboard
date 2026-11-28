@@ -56,7 +56,7 @@ test("crawls unique internal URLs and opens a real destination from a directed e
   const home = "/";
   const config = join(output, "config.json");
   await writeFile(config, JSON.stringify({ startUrls: [home, "/help", home] }));
-  const analyze = ["analyze", "--server-url", serverUrl, "--output", output, "--config", config];
+  const analyze = ["capture", "--server-url", serverUrl, "--output", output, "--config", config];
   const result = await exec(process.execPath, [cli, ...analyze], { cwd: fixture });
   const directory = result.stdout.trim();
   assert.match(result.stderr, /\/missing.*HTTP 404/);
@@ -125,19 +125,25 @@ test("crawls unique internal URLs and opens a real destination from a directed e
       });
       assert.deepEqual(pixel, expected, title);
     }
-    const arrow = page.getByLabel("Harbor Home → Berth Details (Direct URL visit)", { exact: true });
+    assert.equal(await page.getByRole("button", { name: /URL discovery ·/ }).count(), 0);
+    await page.getByRole("button", { name: "URL discovery", exact: true }).click();
+    const arrow = page.getByRole("button", { name: "URL discovery · Berth details", exact: true });
     const path = arrow.locator("path[marker-end]");
     await path.waitFor({ state: "attached" });
     const point = await path.evaluate((curve) => {
       const { x, y } = curve.getPointAtLength(curve.getTotalLength() * 0.5).matrixTransform(curve.getScreenCTM());
       return { x, y };
     });
+    assert.match(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.outerHTML.slice(0, 540) ?? "outside viewport", point),
+      /react-flow__edge-interaction|edge-label/);
     await page.mouse.click(point.x, point.y);
+    await page.getByRole("button", { name: "Information", exact: true }).click();
     await page.getByRole("img", { name: "Full capture of Berth Details" }).waitFor({ state: "visible" });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.screenshot({ path: join(evidence, "link-flow-" + viewport.width + ".png"), fullPage: true });
-    const returnArrow = page.getByRole("button", { name: "Berth Details → Harbor Home (Direct URL visit)", exact: true });
+    const returnArrow = page.getByRole("button", { name: "URL discovery · Harbor home", exact: true });
     await returnArrow.press("Enter");
+    await page.getByRole("button", { name: "Information", exact: true }).click();
     await page.getByRole("img", { name: "Full capture of Harbor Home" }).waitFor({ state: "visible" });
   }
   assert.deepEqual(errors, []);
