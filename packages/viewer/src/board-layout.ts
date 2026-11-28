@@ -4,7 +4,6 @@ import type { Group } from "./flow-groups.js";
 
 type Link = { from: string; to: string };
 type GroupLayout = Pick<BoardSection, "width" | "height"> & { group: Group; positions: Map<string, XYPosition> };
-export type BoardTab = { id: string; title: string; x: number; y: number; width: number; height: number; sections: BoardSection[] };
 
 const leftPadding = 28;
 const headerHeight = 64;
@@ -102,43 +101,6 @@ export function stackGroups(groups: readonly GroupLayout[]) {
     return section;
   });
   return { sections, positions };
-}
-
-/** 기능 그룹의 영역을 탭 안에서 행 단위로 채운다. 화면 좌표는 그룹의 원점을 더해 계산한다. */
-export function packTabs(groups: readonly GroupLayout[], ownerOf: (id: string) => { id: string; title: string }) {
-  const groupsByTab = new Map<string, { id: string; title: string; groups: GroupLayout[] }>();
-  for (const group of groups) {
-    const owner = ownerOf(group.group.id);
-    const tab = groupsByTab.get(owner.id) ?? { ...owner, groups: [] };
-    tab.groups.push(group);
-    groupsByTab.set(tab.id, tab);
-  }
-  const positions = new Map<string, XYPosition>();
-  const tabs: BoardTab[] = [];
-  const padding = 32;
-  let tabY = 0;
-  for (const tab of groupsByTab.values()) {
-    const area = tab.groups.reduce((total, { width, height }) => total + width * height, 0);
-    const maxWidth = Math.max(...tab.groups.map(({ width }) => width), Math.ceil(Math.sqrt(area * 1.35)));
-    const sections: BoardSection[] = [];
-    let x = padding, y = tabY + 84, rowHeight = 0, right = 0;
-    for (const { group, positions: local, width, height } of tab.groups) {
-      if (x > padding && x + width > maxWidth + padding) {
-        x = padding;
-        y += rowHeight + groupGap;
-        rowHeight = 0;
-      }
-      sections.push({ ...group, x, y, width, height });
-      for (const [id, point] of local) positions.set(id, { x: point.x + x, y: point.y + y });
-      right = Math.max(right, x + width);
-      rowHeight = Math.max(rowHeight, height);
-      x += width + groupGap;
-    }
-    const height = y + rowHeight + padding - tabY;
-    tabs.push({ id: tab.id, title: tab.title, x: 0, y: tabY, width: right + padding, height, sections });
-    tabY += height + groupGap;
-  }
-  return { sections: tabs.flatMap((tab) => tab.sections), tabs, positions };
 }
 
 /** 캔버스에서 그룹을 넘는 연결은 해당 출발 또는 도착 화면을 볼 때만 표시한다. */

@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
+import { chromium } from "playwright";
+import { openViewer } from "./support/project.mjs";
 
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../packages/cli/bin/app-storyboard.js", import.meta.url));
@@ -25,7 +27,10 @@ function Layout() { return <><Outlet /><nav className="fixed bottom-0"><div clas
   {tabs.map(tab => <NavLink key={tab.to} to={tab.to}>{tab.label}</NavLink>)}</div></nav></>; }
 export function App() { return <Routes><Route element={<Layout />}>
   <Route index element={shell(<Library />)} />
-  <Route path="account" element={<main><h1>Account</h1><input placeholder="Name" /></main>} />
+  <Route path="account" element={<main><h1>Account</h1><input placeholder="Name" />
+    <NavLink to="/reading-notes">Reading notes</NavLink></main>} />
+  <Route path="reading-notes" element={<main><h1>Reading notes</h1></main>} />
+  <Route path="account/import" element={<main><h1>Deferred import</h1></main>} />
 </Route></Routes>; }
 `,
     "Library.tsx": `import { useState } from "react";
@@ -95,11 +100,26 @@ fs.writeFileSync(args[args.indexOf('--output-last-message')+1], JSON.stringify(o
   assert(elements.some(({ repeat }) => repeat === "books"));
   assert(elements.some(({ kind, label }) => kind === "image" && label === "Cover"));
   assert(elements.some(({ layout, columns }) => layout === "grid" && columns === 2));
-  assert.equal(structure.overview.features.length, 2);
+  assert.deepEqual(structure.navigation.map(({ label }) => label), ["Library", "Account"]);
+  assert.equal(targets.find(({ path }) => path === "/account/import").parentId, null);
   const event = elements.find(({ tag, events }) => tag === "article" && events.length).events[0];
   assert(event.callGraph.edges.some(({ relation }) => relation === "prop-callback"));
   assert(event.transitions.some((id) => structure.transitions.some((edge) => edge.id === id && edge.to === detail.id && edge.provenance === "inferred")));
   assert(structure.transitions.some(({ provenance }) => provenance === "source"));
   assert.equal(structure.relationshipAnalysis.status, "complete", JSON.stringify(result.discovery.diagnostics));
   assert(Object.values(structure.relationshipAnalysis.evidence).every(({ file }) => file === "App.tsx"));
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(await openViewer(t, cliResult.stdout.trim()));
+  await page.locator(".wireframe-frame").first().waitFor();
+  assert.deepEqual(await page.locator(".board-tab h2").allTextContents(), ["Library", "Account"]);
+  assert.equal(await page.locator(".board-tab .board-section").count(), 0);
+  const notes = page.locator(".wireframe-frame").filter({ hasText: "/reading-notes" });
+  assert.equal(await notes.getAttribute("data-section"), "Account");
+  assert.equal(await notes.getAttribute("data-root"), "false");
+  await page.getByRole("searchbox", { name: "Search screens" }).fill("reading notes");
+  assert.equal(await page.locator(".wireframe-frame").count(), 2);
+  assert.deepEqual(await page.locator(".wireframe-frame[data-root='true'] .wireframe-open .frame-path").allTextContents(), ["/account"]);
 });

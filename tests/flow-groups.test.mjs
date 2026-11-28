@@ -49,6 +49,94 @@ test("keeps uncoupled capture states and source-backed children with their paren
   assert.ok(withCandidates.positions.has(frameId(endpoint("home", "failed"))));
 });
 
+test("places screens by entry paths while retaining overlapping feature tags and shared destinations", async () => {
+  const { outputFiles } = await build({ stdin: {
+    contents: 'export { buildBoard, frameId } from "./flow-graph.ts"; export { buildOverview, layoutOverview } from "./overview.ts";',
+    resolveDir: fileURLToPath(new URL("../packages/viewer/src/", import.meta.url)),
+  }, bundle: true, format: "esm", platform: "node", write: false });
+  const { buildBoard, frameId, buildOverview, layoutOverview } = await import(
+    "data:text/javascript;base64," + Buffer.from(outputFiles[0].text).toString("base64"));
+  const origin = "http://127.0.0.1:5173";
+  const endpoint = (id) => ({ screenId: id, instanceId: id, stateId: "initial" });
+  const routes = [
+    { id: "dashboard", path: "/dashboard", parentId: null },
+    { id: "activity", path: "/dashboard/activity", parentId: "dashboard" },
+    { id: "account", path: "/account", parentId: null },
+    { id: "archive", path: "/archive", parentId: "account" },
+    { id: "export", path: "/export", parentId: "account" },
+    { id: "settings", path: "/account/settings", parentId: "account" },
+    { id: "security", path: "/account/security", parentId: "account" },
+    { id: "orphan", path: "/external-record", parentId: "unknown" },
+    { id: "cycle-a", path: "/cycle/a", parentId: "cycle-b" },
+    { id: "cycle-b", path: "/cycle/b", parentId: "cycle-a" },
+  ];
+  const run = {
+    startUrl: origin + "/dashboard",
+    navigation: { roots: routes.filter(({ parentId }) => !parentId).map(({ id, path }) => ({ url: origin + path, label: id })) },
+    screens: routes.map(({ id, path }) => ({ id, title: id, pathname: path, instances: [{
+      id, url: origin + path, initialStateId: "initial", states: [{
+        id: "initial", url: origin + path, capture: { width: 390, height: 844 },
+        elements: id === "account" ? [{ href: origin + "/account/settings", name: "Settings" }] :
+          id === "dashboard" ? [{ href: origin + "/archive", name: "Recent documents" }] : [],
+      }],
+    }] })),
+    discovery: { targets: [...routes.map((route) => ({ ...route, kind: "route", endpoint: endpoint(route.id) })),
+      { id: "archive-alias", kind: "route", path: "/archive", parentId: "activity" }], structure: {
+      screens: { "archive-alias": { duplicateOf: "archive" } }, features: [], overview: { features: [
+        { name: "Work", targets: ["activity", "dashboard", "archive"] },
+        { name: "Documents", targets: ["archive", "export"] },
+        { name: "Profile", targets: ["account", "settings", "security"] },
+      ] },
+      transitions: [
+        { id: "open-archive", from: "account", to: "archive", role: "primary", label: "Open archive" },
+        { id: "open-from-activity", from: "activity", to: "archive-alias", role: "primary", label: "Open from activity" },
+        { id: "archive-parent", from: "account", to: "export", role: "hierarchy", label: "Contains" },
+        { id: "switch-tab", from: "dashboard", to: "account", role: "primary", navigationKind: "tab-switch", label: "Account tab" },
+        { id: "return-to-archive", from: "export", to: "archive", role: "primary", surface: "screen",
+          navigationKind: "return", label: "Resume document list" },
+      ],
+    } },
+    transitions: [
+      { from: endpoint("archive"), to: endpoint("export"), trigger: "element-click", label: "Export a document" },
+      { from: endpoint("export"), to: endpoint("archive"), trigger: "element-click", label: "Resume document list", transitionId: "return-to-archive" },
+      { from: endpoint("dashboard"), to: endpoint("archive"), trigger: "direct-url", href: origin + "/archive" },
+      { from: endpoint("account"), to: endpoint("settings"), trigger: "direct-url", href: origin + "/account/settings" },
+    ],
+  };
+  const id = (value) => frameId(endpoint(value));
+  const board = buildBoard(run);
+  const overview = buildOverview(board, run.discovery, run);
+  const layout = layoutOverview(board, overview, "");
+
+  assert.equal(overview.parents.get(id("archive")), id("account"));
+  assert.equal(overview.parents.get(id("export")), id("archive"));
+  assert.equal(overview.parents.get(id("settings")), id("account"));
+  assert.equal(overview.parents.get(id("account")), undefined);
+  assert.deepEqual([...overview.roots], [id("dashboard"), id("account")]);
+  assert.deepEqual(layout.tabs.map(({ title }) => title), ["dashboard", "account", "Unassigned screens"]);
+  const account = layout.tabs.find(({ id }) => id === "/account");
+  assert.deepEqual(new Set(account.ids), new Set(["account", "archive", "export", "settings", "security"].map(id)));
+  assert.ok(layout.positions.get(id("archive")).x > layout.positions.get(id("account")).x);
+  assert.equal(overview.parents.get(id("orphan")), undefined);
+  assert.equal([id("cycle-a"), id("cycle-b")].filter((node) => overview.parents.has(node)).length, 1);
+  assert.deepEqual(overview.featureNames.get(id("archive")), ["Work", "Documents"]);
+  assert.deepEqual(new Set(layoutOverview(board, overview, "documents").frames.map(({ id }) => id)),
+    new Set(["account", "archive", "export"].map(id)));
+  assert.deepEqual(new Set(layoutOverview(board, overview, "", "Documents").frames.map(({ id }) => id)),
+    new Set(["account", "archive", "export"].map(id)));
+  const archive = layout.connections.find(({ from, to }) => from === id("account") && to === id("archive"));
+  assert.ok(archive && !archive.observed && !layout.contextualEdges.has(archive.id));
+  assert.equal(layout.frames.filter(({ id: frame }) => frame === id("archive")).length, 1);
+  for (const label of ["Open from activity", "Recent documents"]) {
+    const alternative = layout.connections.find((edge) => edge.label === label);
+    assert.ok(alternative?.to === id("archive") && layout.contextualEdges.has(alternative.id));
+  }
+  assert.ok(layout.connections.some(({ from, to, label }) => from === id("account") && to === id("settings") && label === "Settings"));
+  const security = layout.connections.find(({ from, to }) => from === id("account") && to === id("security"));
+  assert.ok(security?.label === "Subpage" && !security.observed && layout.contextualEdges.has(security.id));
+  assert.ok(layout.contextualEdges.has("source:switch-tab"));
+});
+
 test("groups real tab roots, transitive states, shared destinations, and unresolved candidates", async (t) => {
   const app = await startProject(t, {
     "index.html": html,

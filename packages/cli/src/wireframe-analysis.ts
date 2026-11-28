@@ -16,7 +16,7 @@ export async function writeWireframeRun(plan: ProjectPlan, output: string, viewp
   structure.relationshipAnalysis = plan.structure?.relationshipAnalysis;
   for (const [alias, destination] of aliases) structure.screens[alias].duplicateOf = destination;
   structure.transitions = [...structure.transitions.filter(({ role }) => role === "hierarchy"), ...transitions];
-  if (roots.size) structure.overview = { features: [...roots].map(([id, name]) => ({ name, targets: [id] })) };
+  structure.overview = plan.structure?.overview;
   const inventory = { analyzed: 0, unanalyzed: 0, excluded: 0 };
   for (const { status } of plan.inventory.files) inventory[status]++;
   const diagnostics = [...plan.diagnostics];

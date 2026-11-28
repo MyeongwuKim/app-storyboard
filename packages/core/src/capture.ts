@@ -25,6 +25,7 @@ type CaptureOptions = {
   discovery?: NonNullable<AnalysisRun["discovery"]>;
   directTargets?: ReadonlyMap<string, { address: URL; expect: EntryExpectation }>;
   dataProfiles?: DataCaptureProfile[];
+  scopePaths?: readonly string[];
   explore?: boolean;
   repair?: (failures: { id: string; reason: string }[]) => Promise<CaptureScenario[]>;
 };
@@ -73,7 +74,18 @@ function captureIdentity(visit: { fingerprint: string; readiness: { status: stri
  * 동일한 인스턴스의 동일 상태는 한 프레임으로 저장하고, 이를 가리키는 관찰 전이는 보존한다.
  */
 export async function captureStoryboard({ projectPath, startUrls, outputDirectory, limits, screenQueryKeys, network, viewport, readiness,
-  scenarios = [], storageStatePath, privacy, navigation, discovery, directTargets, dataProfiles = [], explore = true, repair }: CaptureOptions) {
+  scenarios = [], storageStatePath, privacy, navigation, discovery, directTargets, dataProfiles = [], scopePaths, explore = true, repair }: CaptureOptions) {
+  const normalize = (path: string) => path.replace(/\/+$/, "") || "/";
+  const allowedPaths = scopePaths && new Set(scopePaths.map((path) => normalize(new URL(path, "http://localhost").pathname)));
+  const tabPaths = new Set(startUrls.map(({ pathname }) => normalize(pathname)));
+  const sourceTabs = discovery?.structure?.navigation?.map(({ path }) => normalize(path)) ?? [];
+  const knownTabs = [...new Set([...tabPaths, ...sourceTabs])].sort((a, b) => b.length - a.length);
+  function inScope({ pathname }: URL) {
+    if (!allowedPaths) return true;
+    const path = normalize(pathname);
+    const tab = knownTabs.find((root) => path === root || root !== "/" && path.startsWith(root + "/"));
+    return tab ? tabPaths.has(tab) : allowedPaths.has(path);
+  }
   const starts = new Map<string, URL>();
   const observedUrls = new Map<string, Set<string>>();
   function rememberUrl(url: URL) {
@@ -315,6 +327,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
 
       /** 중복 문서 작업은 한 번만 실행한다. 대기 중 메인 탭으로 확인되면 링크 탐색보다 앞으로 이동한다. */
       function enqueueDocument(url: URL, priority: number, root: string, depth: number) {
+        if (!inScope(url)) return;
         const key = rememberUrl(url);
         if (visitedDocuments.has(key) || (pendingDocuments.get(key) ?? Infinity) <= priority) return;
         pendingDocuments.set(key, priority);
@@ -337,6 +350,12 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
             failures.push(visit.error);
             diagnostics.push({ url: url.href, message: visit.error.message, code: visit.code, network: visit.network });
             if (timeExpired()) noteLimitedDocument(url, reportLimit("maxDurationMs", url, "while capturing " + stage));
+            return;
+          }
+          if (!inScope(visit.url)) {
+            const message = "The document redirected outside this tab run.";
+            failureReasons.set(key, message);
+            diagnostics.push({ url: url.href, message, code: "blocked", network: visit.network });
             return;
           }
 
@@ -382,6 +401,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           const priority = dataAction ? actionPriority(Math.min(traversal.dataDepth, 1), navigates) :
             actionPriority(traversal.depth, navigates);
           const destination = action.expectedUrl ? new URL(action.expectedUrl) : undefined;
+          if (destination && !inScope(destination)) continue;
           queue.add(priority, traversal.root, async () => {
             if (dataAction && (dataAttempts.has(key) || transitions.some((item) => item.from.stateId === from.stateId &&
                 item.from.instanceId === from.instanceId && item.elementId === action.id && item.trigger !== "direct-url"))) return;
@@ -407,6 +427,10 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
             const entry = traversal.data ? entryExpectations.get(documentUrl(traversal.initialUrl).href) : undefined;
             const replay = await visitPage(traversal.initialUrl, actions, entry,
               undefined, traversal.detailReads);
+            if (replay.ok && !inScope(replay.url)) {
+              if (element) element.skip = "The action opened a route outside this tab run.";
+              return;
+            }
             if (!replay.ok || (!dataAction && replay.url.href !== (action.expectedUrl ?? visit.url.href))) {
               if (element) element.skip = replay.ok ? "The action left its verified screen." : replay.error.message;
               if (dataAction && element?.skip) diagnostics.push({ url: traversal.initialUrl.href, code: "data-action", message: name + ": " + element.skip,
@@ -486,6 +510,10 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           if (!visit.ok) {
             diagnose(visit.error.message, "incomplete", undefined, visit.network);
             if (timeExpired()) reportLimit("maxDurationMs", url, "while exploring " + describe, step.label);
+            return;
+          }
+          if (!inScope(visit.url)) {
+            diagnose("The scenario opened a route outside this tab run.", "blocked", undefined, visit.network);
             return;
           }
           const data = Boolean(profile) || hasData(visit);

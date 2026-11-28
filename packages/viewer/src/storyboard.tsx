@@ -26,18 +26,19 @@ function StoryboardCanvas({ run, captureBase, sessionControl }: StoryboardProps)
   const [showUnverified, setShowUnverified] = useState(() => board.frames.every(({ state }) => isIncomplete(state)));
   const [showSupporting, setShowSupporting] = useState(false);
   const [feature, setFeature] = useState("");
+  const [query, setQuery] = useState("");
   const [captureMode, setCaptureMode] = useState<"view" | "inspect" | "flow">("view");
   const [focusedElement, setFocusedElement] = useState<ScreenElement>();
   const [focusedWireframe, setFocusedWireframe] = useState<WireframeElement>();
   const reactFlow = useReactFlow<StoryboardNode, TransitionEdge>();
   const discovery = run.discovery;
   const overview = useMemo(() => {
-    const representation = discovery?.structure && buildOverview(board, discovery);
+    const representation = discovery?.structure && buildOverview(board, discovery, run);
     return representation && representation.groups.length ? representation : undefined;
-  }, [board, discovery]);
-  const layout = useMemo(() => overview && overview.groups.length ? layoutOverview(board, overview, feature, run) :
+  }, [board, discovery, run]);
+  const layout = useMemo(() => overview ? layoutOverview(board, overview, feature, query) :
     layoutBoard(board, collapsed, showDirect, showUnverified, showSupporting, feature),
-    [overview, board, collapsed, showDirect, showUnverified, showSupporting, feature, run]);
+    [overview, board, collapsed, showDirect, showUnverified, showSupporting, feature, query]);
   const routes = useMemo(() => routeCanvasEdges(layout, showSupporting, selection?.id), [layout, showSupporting, selection?.id]);
   const selected = selection && board.byId.get(selection.id);
   const selectedCandidate = selection && board.candidates.find(({ id }) => id === selection.id);
@@ -73,8 +74,10 @@ function StoryboardCanvas({ run, captureBase, sessionControl }: StoryboardProps)
       const section = layout.sections.find(({ ids }) => ids.includes(id));
       if (section) requestAnimationFrame(() => requestAnimationFrame(() => {
         const compact = matchMedia("(max-width: 700px)").matches;
+        const parent = overview?.parents.get(id);
+        const nearby = overview ? [id, ...(parent && section.ids.includes(parent) ? [parent] : [])] : section.ids;
         void reactFlow.fitView({ ...fitOptions, duration: 180, padding: compact ? 0.12 : 0.24,
-          nodes: (compact ? [id] : section.ids).map((member) => ({ id: member })) });
+          nodes: (compact ? [id] : nearby).map((member) => ({ id: member })) });
       }));
     }
     setSelection({ id, edge });
@@ -131,7 +134,7 @@ function StoryboardCanvas({ run, captureBase, sessionControl }: StoryboardProps)
     const suffix = frame.isInitial && (titleCounts.get(name) ?? 0) > 1 ? " · " + frame.path : "";
     return { id: frame.id, type: "frame", position: layout.positions.get(frame.id)!,
       data: { frame, captureBase, active: selected?.id === frame.id, accessibleName: "Open screen " + name + suffix, collapsed: collapsed.has(frame.id),
-        section: sectionFor.get(frame.id)?.title ?? "", root: sectionFor.get(frame.id)?.root === frame.id,
+        section: sectionFor.get(frame.id)?.title ?? "", root: overview ? overview.roots.has(frame.id) : sectionFor.get(frame.id)?.root === frame.id,
         open: () => open(frame.id), toggle: () => toggle(frame.id), inspect: (element) => { setFocusedElement(element); panel.expand(); },
         focusedElement: selected?.id === frame.id ? focusedElement?.id : undefined,
         semanticScreen: overview?.semantic.has(frame.id),
@@ -140,7 +143,7 @@ function StoryboardCanvas({ run, captureBase, sessionControl }: StoryboardProps)
   for (const candidate of layout.candidates) {
     const section = sectionFor.get(candidate.id);
     nodes.push({ id: candidate.id, type: "candidate", position: layout.positions.get(candidate.id)!,
-      draggable: false, data: { ...candidate, section: section?.title ?? "", root: section?.root === candidate.id,
+      draggable: false, data: { ...candidate, section: section?.title ?? "", root: overview ? overview.roots.has(candidate.id) : section?.root === candidate.id,
         active: selection?.id === candidate.id, open: () => open(candidate.id),
         focusedElement: selection?.id === candidate.id ? focusedWireframe?.id : undefined,
         inspect: (item) => { open(candidate.id); setFocusedWireframe(item); } } });
@@ -155,6 +158,7 @@ function StoryboardCanvas({ run, captureBase, sessionControl }: StoryboardProps)
   const selectedTarget = selection && (board.targetByNode.get(selection.id) ??
     (selectedParent ? board.targetByNode.get(selectedParent) : undefined));
   const context = overview && selection ? { states: overview.children.get(selection.id) ?? [],
+    features: overview.featureNames.get(selection.id),
     dataProfiles: discovery?.dataProfiles?.filter(({ targetId }) => targetId === selectedTarget?.id),
     dataDiagnostics: selectedTarget ? [...new Set(discovery?.diagnostics.filter((message) => message.startsWith(selectedTarget.id + ": ")))] : undefined,
     parent: selectedParent ? { id: selectedParent, title: board.byId.get(selectedParent)?.title ??
@@ -179,12 +183,17 @@ function StoryboardCanvas({ run, captureBase, sessionControl }: StoryboardProps)
         </div>
         <div className="board-tools" aria-label="Board controls">
           {sessionControl}
-          {overview && <select value={feature} aria-label="Filter by feature" onChange={(event) => {
+          {overview && <input type="search" aria-label="Search screens" placeholder="Search screens" value={query} onChange={(event) => {
+            setQuery(event.currentTarget.value);
+            setSelection(undefined);
+            fitCanvas();
+          }} />}
+          {!!overview?.features.length && <select value={feature} aria-label="Filter by feature" onChange={(event) => {
             setFeature(event.currentTarget.value);
             setSelection(undefined);
             fitCanvas();
           }}><option value="">All features</option>
-            {overview.groups.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
+            {overview.features.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
           </select>}
           {!overview && !discovery?.wireframes && <><select aria-label="Jump to section" defaultValue="" onChange={(event) => {
             const section = layout.sections.find(({ id }) => id === event.currentTarget.value);
@@ -233,6 +242,7 @@ function StoryboardCanvas({ run, captureBase, sessionControl }: StoryboardProps)
           <BoardSections sections={layout.sections} tabs={layout.tabs} />
           <Controls showInteractive={false} position="bottom-left" />
         </ReactFlow>
+        {overview && !layout.sections.length && <p className="board-empty" role="status">No matching screens.</p>}
         {(selected || selectedCandidate) && panel.render(<>
         {selected && <CaptureDetail key={selected.id} frame={selected} captureBase={captureBase} incoming={selection?.edge}
           outgoing={outgoing} context={context}
@@ -242,6 +252,7 @@ function StoryboardCanvas({ run, captureBase, sessionControl }: StoryboardProps)
         {selectedCandidate && (selectedCandidate.wireframe ?
           <WireframeDetail key={selectedCandidate.id} candidate={selectedCandidate} structure={structure}
             element={focusedWireframe} inspect={setFocusedWireframe} outgoing={outgoing} open={open} states={context?.states}
+            features={context?.features}
             close={() => setSelection(undefined)} /> :
           <CandidateDetail key={selectedCandidate.id} candidate={selectedCandidate} structure={structure} context={context} outgoing={outgoing}
             close={() => setSelection(undefined)} />)}

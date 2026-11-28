@@ -22,7 +22,9 @@ export function compileStructure(plan: ProjectPlan, analysis = indexSourceRelati
     const preview = Boolean(target.path && testSource.test(target.path) && target.evidence.length && target.evidence.every(({ file }) => testSource.test(file)));
     const refs = new Set(target.evidence.map(evidenceKey));
     const { visible, text, hidden } = target.expect;
-    const key = JSON.stringify([target.kind, target.parentId, target.path, target.requiresAuth, [...target.preconditions].sort(), anchors,
+    // 같은 라우트에 여러 곳에서 진입할 수 있으므로 원본과 표시 조건이 같은 화면을 한 번만 둔다.
+    const key = JSON.stringify([target.kind, target.kind === "route" ? null : target.parentId, target.path, target.requiresAuth,
+      [...target.preconditions].sort(), anchors,
       [...visible].sort(), [...text].sort(), [...hidden].sort()]);
     const options = duplicates.get(key) ?? [];
     const equivalent = anchors.length > 0 && visible.length + text.length > 0 &&
@@ -73,6 +75,7 @@ export function compileStructure(plan: ProjectPlan, analysis = indexSourceRelati
   }
   const relations = [...related].flatMap((id) => analysis.relations.get(id) ?? []);
   const nodeIds = new Set([...Object.values(screens).map(({ entryId }) => entryId), ...relations.flatMap(({ from, to }) => [from, to])]);
-  return { files: Object.fromEntries(analysis.dependencies), screens, relations, nodes: [...nodeIds].flatMap((id) => analysis.nodes.get(id) ?? []),
+  return { files: Object.fromEntries(analysis.dependencies), navigation: analysis.navigation.length ? analysis.navigation : undefined,
+    screens, relations, nodes: [...nodeIds].flatMap((id) => analysis.nodes.get(id) ?? []),
     features: [...features.values()], transitions: [...transitions.values()] };
 }

@@ -213,6 +213,7 @@ export function compileWireframes(plan: ProjectPlan) {
     const id = JSON.stringify([from, to, edge.role]);
     const earlier = transitions.get(id);
     if (earlier) {
+      earlier.navigationKind ??= edge.navigationKind;
       earlier.event ??= edge.event;
       earlier.flow ??= edge.flow;
       earlier.operations ??= edge.operations;
@@ -231,12 +232,7 @@ export function compileWireframes(plan: ProjectPlan) {
     const id = route && routeIds.get(route);
     return id ? [[id, title === path ? targets.get(id)!.title : title] as const] : [];
   }));
-  for (const [id, title] of roots) targets.set(id, { ...targets.get(id)!, parentId: null, group: title });
-  for (const frame of wireframes) {
-    const target = targets.get(frame.targetId)!;
-    const tab = [...roots.keys()].find((id) => target.path && targets.get(id)?.path && target.path.startsWith(targets.get(id)!.path + "/"));
-    if (tab && !target.parentId) targets.set(target.id, { ...target, parentId: tab, group: roots.get(tab)! });
-  }
+  for (const id of roots.keys()) targets.set(id, { ...targets.get(id)!, parentId: null });
   const unresolvedTargets = [...targets.values()].filter(({ id, kind }) => !published.has(id) && !aliases.has(id) && kind !== "component");
   return { targets: [...targets.values()], wireframes, transitions: [...transitions.values()], aliases, unresolvedTargets, declaredRoutes: routes.size, roots };
 }

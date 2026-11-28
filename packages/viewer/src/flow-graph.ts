@@ -130,6 +130,33 @@ export function buildBoard(run: AnalysisRun) {
     return paths?.size === 1 ? [...paths][0] : null;
   }
   const mounted = mountedScreenTransitions(structure?.transitions ?? [], new Map(planned.map((target) => [target.id, target])));
+  const observedDetails = new Map<string, BoardFrame>();
+  const entryTargets = new Map(planned.filter((target) => target.kind === "route" && target.endpoint)
+    .map((target) => [frameId(target.endpoint!), target.id]));
+  const usedDetails = new Set<string>();
+  // 자동 클릭 결과에 이미 분석한 상세 컴포넌트의 원본 컨트롤이 추가된 경우에만 코드 그래프를 연결한다.
+  for (const transition of run.transitions) {
+    if (transition.dataEvent !== "detail" || transition.transitionId) continue;
+    const from = byId.get(frameId(transition.from));
+    const to = byId.get(frameId(transition.to));
+    if (!from || !to || from.path !== to.path || usedDetails.has(to.id) || isIncomplete(to.state)) continue;
+    const entry = entryTargets.get(from.rootId);
+    if (!entry) continue;
+    const files = new Set(from.state.elements?.flatMap(({ source }) => source?.file ?? []));
+    const revealed = new Set(to.state.elements?.flatMap(({ source }) => source && !files.has(source.file)
+      ? source.file.split("/").at(-1)?.replace(/\.[^.]+$/, "") ?? [] : []));
+    const matches = planned.filter((target) => {
+      if (target.parentId !== entry || target.kind !== "overlay" || target.endpoint || !structure?.screens[target.id] ||
+          structure.screens[target.id].duplicateOf) return false;
+      const component = target.evidence.map(({ quote }) => /^\s*<([A-Z]\w*)\b/.exec(quote)?.[1]).find(Boolean) ??
+        (/^[A-Z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*$/.test(target.title) ? target.title : undefined);
+      return component && (revealed.has(component) || [...revealed]
+        .filter((file) => file.startsWith(component) && /^[A-Z]/.test(file.slice(component.length))).length >= 2);
+    });
+    if (matches.length !== 1 || observedDetails.has(matches[0].id)) continue;
+    observedDetails.set(matches[0].id, to);
+    usedDetails.add(to.id);
+  }
   const plannedNodes = new Map<string, string>();
   const targetByNode = new Map<string, BoardTarget>();
   const previewNodes = new Set<string>();
@@ -156,10 +183,12 @@ export function buildBoard(run: AnalysisRun) {
       continue;
     }
     const report = previews.get(item.id);
-    const appFrame = item.endpoint && byId.get(frameId(item.endpoint));
+    const observedDetail = observedDetails.get(item.id);
+    const appFrame = (item.endpoint && byId.get(frameId(item.endpoint))) ?? observedDetail;
     if (appFrame && (item.status === "captured" || !report?.frame)) {
       associate(appFrame.id, item);
       appFrame.preview ??= report;
+      if (observedDetail) appFrame.title = item.title;
     } else if (report?.status === "rendered" && report.frame) {
       const screenId = "preview:" + item.id;
       const endpoint = { screenId, instanceId: screenId, stateId: report.frame.id };
@@ -233,7 +262,26 @@ export function buildBoard(run: AnalysisRun) {
       observed: transition.trigger !== "direct-url", primary, transition, graph: relation, destinationTitle: to.title,
       role: relation?.surface === "screen" ? "primary" : supportingAction ? "supporting" : "primary" }];
   });
-  const transitions = [...observedTransitions, ...plannedEdges];
+  // 탭별 실행에서도 화면에 실제로 나타난 내비게이션 링크는 탭을 합쳐 볼 때 연결할 수 있다.
+  const sourceTabs = new Map(structure?.navigation?.map((entry) => [entry.path, entry]));
+  const tabFrames = new Map(frames.filter((frame) => frame.isInitial && sourceTabs.has(frame.path))
+    .map((frame) => [frame.path, frame] as const));
+  const tabLinks: BoardTransition[] = [];
+  for (const [path, frame] of tabFrames) for (const element of frame.state.elements ?? []) {
+    if (element.navigation !== "primary" || !element.href) continue;
+    const destination = new URL(element.href);
+    const tab = tabFrames.get(destination.pathname);
+    const binding = sourceTabs.get(destination.pathname);
+    const from = targetByNode.get(frame.id), to = tab && targetByNode.get(tab.id);
+    if (!tab || !binding || !from || !to || destination.pathname === path ||
+        destination.origin !== new URL(frame.state.url).origin || observedTransitions.some((edge) => edge.from === frame.id && edge.to === tab.id)) continue;
+    const id = JSON.stringify(["tab", from.id, to.id]);
+    const { file, line, quote } = binding.evidence;
+    tabLinks.push({ id, from: frame.id, to: tab.id, label: binding.label, destinationTitle: tab.title, role: "primary",
+      primary: false, observed: false, inferred: true, graph: { id, from: from.id, to: to.id, role: "primary",
+        label: binding.label, provenance: "source", source: { file, line, column: 1, snippet: quote } } });
+  }
+  const transitions = [...observedTransitions, ...plannedEdges, ...tabLinks];
   const orderedFlow = plannedEdges.filter(({ role }) => role === "primary");
   const hierarchy = plannedEdges.filter(({ role }) => role === "hierarchy");
   const runtimeGroups = groupFlows(run, frames, candidates, evidence, sourceParents);

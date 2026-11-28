@@ -1,6 +1,6 @@
 import type { AnalysisRun } from "@app-storyboard/core/result";
 import { isTransientTarget } from "@app-storyboard/core/transition-mounts";
-import { arrangeGroup, contextualEdgesFor, packTabs } from "./board-layout.js";
+import { arrangeGroup, contextualEdgesFor, stackGroups } from "./board-layout.js";
 import { boardNodeHeight, frameWidth, isSupportingTransition } from "./flow-graph.js";
 import type { BoardTransition, buildBoard } from "./flow-graph.js";
 import type { Group } from "./flow-groups.js";
@@ -10,67 +10,35 @@ type Discovery = NonNullable<AnalysisRun["discovery"]>;
 export type ScreenStateItem = { id: string; title: string; kind: "overlay" | "state"; status: string; reason?: string };
 export const dataStateTitle = { populated: "Populated data", empty: "Empty data", loading: "Loading", error: "Data error", permission: "Permission state" };
 
-/** The product overview projects the complete graph onto pages and explicitly selected task milestones. */
-export function buildOverview(board: Board, discovery: Discovery) {
+function isEntry(edge: BoardTransition) {
+  return !isSupportingTransition(edge) && edge.graph?.navigationKind !== "return" && edge.graph?.navigationKind !== "tab-switch";
+}
+
+/** 주요 화면을 모아 탭의 진입점 및 부모 관계를 정하고, 화면에 붙은 기능 태그를 필터용으로 돌려준다. */
+export function buildOverview(board: Board, discovery: Discovery, run: AnalysisRun) {
   const structure = discovery.structure;
   const targets = new Map(discovery.targets.map((target) => [target.id, target]));
   const claimed = new Set<string>();
-  const groups: Group[] = [];
   const nodeByTarget = board.plannedNodes;
   const parents = new Map<string, string>();
   const wireframes = new Set(board.candidates.filter(({ wireframe }) => wireframe).map(({ id }) => id));
 
   function include(targetId: string) {
     const node = nodeByTarget.get(targetId);
-    if (!node || claimed.has(node) || board.previewNodes.has(node)) return [];
+    if (!node || board.previewNodes.has(node) || structure?.screens[targetId]?.duplicateOf) return;
     claimed.add(node);
-    return [node];
   }
-  const published = new Set<string>();
-  for (const [index, feature] of (structure?.overview?.features ?? []).entries()) {
-    const ids = feature.targets.flatMap((id) => {
-      const kind = targets.get(id)?.kind;
-      if (kind !== "route" && kind !== "state") return [];
-      const nodes = include(id);
-      if (nodes.length) published.add(id);
-      return nodes;
-    });
-    if (ids.length) groups.push({ id: `overview:${index}`, title: feature.name, kind: "root", ids, root: ids[0] });
-  }
-  // The summary can omit low-priority pages. Keep them in the closest declared page group.
-  const fallback = new Map<string, Group>();
-  const remaining = discovery.targets.filter((target) => target.kind === "route" && !published.has(target.id) &&
-    !structure?.screens[target.id]?.preview && !structure?.screens[target.id]?.duplicateOf);
-  for (const target of remaining) {
-    const ids = include(target.id);
-    if (!ids.length) continue;
-    const node = ids[0];
-    let ancestor = target.parentId && nodeByTarget.get(target.parentId);
-    const walked = new Set<string>();
-    for (let id = target.parentId; !ancestor && id && !walked.has(id); id = targets.get(id)?.parentId ?? null) {
-      walked.add(id);
-      ancestor = nodeByTarget.get(id);
-    }
-    const existing = ancestor && groups.find((group) => group.ids.includes(ancestor));
-    if (existing) {
-      existing.ids.push(node);
-      continue;
-    }
-    const label = target.group?.trim() || "Other pages";
-    const key = label.toLowerCase();
-    const group = fallback.get(key) ?? { id: `pages:${key}`, title: label, kind: "root", ids: [], root: node };
-    group.ids.push(node);
-    fallback.set(key, group);
-  }
-  groups.push(...fallback.values());
+  for (const { id, kind } of discovery.targets) if (kind === "route") include(id);
+  // 구형 결과의 태그 목록에는 보드에 표시할 상태 화면도 함께 들어 있다.
+  const milestones = new Set(structure?.overview?.milestones ?? structure?.overview?.features.flatMap(({ targets }) => targets) ?? []);
+  for (const { id, kind } of discovery.targets) if (kind === "state" && milestones.has(id)) include(id);
 
   const children = new Map<string, ScreenStateItem[]>();
   const reverse = new Map<string, string[]>();
-  const onward = new Map<string, BoardTransition[]>();
   for (const edge of board.transitions) {
-    if (edge.role === "supporting" || !edge.observed && !edge.inferred) continue;
-    if (edge.inferred || edge.observed) reverse.set(edge.to, [...(reverse.get(edge.to) ?? []), edge.from]);
-    if (edge.role !== "hierarchy") onward.set(edge.from, [...(onward.get(edge.from) ?? []), edge]);
+    if ((edge.role === "hierarchy" || isEntry(edge)) && (edge.observed || edge.inferred)) {
+      reverse.set(edge.to, [...(reverse.get(edge.to) ?? []), edge.from]);
+    }
   }
 
   function nearestPage(node: string, parentId?: string | null) {
@@ -94,14 +62,20 @@ export function buildOverview(board: Board, discovery: Discovery) {
   const routed: BoardTransition[] = [];
   const publishedEdges = new Map<string, BoardTransition>();
   for (const edge of board.transitions) {
-    if (edge.observed && edge.graph?.surface === "screen" && !publishedEdges.has(edge.graph.id)) {
-      publishedEdges.set(edge.graph.id, edge);
+    if (!edge.observed || !isEntry(edge)) continue;
+    const target = board.targetByNode.get(edge.to);
+    // 구형 계획의 상세 후속 오버레이는 확인된 상세 화면에서 시작한 경우에만 승격한다.
+    const legacyOverlay = !edge.graph?.surface && edge.graph?.execution?.status === "verified" &&
+      !board.byId.get(edge.from)?.isInitial && target?.kind === "overlay" && !isTransientTarget(target);
+    if (edge.graph?.surface === "screen" || legacyOverlay || !edge.graph && edge.transition?.dataEvent === "detail") {
+      publishedEdges.set(edge.graph?.id ?? edge.id, edge);
     }
   }
   for (const edge of board.transitions) {
     const destination = board.byId.get(edge.to);
     const wireframe = wireframes.has(edge.to);
-    if (!edge.inferred || !edge.graph || (!destination?.preview?.frame && !wireframe) || publishedEdges.has(edge.graph.id)) continue;
+    if (!edge.inferred || !edge.graph || edge.role !== "hierarchy" && !isEntry(edge) ||
+        (!destination?.preview?.frame && !wireframe) || publishedEdges.has(edge.graph.id)) continue;
     const target = board.targetByNode.get(edge.to);
     if (wireframe && (edge.role !== "primary" || edge.graph.surface !== "screen")) continue;
     if (edge.graph.surface !== "screen" && target && isTransientTarget(target)) continue;
@@ -111,7 +85,6 @@ export function buildOverview(board: Board, discovery: Discovery) {
     if (edge.graph.surface === "screen" || plannedFollowUp || edge.role === "hierarchy" && target?.kind !== "route" &&
         !board.transitions.some((item) => item.to === edge.to && item.graph?.surface === "screen")) publishedEdges.set(edge.graph.id, edge);
   }
-  const semanticChildren = new Map<string, string>();
   const preferred = [...publishedEdges.values()].sort((a, b) => Number(Boolean(board.byId.get(b.from)?.preview?.frame)) -
     Number(Boolean(board.byId.get(a.from)?.preview?.frame)));
   for (let pending = preferred; pending.length;) {
@@ -120,19 +93,11 @@ export function buildOverview(board: Board, discovery: Discovery) {
     for (const edge of pending) {
       const from = claimed.has(edge.from) ? edge.from : edge.inferred && !destinations.has(edge.from)
         ? nearestPage(edge.from, targets.get(edge.graph?.from ?? "")?.parentId) : undefined;
-      const group = groups.find(({ ids }) => from && ids.includes(from));
-      if (!group) { next.push(edge); continue; }
-      if (!from || from === edge.to || board.previewNodes.has(edge.to)) continue;
-      if (!claimed.has(edge.to)) {
-        const previousChild = semanticChildren.get(from);
-        const last = previousChild ?? from;
-        group.ids.splice(group.ids.indexOf(last) + 1, 0, edge.to);
-        semanticChildren.set(from, edge.to);
-        claimed.add(edge.to);
-      }
+      if (!from) { next.push(edge); continue; }
+      if (from === edge.to || board.previewNodes.has(edge.to)) continue;
+      claimed.add(edge.to);
       if (board.targetByNode.get(edge.to)?.kind !== "route" && !board.byId.get(edge.to)?.isInitial) {
         semantic.add(edge.to);
-        if (!parents.has(edge.to)) parents.set(edge.to, from);
       }
       routed.push(from === edge.from ? edge : { ...edge, from });
     }
@@ -143,19 +108,72 @@ export function buildOverview(board: Board, discovery: Discovery) {
   // 런타임 탐색으로 추가된 라우트는 도착 패턴당 한 인스턴스를 표시한다.
   const visibleScreens = new Set([...claimed].flatMap((id) => board.byId.get(id)?.screen.id ?? []));
   for (const edge of board.transitions) {
-    if (!edge.observed || edge.role === "supporting" || edge.transition?.dataEvent !== "route") continue;
+    if (!edge.observed || !isEntry(edge) || edge.transition?.dataEvent !== "route") continue;
     const destination = board.byId.get(edge.to);
     const from = claimed.has(edge.from) ? edge.from : nearestPage(edge.from);
-    const group = groups.find(({ ids }) => from && ids.includes(from));
-    if (!destination || !group || !from || from === edge.to || board.previewNodes.has(edge.to)) continue;
+    if (!destination || !from || from === edge.to || board.previewNodes.has(edge.to)) continue;
     if (!claimed.has(edge.to)) {
       if (visibleScreens.has(destination.screen.id)) continue;
-      group.ids.push(edge.to);
       visibleScreens.add(destination.screen.id);
       claimed.add(edge.to);
     }
     routed.push(from === edge.from ? edge : { ...edge, id: "data-route:" + edge.id, from,
       label: (board.byId.get(edge.from)?.title ?? "Details") + " · " + edge.label });
+  }
+
+  const navigation = navigationTabs(run);
+  const candidatePaths = new Map(board.candidates.map(({ id, path, url }) => [id, path ?? url]));
+  const pathOf = (node: string) => board.byId.get(node)?.path ?? board.targetByNode.get(node)?.path ?? candidatePaths.get(node);
+  const entryNodes = new Map<string, string>();
+  for (const node of claimed) {
+    const path = pathOf(node);
+    const frame = board.byId.get(node);
+    if (!path || (frame ? !frame.isInitial : board.targetByNode.get(node)?.kind !== "route")) continue;
+    const tab = navigation.pathOf(path);
+    if (!(navigation.roots.size ? navigation.roots.has(tab) : tab === navigation.fallback.id)) continue;
+    const previous = entryNodes.get(tab);
+    if (!previous || frame && !board.byId.has(previous) ||
+        Boolean(frame) === board.byId.has(previous) && path === tab && pathOf(previous) !== tab) entryNodes.set(tab, node);
+  }
+  const roots = new Set(entryNodes.values());
+  const entries = new Map<string, BoardTransition>();
+  const structuralEntries = new Set<string>();
+  const directLinks = board.transitions.flatMap((edge) => {
+    const link = edge.transition;
+    if (!isEntry(edge) || link?.trigger !== "direct-url" || !link.href) return [];
+    const element = board.byId.get(edge.from)?.state.elements?.find(({ href, directBlocked }) => href === link.href && !directBlocked);
+    return element ? [{ ...edge, label: element.name || edge.label, inferred: true }] : [];
+  });
+
+  function setParent(child: string, parent: string) {
+    if (roots.has(child)) return false;
+    const childTab = navigation.ownerOf(pathOf(child)), parentTab = navigation.ownerOf(pathOf(parent));
+    if (childTab && parentTab && childTab !== parentTab) return false;
+    for (let node: string | undefined = parent; node; node = parents.get(node)) if (node === child) return false;
+    parents.set(child, parent);
+    return true;
+  }
+
+  // 실제 클릭, 소스 동작, 화면에 존재하는 링크 순으로 진입 화면을 선택한다.
+  const actions = [...routed, ...board.transitions].filter(isEntry);
+  for (const edge of [...actions.filter(({ observed }) => observed), ...actions.filter(({ inferred }) => inferred), ...directLinks]) {
+    if (!claimed.has(edge.to) || entries.has(edge.to)) continue;
+    const from = claimed.has(edge.from) ? edge.from : nearestPage(edge.from, board.targetByNode.get(edge.from)?.parentId);
+    if (from && setParent(edge.to, from)) {
+      entries.set(edge.to, from === edge.from ? edge : { ...edge, id: "entry:" + edge.id, from });
+    }
+  }
+  // 클릭을 확인할 수 없는 라우트에는 선언된 상위 관계만 표시한다.
+  for (const { from, to } of routed) if (semantic.has(to) && !parents.has(to)) setParent(to, from);
+  for (const node of claimed) {
+    if (parents.has(node) || roots.has(node)) continue;
+    const target = board.targetByNode.get(node);
+    const parent = target?.parentId && nearestPage(node, target.parentId);
+    if (!parent || !setParent(node, parent) || target.kind !== "route") continue;
+    const id = "subpage:" + node;
+    entries.set(node, { id, from: parent, to: node,
+      label: "Subpage", role: "primary", primary: false, observed: false, inferred: true });
+    structuralEntries.add(id);
   }
 
   const linked = new Set<string>();
@@ -178,78 +196,118 @@ export function buildOverview(board: Board, discovery: Discovery) {
       kind: "state", status: frame.state.readiness?.status ?? "captured",
       reason: frame.state.readiness?.reasons.join(" ") });
   }
-  return { groups, children, parents, onward, routed, semantic, overviewNodes: claimed };
+  const groups = groupByTab(navigation, claimed, parents, entryNodes, pathOf);
+  const { features, featureNames } = tagFeatures(discovery, claimed, nodeByTarget, parents);
+  return { groups, children, parents, routed, semantic, roots, entries, directLinks, structuralEntries, features, featureNames, overviewNodes: claimed };
 }
 
-/** 기능 그룹은 분석된 내비게이션 루트에 속한다. 루트 목록이 없는 실행은 저장된 시작 경로가 탭의 기준이 된다. */
-function tabOwner(run: AnalysisRun, board: Board, groups: Group[]) {
+function navigationTabs(run: AnalysisRun) {
   const pathOf = (url: string) => new URL(url, run.startUrl).pathname.replace(/\/+$/, "") || "/";
-  const roots = (run.navigation?.roots ?? []).map(({ url, label }) => ({ id: pathOf(url), title: label }));
-  const start = pathOf(run.startUrl);
+  const source = run.discovery?.structure?.navigation?.map(({ path, label }) => ({ id: pathOf(path), title: label }));
+  const observed = run.navigation?.roots.map(({ url, label }) => ({ id: pathOf(url), title: label })) ?? [];
+  const roots = new Map([...observed, ...(source ?? [])].map((tab) => [tab.id, tab]));
+  const start = new URL(run.startUrl).protocol === "file:" ? "/" : pathOf(run.startUrl);
   const segment = start.split("/").filter(Boolean).at(-1);
-  const fallback = roots.find(({ id }) => id === start) ?? { id: start, title: segment
+  const fallback = roots.get(start) ?? { id: start, title: segment
     ? segment.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()) : "App" };
-  const targets = new Map(run.discovery?.targets.map((target) => [target.id, target]));
-  const owners = new Map(groups.map((group) => {
-    for (const id of group.ids) {
-      let target = board.targetByNode.get(id);
-      const seen = new Set<string>();
-      while (target && !seen.has(target.id)) {
-        seen.add(target.id);
-        if (target.path) {
-          const path = pathOf(target.path);
-          const match = roots.filter(({ id }) => id === path || id !== "/" && path.startsWith(id + "/"))
-            .sort((a, b) => b.id.length - a.id.length)[0];
-          if (match) return [group.id, match] as const;
-        }
-        target = target.parentId ? targets.get(target.parentId) : undefined;
-      }
-    }
-    return [group.id, fallback] as const;
-  }));
-  return (id: string) => owners.get(id) ?? fallback;
+  const ordered = [...roots.keys()].sort((a, b) => b.length - a.length);
+  function ownerOf(value?: string | null) {
+    const path = value && pathOf(value);
+    return path ? ordered.find((id) => id === path || id !== "/" && path.startsWith(id + "/")) : undefined;
+  }
+  return { pathOf, roots, fallback, ownerOf };
 }
 
-/** 그룹 내부 전이로 화면을 배치하고, 그룹 간 전이는 선택 시 표시할 수 있도록 함께 반환한다. */
-export function layoutOverview(board: Board, overview: ReturnType<typeof buildOverview>, feature: string, run: AnalysisRun) {
-  const groups = feature ? overview.groups.filter(({ id }) => id === feature) : overview.groups;
+/** 각 화면을 부모가 속한 탭에 한 번 배치하고, 확인할 수 없는 소속은 별도로 표시한다. */
+function groupByTab({ roots, fallback, ownerOf }: ReturnType<typeof navigationTabs>, nodes: Iterable<string>, parents: ReadonlyMap<string, string>,
+  entryNodes: ReadonlyMap<string, string>, pathOf: (node: string) => string | null | undefined) {
+  function owner(node: string): string | undefined {
+    const parent = parents.get(node);
+    return (parent && owner(parent)) || ownerOf(pathOf(node));
+  }
+  const entries = roots.size ? [...roots.values()] : [fallback];
+  const groups = new Map(entries.map(({ id, title }): [string, Group] =>
+    [id, { id, title, root: entryNodes.get(id), kind: "root", ids: [] }]));
+  const unassigned: Group = { id: "unassigned", title: "Unassigned screens", kind: "unclassified", ids: [] };
+  for (const id of nodes) (groups.get(owner(id) ?? (roots.size ? "" : fallback.id)) ?? unassigned).ids.push(id);
+  return [...groups.values(), unassigned].filter(({ ids }) => ids.length);
+}
+
+/** 분류 이름은 여러 화면에 붙을 수 있다. 분류가 없는 상세에는 진입 화면의 분류를 연결한다. */
+function tagFeatures(discovery: Discovery, nodes: ReadonlySet<string>, nodeByTarget: ReadonlyMap<string, string>, parents: ReadonlyMap<string, string>) {
+  const direct = new Map<string, string[]>();
+  const tags = discovery.structure?.overview?.features ?? discovery.structure?.features ?? [];
+  for (const { name, targets } of tags) for (const target of targets) {
+    const node = nodeByTarget.get(target);
+    if (node && name.trim()) direct.set(node, [...(direct.get(node) ?? []), name.trim()]);
+  }
+  const fallback = new Map(discovery.targets.flatMap(({ id, group }) => {
+    const node = nodeByTarget.get(id);
+    return node && group?.trim() ? [[node, group.trim()] as const] : [];
+  }));
+  const featureNames = new Map<string, string[]>();
+  function names(node: string): string[] {
+    const saved = featureNames.get(node);
+    if (saved) return saved;
+    const parent = parents.get(node);
+    const inherited = parent ? names(parent) : [];
+    const name = fallback.get(node);
+    const labels = [...new Set(direct.get(node) ?? (inherited.length ? inherited : name ? [name] : []))];
+    featureNames.set(node, labels);
+    return labels;
+  }
+  const byName = new Map<string, { id: string; title: string; ids: Set<string> }>();
+  for (const node of new Set([...nodes, ...parents.keys()])) for (const title of names(node)) {
+    if (!nodes.has(node)) continue;
+    const id = title.toLowerCase();
+    const feature = byName.get(id) ?? { id, title, ids: new Set<string>() };
+    feature.ids.add(node);
+    byName.set(id, feature);
+  }
+  const features = [...byName.values()].sort((a, b) => a.title.localeCompare(b.title));
+  return { features, featureNames };
+}
+
+function matchesSearch(value: string | null | undefined, text: string) {
+  const label = value?.toLowerCase();
+  return label?.includes(text) || label?.replace(/[-_/]+/g, " ").includes(text);
+}
+
+/** 필터는 일치한 화면과 진입 경로를 남긴다. 위치는 탭 내부의 부모 관계로만 계산한다. */
+export function layoutOverview(board: Board, overview: ReturnType<typeof buildOverview>, feature: string, query = "") {
+  const match = overview.features.find(({ id }) => id === feature);
+  const text = query.trim().toLowerCase();
+  const byCandidate = new Map(board.candidates.map((candidate) => [candidate.id, candidate]));
+  const visible = new Set<string>();
+  for (const node of match?.ids ?? overview.overviewNodes) {
+    const frame = board.byId.get(node);
+    const candidate = byCandidate.get(node);
+    if (text && ![frame?.title, frame?.path, candidate?.label, candidate?.path, ...(overview.featureNames.get(node) ?? [])]
+      .some((value) => matchesSearch(value, text))) continue;
+    for (let id: string | undefined = node; id && !visible.has(id); id = overview.parents.get(id)) visible.add(id);
+  }
+  const groups = overview.groups.flatMap((group) => {
+    const ids = group.ids.filter((id) => visible.has(id));
+    return ids.length ? [{ ...group, ids, root: group.root && visible.has(group.root) ? group.root : undefined }] : [];
+  });
   const belongs = new Map(groups.flatMap((group) => group.ids.map((id) => [id, group] as const)));
   const links = new Map<string, BoardTransition>();
-  for (const edge of [...board.transitions, ...overview.routed]) {
+  for (const connection of [...overview.entries.values(), ...board.transitions, ...overview.routed, ...overview.directLinks]) {
+    const edge = connection.graph?.navigationKind === "return" ? { ...connection, role: "supporting" as const } : connection;
     if (edge.from === edge.to || !belongs.has(edge.from) || !belongs.has(edge.to) || edge.role === "hierarchy" ||
       !edge.observed && !edge.inferred) continue;
     const key = JSON.stringify([edge.from, edge.to, isSupportingTransition(edge)]);
     const current = links.get(key);
     if (!current || !current.observed && edge.observed) links.set(key, edge);
   }
-  // 개요에서 생략된 중간 화면을 지나가는 기존 연결은 양쪽 화면이 같은 기능에 있을 때 유지한다.
-  for (const group of groups) for (let index = 1; index < group.ids.length; index++) {
-    const from = group.ids[index - 1], to = group.ids[index];
-    const key = JSON.stringify([from, to, false]);
-    if (links.has(key)) continue;
-    const seen = new Set([from]);
-    const queue = [from];
-    for (const current of queue) {
-      for (const edge of overview.onward.get(current) ?? []) {
-        if (isSupportingTransition(edge) || seen.has(edge.to)) continue;
-        if (edge.to === to) {
-          links.set(key, { id: `overview:${from}:${to}`, from, to, label: "Via intermediate steps", observed: false,
-            inferred: true, primary: false, role: "primary" });
-          break;
-        }
-        seen.add(edge.to);
-        if (!overview.overviewNodes.has(edge.to)) queue.push(edge.to);
-      }
-      if (links.has(key)) break;
-    }
-  }
   const connections = [...links.values()];
-  const primary = connections.filter((edge) => !isSupportingTransition(edge));
-  const candidates = board.candidates.filter(({ id }) => belongs.has(id));
-  const byCandidate = new Map(candidates.map((candidate) => [candidate.id, candidate]));
-  const { sections, tabs, positions } = packTabs(groups.map((group) => arrangeGroup(group,
-    primary.filter(({ from, to }) => belongs.get(from) === group && belongs.get(to) === group), frameWidth,
-    (id) => boardNodeHeight(board.byId.get(id), byCandidate.get(id)))), tabOwner(run, board, groups));
-  return { frames: [...positions.keys()].flatMap((id) => board.byId.get(id) ?? []), candidates,
-    sections, tabs, connections, positions, contextualEdges: contextualEdgesFor(sections, connections) };
+  const parentLinks = [...overview.parents].map(([to, from]) => ({ from, to }));
+  const { sections, positions } = stackGroups(groups.map((group) => arrangeGroup(group,
+    parentLinks.filter(({ from, to }) => belongs.get(from) === group && belongs.get(to) === group), frameWidth,
+    (id) => boardNodeHeight(board.byId.get(id), byCandidate.get(id)))));
+  const contextualEdges = contextualEdgesFor(sections, connections);
+  for (const edge of connections) if (overview.structuralEntries.has(edge.id) ||
+      isEntry(edge) && overview.parents.get(edge.to) !== edge.from) contextualEdges.add(edge.id);
+  return { frames: [...positions.keys()].flatMap((id) => board.byId.get(id) ?? []),
+    candidates: board.candidates.filter(({ id }) => visible.has(id)), sections, tabs: sections, connections, positions, contextualEdges };
 }

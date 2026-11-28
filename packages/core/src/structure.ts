@@ -20,11 +20,13 @@ const replaySchema = plannedScenarioSchema.extend({
   dataTargetId: z.string().optional(),
 });
 const surfaceSchema = z.enum(["screen", "state"]);
+const navigationKindSchema = z.enum(["entry", "return", "tab-switch"]);
 const eventSchema = z.strictObject({
   component: z.string().nullable(), event: z.string().nullable(), handler: z.string().nullable(), arguments: z.array(z.string()),
 });
 export const transitionDraftSchema = z.strictObject({
   from: z.string(), to: z.string(), label: z.string(), surface: surfaceSchema,
+  navigationKind: navigationKindSchema.nullable().optional(),
   event: eventSchema, operations: z.array(z.string()), flow: z.array(dataFlowStepSchema), evidence: z.array(evidenceSchema),
   scenario: plannedScenarioSchema.nullable(), reason: z.string().nullable(),
 });
@@ -32,7 +34,8 @@ const transitionSchema = z.object({
   id: z.string(), from: z.string(), to: z.string(), label: z.string(),
   role: z.enum(["primary", "supporting", "hierarchy"]), source: source.optional(),
   provenance: z.enum(["source", "inferred"]).optional(),
-  surface: surfaceSchema.optional(), event: eventSchema.optional(), flow: z.array(dataFlowStepSchema).optional(),
+  surface: surfaceSchema.optional(), navigationKind: navigationKindSchema.optional(),
+  event: eventSchema.optional(), flow: z.array(dataFlowStepSchema).optional(),
   operations: z.array(z.string()).optional(), evidence: z.array(evidenceSchema).optional(),
   condition: z.object(conditions).optional(), replay: z.array(replaySchema).optional(),
   execution: z.object({ status: z.enum(["unplanned", "planned", "blocked", "failed", "verified"]), reason: z.string().optional() }).optional(),
@@ -47,11 +50,16 @@ export const journeySchema = z.strictObject({ name: z.string(), goal: z.string()
   from: z.string(), to: z.string(), label: z.string(), role: z.enum(["primary", "supporting"]),
   evidence: z.strictObject({ file: z.string(), line: z.number().int(), quote: z.string() }),
 })) });
-export const overviewSchema = z.strictObject({ features: z.array(z.strictObject({ name: z.string(), targets: z.array(z.string()) })) });
+// 이전 분석에서는 기능 태그의 대상 목록에 주요 상태 화면도 함께 저장했다.
+export const overviewSchema = z.strictObject({
+  features: z.array(z.strictObject({ name: z.string(), targets: z.array(z.string()) })),
+  milestones: z.array(z.string()).optional(),
+});
 
 /** 화면과 진입 흐름을 코드 기호에 연결한다. 실행 결과는 같은 화면 ID를 참조한다. */
 export const applicationStructureSchema = z.object({
   files: z.record(z.string(), z.array(z.string())).optional(),
+  navigation: z.array(z.object({ path: localPath, label: z.string(), evidence: evidenceSchema })).optional(),
   overview: overviewSchema.optional(),
   nodes: z.array(codeNodeSchema), relations: z.array(codeRelationSchema),
   screens: z.record(z.string(), z.object({ entryId: z.string(), relationIds: z.array(z.string()), duplicateOf: z.string().optional(), preview: z.boolean().optional() })),
@@ -73,6 +81,7 @@ export const applicationStructureSchema = z.object({
       ids.every((id) => relationIds.has(id)) && (!duplicateOf || screenIds.has(duplicateOf))) &&
     features.every(({ targets }) => targets.every((id) => screenIds.has(id))) &&
     (overview?.features.every(({ targets }) => targets.every((id) => screenIds.has(id))) ?? true) &&
+    (overview?.milestones?.every((id) => screenIds.has(id)) ?? true) &&
     transitions.every(({ from, to, replay }) => screenIds.has(from) && screenIds.has(to) &&
       (!transitionGraph || (replay ?? []).every(({ dataTargetId, steps }) =>
         (!dataTargetId || screenIds.has(dataTargetId)) && steps.every(({ targetId, transitionId }) =>

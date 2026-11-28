@@ -10,6 +10,7 @@ import { startProjectServer } from "./runtime.js";
 import { dataTargetsFromGraph, dataTargetsFromRun, planDataFixtures } from "./data-discovery.js";
 import { analysisRunSchema } from "@app-storyboard/core/result";
 import { analyzeProject } from "./analyze.js";
+import { scopePlan, tabEntries } from "./tab-scope.js";
 import { analyzeHybrid } from "./hybrid-analysis.js";
 import { writeWireframeRun } from "./wireframe-analysis.js";
 import { inventoryProject } from "./inventory.js";
@@ -18,10 +19,10 @@ const help = [
   "App Storyboard Explorer",
   "",
   "app-storyboard analyze [--project <directory>] [--plan <file> | --resume <plan.json>] [--output <directory>] [--no-view]",
-  "app-storyboard analyze --with-capture [--server-url <url>] [--preview-only | --app-only] [--max-passes <number>]",
+  "app-storyboard analyze --with-capture [--server-url <url>] [--preview-only | --app-only] [--tab <name|path>] [--max-passes <number>]",
   "app-storyboard wireframe [--project <directory>] [--plan <file>] [--no-view]",
   "app-storyboard discover [--project <directory>] [--output <directory>] [--resume <plan.json>] [--jobs <number>] [--max-batches <number>]",
-  "app-storyboard capture [--plan <file> [--repair] [--plan-only]] [--server-url <url>] [--project <directory>] [--start-url <path> ...] [--output <directory>] [--config <file>] [--storage-state <test-session.json|->]",
+  "app-storyboard capture [--plan <file> [--repair] [--plan-only] [--tab <name|path>]] [--server-url <url>] [--project <directory>] [--start-url <path> ...] [--output <directory>] [--config <file>] [--storage-state <test-session.json|->]",
   "app-storyboard data --plan <file> --data-for <route> ... --data-endpoint <local path>",
   "app-storyboard data --from-result <run directory> --data-endpoint <local path>",
   "app-storyboard view --result <directory> [--result <directory> ...]",
@@ -62,6 +63,7 @@ async function main() {
     "preview-only": { type: "boolean" }, "app-only": { type: "boolean" },
     "preview-limit": { type: "string" }, "preview-attempts": { type: "string" },
     "preview-for": { type: "string", multiple: true },
+    tab: { type: "string", multiple: true },
     "data-for": { type: "string", multiple: true }, "data-endpoint": { type: "string" }, "from-result": { type: "string" },
   } });
   const captureRequested = Boolean(values["with-capture"] || values["app-only"] || values["preview-only"] || values["server-url"] ||
@@ -70,7 +72,10 @@ async function main() {
   if (requested === "wireframe" && captureRequested) throw new Error("Use analyze --with-capture to request runtime evidence.");
   if (values["with-capture"] && command !== "analyze") throw new Error("Use --with-capture with analyze.");
   const sourceOnly = command === "analyze" && !captureRequested;
-  if (values.plan && command !== "capture" && command !== "data" && !sourceOnly) throw new Error("Use --plan with source analysis, capture or data.");
+  if (values.plan && command === "discover") throw new Error("Use --resume to continue discovery.");
+  if (values.tab?.length && (sourceOnly || command === "discover" || command === "data")) {
+    throw new Error("Use --tab with capture --plan or analyze --with-capture.");
+  }
   if (values.plan && values.resume) throw new Error("Choose --plan or --resume.");
   if (values.repair && (command !== "capture" || !values.plan)) throw new Error("Use --repair with capture --plan.");
   if (values.resume && command === "capture") throw new Error("Use --resume with discover or analyze.");
@@ -137,11 +142,11 @@ async function main() {
     console.log(path);
     return;
   }
-  if (command !== "capture") {
+  if (command !== "capture" && !plan) {
     const path = await createPlanPath(project.outputDirectory);
     console.error("Discovery checkpoint: " + path);
     plan = await discoverProject(project.projectPath, project.outputDirectory,
-      { resume, maxBatches, jobs, focus: dataPaths, runtimeFeedback: command === "analyze",
+      { resume, maxBatches, jobs, focus: [...(values.tab ?? []), ...dataPaths], runtimeFeedback: command === "analyze",
         checkpoint: (snapshot) => writePlan(path, snapshot) });
     const graphDataPaths = endpoint ? dataPaths.length ? dataPaths : dataTargetsFromGraph(plan) : [];
     if (graphDataPaths.length) {
@@ -157,10 +162,22 @@ async function main() {
     console.error("Discovery plan: " + path);
   }
 
+  if (values.tab?.length) {
+    if (!plan) throw new Error("Use --tab with a source discovery plan.");
+    plan = scopePlan(plan, values.tab);
+  }
+
   async function runApp() {
     const runtime = project.serverValue ? undefined : await startProjectServer(project.projectPath);
     try {
-      const options = resolveCaptureOptions(values, cwd, project, project.serverValue ?? runtime!.url);
+      const options: ReturnType<typeof resolveCaptureOptions> & { scopePaths?: string[] } =
+        resolveCaptureOptions(values, cwd, project, project.serverValue ?? runtime!.url);
+      if (values.tab?.length && plan) {
+        const roots = tabEntries(plan, values.tab);
+        options.startUrls = roots.map(({ path }) => new URL(path, options.server));
+        options.defaultStart = false;
+        options.scopePaths = [...roots.map(({ path }) => path), ...plan.targets.flatMap(({ path }) => path ?? [])];
+      }
       if (values["plan-only"] && !plan) throw new Error("A source plan is required for --plan-only.");
       return command === "analyze" ? await analyzeProject(options, plan!, { jobs, maxPasses, endpoint, explore: !values["plan-only"] })
         : plan ? await capturePlan(options, plan, values.repair, !values["plan-only"]) : await captureStoryboard(options);

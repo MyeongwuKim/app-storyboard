@@ -7,6 +7,7 @@ import { callbackFunction } from "./jsx-callbacks.js";
 import { createProjectCode, functionNode, projectFile, resolveDeclaration, sourceLocation } from "./project-code.js";
 import { importedName, isStateUpdate, isStoreDeclaration, resolveStoreAction } from "./state-calls.js";
 import { indexWireframeRoutes } from "./wireframe-routes.js";
+import { indexSourceNavigation } from "./source-navigation.js";
 import type { CodeNode, CodeRelation } from "./structure.js";
 import type { PlannedTarget } from "./plan.js";
 
@@ -407,10 +408,11 @@ export function indexSourceRelations(root: string, files: readonly string[], opt
     return { entryId, relationIds: [...relationIds], anchors: [...anchors].sort() };
   }
 
-  const wireframeRoutes = options.wireframes ? Array.from(indexWireframeRoutes(root, checker, [...byFile.values()].filter((source) =>
-    !/(^|\/)(tests?|__tests__|fixtures|examples)\//i.test(relative(root, source.fileName).replaceAll("\\", "/")))).values(),
+  const indexedRoutes = indexWireframeRoutes(root, checker, [...byFile.values()].filter((source) =>
+    !/(^|\/)(tests?|__tests__|fixtures|examples)\//i.test(relative(root, source.fileName).replaceAll("\\", "/"))));
+  const wireframeRoutes = options.wireframes ? Array.from(indexedRoutes.values(),
     ({ path, source: { file, line, snippet } }) => ({ path, evidence: { file, line, quote: snippet.slice(0, 240) } })) : undefined;
-  return { trace, nodes, relations, dependencies, declaredRoutes, wireframeRoutes };
+  return { trace, nodes, relations, dependencies, declaredRoutes, wireframeRoutes, navigation: indexSourceNavigation(root, checker, indexedRoutes, byFile) };
 }
 
 function reference(item: Evidence) {

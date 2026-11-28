@@ -33,7 +33,11 @@ function StateList({ items, open }: { items: ScreenStateItem[]; open: (id: strin
 
 type DataProfiles = NonNullable<AnalysisRun["discovery"]>["dataProfiles"];
 type DetailsContext = { states: ScreenStateItem[]; dataProfiles?: DataProfiles; dataDiagnostics?: string[];
-  parent?: { id: string; title: string }; openState: (id: string) => void };
+  features?: string[]; parent?: { id: string; title: string }; openState: (id: string) => void };
+
+function FeatureNames({ features = [] }: { features?: string[] }) {
+  return features.length > 0 && <p aria-label="Features"><strong>Features</strong> · {features.join(" · ")}</p>;
+}
 
 function DataEvidence({ profiles = [], diagnostics = [] }: { profiles?: DataProfiles; diagnostics?: string[] }) {
   if (!profiles.length && !diagnostics.length) return null;
@@ -132,6 +136,7 @@ export function CaptureDetail({ frame, captureBase, incoming, outgoing, byId, op
         {tab === "Source" && <SourceExcerpt node={graph.nodes.get(selectedCodeNode ?? graph.root)} />}
         {tab === "States" && context && <StateList items={context.states} open={context.openState} />}
         {tab === "Information" && <>
+          <FeatureNames features={context?.features} />
           {incoming && <p className="arrival-action"><span>{incoming.observed ? "Observed action" : incoming.inferred ? "Source plan" : "URL discovery"}</span>{incoming.label}</p>}
           {target?.preconditions.map((condition) => <p key={condition}>{condition}</p>)}
           {itemDestination?.observed && <section className="next-actions" aria-label="Observed item destination">
@@ -192,7 +197,8 @@ export function CandidateDetail({ candidate, structure, close, context, outgoing
       <PreviewEvidence report={candidate.preview} target={candidate.target} />
       {tab === "Information" && candidate.target?.preconditions.map((condition) => <p key={condition}>{condition}</p>)}
       {tab === "Code flow" && <ScreenCodeFlow graph={graph} selected={selected} select={setSelected} focused={false} />}
-      {tab === "Information" && <DataEvidence profiles={context?.dataProfiles} diagnostics={context?.dataDiagnostics} />}
+      {tab === "Information" && <><FeatureNames features={context?.features} />
+        <DataEvidence profiles={context?.dataProfiles} diagnostics={context?.dataDiagnostics} /></>}
       {tab === "Source" && <SourceExcerpt node={graph.nodes.get(selected ?? graph.root)} />}
       {tab === "States" && context && <StateList items={context.states} open={context.openState} />}
     </div>
@@ -200,10 +206,10 @@ export function CandidateDetail({ candidate, structure, close, context, outgoing
 }
 
 /** 소스 와이어프레임의 JSX 선택을 기존 코드 그래프와 소스 패널로 연결한다. */
-export function WireframeDetail({ candidate, structure, element, inspect, close, outgoing, open, states = [] }: {
+export function WireframeDetail({ candidate, structure, element, inspect, close, outgoing, open, states = [], features }: {
   candidate: BoardCandidate; structure?: ApplicationStructure; element?: WireframeElement;
   inspect: (element: WireframeElement | undefined) => void; close: () => void;
-  outgoing: BoardTransition[]; open: (id: string, edge?: BoardTransition) => void; states?: ScreenStateItem[];
+  outgoing: BoardTransition[]; open: (id: string, edge?: BoardTransition) => void; states?: ScreenStateItem[]; features?: string[];
 }) {
   const defaultTab = element ? "Code flow" : "Wireframe";
   const [view, setView] = useState<{ tab: DetailTab; elementId?: string }>({ tab: defaultTab, elementId: element?.id });
@@ -249,6 +255,7 @@ export function WireframeDetail({ candidate, structure, element, inspect, close,
         </button></li>)}</ul>
       </section>}
       {tab === "Information" && <>
+        <FeatureNames features={features} />
         {candidate.target?.preconditions.map((condition) => <p key={condition}>{condition}</p>)}
         {!!candidate.wireframe?.unresolved.length && <details className="detail-disclosure">
           <summary>Unresolved JSX ({candidate.wireframe.unresolved.length})</summary>

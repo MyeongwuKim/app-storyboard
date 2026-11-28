@@ -169,7 +169,10 @@ export async function capturePlan(options: ReturnType<typeof resolveCaptureOptio
   }
 
   const firstEntry = directTargets.values().next().value;
-  const startUrls = options.defaultStart && firstEntry ? [firstEntry.address] : options.startUrls;
+  const tabs = structure.navigation?.filter(({ path }) => options.storageStatePath || !protectedPaths.has(path));
+  const startUrls = options.defaultStart
+    ? tabs?.length ? tabs.map(({ path }) => new URL(path, options.server)) : firstEntry ? [firstEntry.address] : options.startUrls
+    : options.startUrls;
   const result = await captureStoryboard({ ...options, discovery, directTargets, dataProfiles: captures, explore,
     network: { ...options.network, mocks: [...mocks.values()] },
     startUrls,

@@ -4,7 +4,6 @@ import type { ScreenElement, WireframeElement } from "@app-storyboard/core/resul
 import { hotspotStyle } from "./capture-hotspots.js";
 import { frameWidth, isIncomplete, wireframeCardHeight } from "./flow-graph.js";
 import type { BoardCandidate, BoardFrame, BoardSection, TransitionEdge } from "./flow-graph.js";
-import type { BoardTab } from "./board-layout.js";
 import { presentationLabel, WireframePreview } from "./wireframe-preview.js";
 
 export type FrameNode = Node<{
@@ -27,21 +26,14 @@ export type CandidateNode = Node<BoardCandidate & { section: string; root: boole
   inspect: (item: WireframeElement) => void; focusedElement?: string }, "candidate">;
 export type StoryboardNode = FrameNode | CandidateNode;
 
-/** 섹션 배경은 캔버스 좌표를 따르며 프레임이 없어도 실패한 후보의 위치를 유지한다. */
-export function BoardSections({ sections, tabs = [] }: { sections: BoardSection[]; tabs?: BoardTab[] }) {
-  function feature(section: BoardSection, offset?: BoardTab) {
-    return <section key={section.id} className="board-section" data-kind={section.kind}
-      aria-label={section.title} style={{ left: section.x - (offset?.x ?? 0), top: section.y - (offset?.y ?? 0),
-        width: section.width, height: section.height }}>
-      <h3>{section.title}</h3>
-    </section>;
-  }
+/** 화면이 속한 내비게이션 영역에 하나의 배경을 그리고, 탐색 결과만 있는 보드는 기존 섹션을 사용한다. */
+export function BoardSections({ sections, tabs = [] }: { sections: BoardSection[]; tabs?: BoardSection[] }) {
   return <ViewportPortal><div className="board-sections">
-    {tabs.length ? tabs.map((tab) => <section className="board-tab" key={tab.id} aria-label={tab.title}
-      style={{ left: tab.x, top: tab.y, width: tab.width, height: tab.height }}>
-      <h2>{tab.title}</h2>
-      {tab.sections.map((section) => feature(section, tab))}
-    </section>) : sections.map((section) => feature(section))}
+    {(tabs.length ? tabs : sections).map(({ id, kind, title, x, y, width, height }) => <section key={id}
+      className={tabs.length ? "board-tab" : "board-section"} data-kind={kind} aria-label={title}
+      style={{ left: x, top: y, width, height }}>
+      {tabs.length ? <h2>{title}</h2> : <h3>{title}</h3>}
+    </section>)}
   </div></ViewportPortal>;
 }
 

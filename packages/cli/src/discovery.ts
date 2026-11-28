@@ -36,7 +36,7 @@ export async function askCodex(mode: Parameters<typeof agentOutputSchema>[0], sk
       : mode === "data" || mode === "preview"
       ? ""
       : mode === "overview"
-      ? "\n\nSelect a compact PRODUCT OVERVIEW from the supplied screens and journeys. Keep roughly 3–6 meaningful feature rows. Each row orders independent pages and only the most consequential page-sized task milestones (e.g. task input, result, active session) left to right. In each row prefer at most three main stages, plus actual standalone pages when essential. Only use route or state targets. Overlay, popup, modal and component targets stay in screen details. Leave permissions, loading, errors, authentication variants, filters, auxiliary tab switches, help and repeated items to screen details. Do not invent IDs or claims. A core milestone may be unrendered. Use each target at most once."
+      ? "\n\nApply the feature-tag and milestone rules in the skill. Use existing IDs. In milestones include only meaningful page-sized task states such as a distinct result, active session, or input step. Ordinary routes and source-backed detail transitions are already included by the viewer."
       : mode === "journey"
       ? "\n\nBuild ordered end-to-end user journeys for the supplied screen IDs, including paths that can't be replayed yet. Connect entry, input, state or store changes, and completion across components. Prioritize a complete feature outcome over opening or closing a panel. Treat going back, closing, and switching primary tabs as supporting. Reuse existing IDs. If source excerpts prove a user-visible state required by the journey that is missing in targets, add it with exact evidence and a known parent. Every step must give a verbatim source quote with a real filename and line. Omit relationships with no source support."
       : mode === "integrate"
@@ -426,7 +426,10 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
   }
   const entries = options.sourceOnly && routeEntries.size ? [...routeEntries.values()] : [...targets.values()].filter(({ kind }) => kind === "route");
   const assigned = entries.length ? entries : [...targets.values()].filter(({ parentId, kind }) => !parentId && kind !== "component");
-  const focus = new Set(options.focus ?? []);
+  const requested = new Set(options.focus?.map((value) => value.toLowerCase()));
+  const priorityTabs = sourceIndex.navigation.filter(({ path, label }) =>
+    !requested.size || requested.has(path.toLowerCase()) || requested.has(label.toLowerCase()));
+  const focus = new Set([...options.focus ?? [], ...priorityTabs.map(({ path }) => path)]);
   const focused = assigned.filter(({ id, path }) => focus.has(id) || Boolean(path && focus.has(path)));
   const rest = assigned.filter((entry) => !focused.includes(entry));
   const scopes = [...focused.map((entry) => [entry])];
@@ -579,7 +582,7 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
     evidence: options.sourceOnly ? relationshipEvidence : undefined,
   } });
   const choices = verifiedOverview(result, previous?.structure?.overview);
-  if (choices?.features.length && resumingJourneys) result.structure!.overview = choices;
+  if (choices && (choices.features.length || choices.milestones?.length) && resumingJourneys) result.structure!.overview = choices;
   else if (!options.sourceOnly && result.journeys?.length && !stop && submitted < budget) {
     try { result.structure!.overview = await selectOverview(result, skill); }
     catch { result.diagnostics.push("The feature overview could not be summarized. Product pages remain available."); }
@@ -590,24 +593,22 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
 
 function verifiedOverview(plan: ProjectPlan, selection: NonNullable<ProjectPlan["structure"]>["overview"]) {
   if (!selection || !plan.structure) return;
-  const primary = new Set(plan.structure.transitions.filter(({ role }) => role === "primary").flatMap(({ from, to }) => [from, to]));
   const permitted = new Set(plan.targets.filter(({ id, kind }) => {
     const screen = plan.structure!.screens[id];
-    return screen && !screen.preview && !screen.duplicateOf && (kind === "route" || kind === "state" && primary.has(id));
+    return screen && !screen.preview && !screen.duplicateOf && kind !== "component";
   }).map(({ id }) => id));
-  const features = selection.features.slice(0, 8).flatMap(({ name, targets }) => {
-    if (!name.trim()) return [];
-    const unique: string[] = [];
-    for (const id of targets) {
-      if (unique.length === 7) break;
-      if (permitted.delete(id)) unique.push(id);
-    }
-    return name.trim() && unique.length ? [{ name: name.trim(), targets: unique }] : [];
+  const features = selection.features.flatMap(({ name, targets }) => {
+    const matching = [...new Set(targets.filter((id) => permitted.has(id)))];
+    return name.trim() && matching.length ? [{ name: name.trim(), targets: matching }] : [];
   });
-  return { features };
+  const primary = new Set(plan.structure.transitions.filter(({ role, navigationKind }) =>
+    role === "primary" && navigationKind !== "return" && navigationKind !== "tab-switch").flatMap(({ from, to }) => [from, to]));
+  const states = new Set(plan.targets.filter(({ id, kind }) => kind === "state" && permitted.has(id) && primary.has(id)).map(({ id }) => id));
+  const milestones = selection.milestones && [...new Set(selection.milestones.filter((id) => states.has(id)))];
+  return { features, milestones };
 }
 
-/** 전체 분석은 그대로 두고 메인 보드에서 먼저 볼 기능과 단계만 고른다. */
+/** 기능 태그와 주요 상태 화면을 따로 고른다. 화면 부모 관계와 배치 순서는 이 단계에서 결정하지 않는다. */
 export async function selectOverview(plan: ProjectPlan, instructions?: string) {
   const skill = instructions ?? await readFile(skillFile, "utf8");
   const draft = overviewSchema.parse(await askCodex("overview", skill, {

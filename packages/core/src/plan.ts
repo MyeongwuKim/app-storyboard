@@ -87,8 +87,11 @@ export const planSchema = z.strictObject({
 
 /** Codex의 JSON Schema와 저장 계획의 검증은 동일한 선언을 사용한다. */
 export function agentOutputSchema(mode: "discover" | "repair" | "journey" | "overview" | "data" | "integrate" | "source-integrate" | "preview") {
+  const transition = transitionDraftSchema.required();
   const { $schema, ...schema } = z.toJSONSchema({ discover: discoveryDraftSchema, repair: repairDraftSchema, journey: journeyDraftSchema,
-    overview: overviewSchema, data: dataDraftSchema, integrate: integrationDraftSchema, "source-integrate": sourceIntegrationDraftSchema,
+    overview: overviewSchema.required(), data: dataDraftSchema,
+    integrate: integrationDraftSchema.extend({ transitions: z.array(transition) }),
+    "source-integrate": sourceIntegrationDraftSchema.extend({ transitions: z.array(transition.omit({ scenario: true })) }),
     preview: previewDraftSchema }[mode]);
   return schema;
 }

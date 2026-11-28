@@ -1,4 +1,5 @@
 import type { DataProfile, PlannedScenario, PlannedTarget, ProjectPlan } from "@app-storyboard/core/plan";
+import { indexSourceRelations } from "@app-storyboard/core/source-relations";
 import type { ApplicationStructure, GraphTransition, TransitionDraft } from "@app-storyboard/core/structure";
 import { mountedScreenTransitions } from "@app-storyboard/core/transition-mounts";
 import { compileStructure } from "./application-structure.js";
@@ -44,6 +45,11 @@ export function prepareTransitionGraph(plan: ProjectPlan, changes: { integrated?
   const previous = plan.structure;
   const recompile = !previous?.files || previous.transitionGraph !== 1 || Boolean(changes.integrated?.length);
   const structure = recompile ? compileStructure(plan) : { ...previous };
+  // 기존 전이와 코드는 보존하고, 탭 정보가 없는 이전 계획에만 소스에서 찾은 탭을 보충한다.
+  if (!structure.navigation && plan.inventory?.files.length) {
+    structure.navigation = indexSourceRelations(plan.projectPath,
+      plan.inventory.files.filter(({ status }) => status !== "excluded").map(({ path }) => path)).navigation;
+  }
   const analysis = changes.analysis ?? previous?.relationshipAnalysis ??
     { status: "pending", reviewed: [], pending: [] };
   const targets = new Map(plan.targets.map((target) => [target.id, target]));
@@ -105,9 +111,10 @@ export function prepareTransitionGraph(plan: ProjectPlan, changes: { integrated?
   for (const draft of changes.integrated ?? []) {
     const edge = connect(draft.from, draft.to, draft.label, draft.surface === "screen" ? "primary" : "supporting");
     if (!edge) continue;
-    const { surface, event, flow, evidence, operations, reason } = draft;
+    const { surface, event, flow, evidence, operations, reason, navigationKind } = draft;
     const source = evidence[0] && location(evidence[0]);
     Object.assign(edge, { label: draft.label, surface, event, flow, evidence, source, operations,
+      navigationKind: navigationKind ?? edge.navigationKind,
       role: surface === "screen" ? "primary" : "supporting",
       execution: { status: "unplanned", reason: reason ?? unresolved } });
     const scenario = draft.scenario;
