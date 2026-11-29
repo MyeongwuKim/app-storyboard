@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { capturePage, documentUrl } from "./capture-page.js";
@@ -11,6 +11,7 @@ import type { AnalysisRun, Capture, CaptureScenario, ExplorationLimits, Navigati
 
 type CaptureOptions = {
   projectPath: string;
+  appDirectory?: string;
   startUrls: URL[];
   outputDirectory: string;
   limits: ExplorationLimits;
@@ -27,7 +28,9 @@ type CaptureOptions = {
   dataProfiles?: DataCaptureProfile[];
   scopePaths?: readonly string[];
   explore?: boolean;
+  focused?: { roots: readonly URL[]; profiles: ReadonlySet<string> };
   repair?: (failures: { id: string; reason: string }[]) => Promise<CaptureScenario[]>;
+  reuse?: { directory: string; run: AnalysisRun };
 };
 
 type Candidate = NonNullable<AnalysisRun["candidates"]>[number];
@@ -73,11 +76,12 @@ function captureIdentity(visit: { fingerprint: string; readiness: { status: stri
  * 출발 화면을 캡처하고 계획의 전환을 우선 재생한다. 허용하면 링크와 안전한 클릭을 추가 탐색한다.
  * 동일한 인스턴스의 동일 상태는 한 프레임으로 저장하고, 이를 가리키는 관찰 전이는 보존한다.
  */
-export async function captureStoryboard({ projectPath, startUrls, outputDirectory, limits, screenQueryKeys, network, viewport, readiness,
-  scenarios = [], storageStatePath, privacy, navigation, discovery, directTargets, dataProfiles = [], scopePaths, explore = true, repair }: CaptureOptions) {
+export async function captureStoryboard({ projectPath, appDirectory = projectPath, startUrls, outputDirectory, limits, screenQueryKeys, network, viewport, readiness,
+  scenarios = [], storageStatePath, privacy, navigation, discovery, directTargets, dataProfiles = [], scopePaths, explore = true, repair, reuse, focused }: CaptureOptions) {
   const normalize = (path: string) => path.replace(/\/+$/, "") || "/";
   const allowedPaths = scopePaths && new Set(scopePaths.map((path) => normalize(new URL(path, "http://localhost").pathname)));
-  const tabPaths = new Set(startUrls.map(({ pathname }) => normalize(pathname)));
+  const tabPaths = new Set((focused?.roots ?? startUrls).map(({ pathname }) => normalize(pathname)));
+  const expand = explore && !focused;
   const sourceTabs = discovery?.structure?.navigation?.map(({ path }) => normalize(path)) ?? [];
   const knownTabs = [...new Set([...tabPaths, ...sourceTabs])].sort((a, b) => b.length - a.length);
   function inScope({ pathname }: URL) {
@@ -105,8 +109,8 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
   const populations = new Map(dataProfiles.filter(({ report }) => report.variant === "populated")
     .map((profile) => [documentUrl(profile.address).href, profile]));
   const storageState = storageStatePath ? await loadCaptureStorage(storageStatePath, origin) : undefined;
-  const router = await createBrowserRouterAdapter(projectPath);
-  const environment = { storageState, mask: privacy?.mask, navigationSelector: navigation?.selector,
+  const router = await createBrowserRouterAdapter(appDirectory);
+  const environment = { storageState, appDirectory, mask: privacy?.mask, navigationSelector: navigation?.selector,
     matchesRoute: (url: URL) => router.match(url).status === "matched" };
   const externalEntries = (navigation?.externalEntries ?? []).map((path) => new URL(path, origin));
   externalEntries.forEach((url) => {
@@ -140,7 +144,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
       const failures: Error[] = [];
       const screens: Screen[] = [];
       const groupedScreens = new Map<string, Screen>();
-      const analyzeElements = createElementAnalyzer(projectPath, (path, url) => router.navigationTarget(path, url));
+      const analyzeElements = createElementAnalyzer(projectPath, (path, url) => router.navigationTarget(path, url), appDirectory);
       const transitions: ObservedTransition[] = [];
       const visits: CapturedVisit[] = [];
       const savedUrls = new Set<string>();
@@ -155,6 +159,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
       let primaryNavigation: { priority: number; links: { url: string; label: string }[] } = { priority: 0, links: [] };
       let rootKeys = new Set(starts.keys());
       let nodeCount = 0;
+      let captureNumber = 0;
       let skippedActions = 0;
       const planned = new Map(discovery?.targets.map((target) => [target.id, target]));
       const plannedEdges = new Map(discovery?.structure?.transitions.map((edge) => [edge.id, edge]));
@@ -197,7 +202,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         primaryNavigation = { priority: menu.priority, links: menu.links.map(({ url, label }) => ({ url, label })) };
         const roots = primaryNavigation.links.map(({ url }) => new URL(url));
         rootKeys = new Set(roots.map((url) => documentUrl(url).href));
-        if (explore) roots.forEach((url) => enqueueDocument(url, phase.root, documentUrl(url).href, 0));
+        if (expand) roots.forEach((url) => enqueueDocument(url, phase.root, documentUrl(url).href, 0));
       }
 
       /** URL의 라우트와 설정된 쿼리 키를 화면 식별과 이름에 공통으로 사용한다. */
@@ -274,7 +279,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
           return;
         }
 
-        const number = nodeCount + 1;
+        const number = ++captureNumber;
         const endpoint = { screenId: previous?.id ?? `screen-${number}`, instanceId: instance?.id ?? `instance-${number}`,
           stateId: instance ? "state-" + instance.states.length : "initial" };
         const captures = await saveCapture(`captures/screen-${number}.png`, visit);
@@ -296,7 +301,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
       }
 
       function ready(visit: Visit) {
-        return visit.readiness.status === "ready" && visit.network.missingRequired.length === 0;
+        return !visit.access && visit.readiness.status === "ready" && visit.network.missingRequired.length === 0;
       }
 
       function diagnoseVisit(visit: Visit) {
@@ -306,7 +311,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         if (visit.readiness.status !== "ready") {
           diagnostics.push({ url: visit.url.href, code: visit.readiness.status, message: visit.readiness.reasons.join(" ") });
         }
-        if (visit.access) diagnostics.push({ url: visit.url.href, code: "auth-required", message: storageState ?
+        if (visit.access) diagnostics.push({ url: visit.requested.origin + visit.requested.pathname, code: "auth-required", message: storageState ?
           "The restored test session reached a login gate." : "The guest capture shows the application's login gate." });
         if (visit.partialCollection) diagnostics.push({ url: visit.url.href,
           message: "The DOM exposes only part of the list. Unrendered items were not collected by bounded scrolling." });
@@ -320,7 +325,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         const record = { endpoint, links, complete: complete && visit.redirects.length === 0,
           navigationLinks: describeLinks(endpoint, links, elements) };
         visits.push(record);
-        if (complete && explore) links.forEach((link) =>
+        if (complete && expand) links.forEach((link) =>
           enqueueDocument(link, depth ? phase.deeper + depth : phase.rootLink, root, depth + 1));
         return record;
       }
@@ -369,7 +374,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
 
           const record = collectLinks(visit, stored.endpoint, elements, root, depth);
           captured.set(key, record);
-          if (explore && stored.isNew && ready(visit)) {
+          if (expand && stored.isNew && ready(visit)) {
             enqueueActions(visit, stored.endpoint, analyzed, { root, initialUrl: url, depth, actions: [], stateDepth: 0, data, dataDepth: 0 });
           }
         });
@@ -543,7 +548,7 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
             transitions.push({ from: previous, to, trigger: "scenario-click", elementId: visit.lastActionElementId,
               scenario: scenario.name, label: step.label, transitionId: step.transitionId });
           }
-          if (explore && stored.isNew && data && changed) {
+          if (expand && stored.isNew && data && changed) {
             enqueueActions(visit, to, analysis, { root, initialUrl: url, actions: scenario.steps.slice(0, index + 1),
               depth: index + 1, stateDepth: 0, data, dataDepth: 0, detailReads });
           }
@@ -551,14 +556,68 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
         });
       }
 
+      // 기존 프레임의 식별자와 그래프 관찰을 유지해 새 캡처에서도 같은 도착 상태를 참조할 수 있게 한다.
+      if (reuse) {
+        for (const screen of reuse.run.screens) {
+          const first = screen.instances[0].states[0];
+          const identity = screenIdentity(new URL(first.url), screen.title);
+          if (groupedScreens.has(identity.key)) continue;
+          screens.push(screen);
+          groupedScreens.set(identity.key, screen);
+          for (const instance of screen.instances) for (const state of instance.states) {
+            const endpoint = { screenId: screen.id, instanceId: instance.id, stateId: state.id };
+            for (const image of [state.capture, state.fullCapture]) if (image) {
+              await copyFile(join(reuse.directory, image.file), join(directory, image.file));
+              captureNumber = Math.max(captureNumber, Number(image.file.match(/screen-(\d+)/)?.[1] ?? 0));
+            }
+            nodeCount++;
+            const url = new URL(state.url);
+            const key = rememberUrl(url);
+            savedUrls.add(key);
+            if (state.id !== instance.initialStateId) continue;
+            const elements = state.elements ?? [];
+            const links = eligibleLinks(elements.flatMap(({ href }) => {
+              const link = href && URL.parse(href);
+              return link && link.origin === origin.origin ? [link] : [];
+            }), elements);
+            const complete = !state.access && state.readiness?.status === "ready" && !state.network?.missingRequired.length;
+            const record = { endpoint, links, complete, navigationLinks: describeLinks(endpoint, links, elements) };
+            visits.push(record);
+            captured.set(key, record);
+            visitedDocuments.add(key);
+          }
+        }
+        const has = ({ screenId, instanceId, stateId }: Endpoint) => screens.some((screen) => screen.id === screenId &&
+          screen.instances.some((instance) => instance.id === instanceId && instance.states.some(({ id }) => id === stateId)));
+        for (const item of reuse.run.transitions) {
+          // 직접 링크는 보존한 DOM과 새 도착 화면을 대조해 아래에서 다시 계산한다.
+          if (item.trigger === "direct-url" || !has(item.from) || !has(item.to) || item.transitionId && !plannedEdges.has(item.transitionId)) continue;
+          transitions.push(item);
+          recordTransition(item.transitionId, "verified");
+        }
+        for (const target of reuse.run.discovery?.targets ?? []) {
+          if (target.status === "captured" && target.endpoint && has(target.endpoint)) recordTarget(target.id, target.status, target.reason, target.endpoint);
+        }
+        primaryNavigation.links = reuse.run.navigation?.roots ?? [];
+        for (const candidate of reuse.run.candidates ?? []) {
+          const links = candidate.links.filter(({ from }) => has(from));
+          if (!links.length) continue;
+          candidateLinks.set(candidate.url, links);
+          failureReasons.set(candidate.url, candidate.reason);
+        }
+        diagnostics.push(...(reuse.run.diagnostics ?? []).filter(({ code }) => code !== "maxNodes" && code !== "maxDurationMs"));
+        if (nodeCount) console.error(`Reused ${nodeCount} app capture frame(s).`);
+      }
+
       for (const [key, url] of starts) enqueueDocument(url, phase.start, key, 0);
-      if (explore) for (const url of externalEntries) enqueueDocument(url, phase.entry, documentUrl(url).href, 0);
+      if (expand) for (const url of externalEntries) enqueueDocument(url, phase.entry, documentUrl(url).href, 0);
       for (const { address } of directTargets?.values() ?? []) enqueueDocument(address, phase.entry, documentUrl(address).href, 0);
       for (const { scenario, url } of scenarioStarts) {
         enqueueDocument(url, phase.entry, documentUrl(url).href, 0);
         enqueueScenario(scenario, url);
       }
-      for (const profile of dataProfiles.filter(({ report }) => report.variant !== "populated")) {
+      for (const profile of dataProfiles.filter(({ report }) => report.variant !== "populated" && report.status !== "verified" &&
+        (!focused || focused.profiles.has(JSON.stringify([report.targetId, report.variant]))))) {
         const { address, report } = profile;
         const root = documentUrl(address).href;
         queue.add(phase.rootLink, root, async () => {
@@ -646,17 +705,20 @@ export async function captureStoryboard({ projectPath, startUrls, outputDirector
       for (const url of new Set([...observedUrls.keys(), ...candidateLinks.keys(), ...limitedDocuments])) {
         if (captured.has(url) || savedUrls.has(url)) continue;
         const links = candidateLinks.get(url) ?? [];
+        const address = new URL(url);
+        const sameRoute = groupedScreens.get(screenIdentity(address, "").key);
         const label = primaryNavigation.links.find((link) => documentUrl(new URL(link.url)).href === url)?.label;
-        candidates.push({ url, links, label: label ?? links[0]?.label ?? new URL(url).pathname,
-          reason: failureReasons.get(url) ?? "No capture was saved for this destination." });
+        candidates.push({ url, links, label: label ?? links[0]?.label ?? address.pathname,
+          reason: failureReasons.get(url) ?? "No capture was saved for this destination.",
+          screenId: sameRoute?.routing?.status === "matched" && sameRoute.pathname.includes(":") ? sameRoute.id : undefined });
       }
 
       const run: AnalysisRun = {
         schemaVersion: 1,
         projectPath,
         viewport,
-        startUrl: seeds[0],
-        startUrls: seeds,
+        startUrl: focused?.roots[0]?.href ?? seeds[0],
+        startUrls: focused?.roots.map(({ href }) => href) ?? seeds,
         startedAt,
         finishedAt: new Date().toISOString(),
         session: storageState ? "storage-state" : "guest",

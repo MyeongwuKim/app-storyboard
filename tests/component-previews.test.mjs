@@ -150,6 +150,7 @@ fs.writeFileSync(process.argv[process.argv.indexOf("--output-last-message") + 1]
   assert.equal(await rootCard.count(), 1);
   await page.getByRole("button", { name: "Open screen Provenance", exact: true }).waitFor();
   await rootCard.click();
+  await page.getByLabel("Screen details").getByRole("button", { name: "Information", exact: true }).click();
   await page.getByRole("navigation", { name: "Capture source" }).getByRole("button", { name: "App capture" }).click();
   assert.equal(await page.getByRole("navigation", { name: "Capture source" }).getByRole("button", { name: "App capture" }).getAttribute("aria-pressed"), "true");
   assert.equal((await page.request.get(viewer + "/" + preview.get(curator.id).frame.capture.file)).status(), 200);

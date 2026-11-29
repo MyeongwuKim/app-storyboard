@@ -90,7 +90,8 @@ const readRuleSchema = z.object({ url: z.string().min(1), method: z.literal("GET
 const graphqlRuleSchema = z.object({ url: z.string().min(1), operationName: z.string().min(1), document: z.string().min(1) });
 const mockBody = { json: z.json(), status: z.number().int().min(200).max(599).default(200) };
 export const networkSettingsSchema = z.object({
-  mocks: z.array(readRuleSchema.extend({ ...mockBody, generated: z.boolean().optional(), hold: z.boolean().optional() })).default([]),
+  mocks: z.array(readRuleSchema.extend({ ...mockBody, generated: z.boolean().optional(), hold: z.boolean().optional(),
+    operation: z.string().optional() })).default([]),
   allowReads: z.array(readRuleSchema).default([]),
   requiredReads: z.array(readRuleSchema).default([]),
   allowGraphqlReads: z.array(graphqlRuleSchema).default([]),
@@ -98,7 +99,8 @@ export const networkSettingsSchema = z.object({
     generated: z.boolean().optional(), hold: z.boolean().optional() })).default([]),
 });
 
-const requestInfo = { method: z.string(), url: z.url(), operation: z.string().optional(), read: z.enum(["http", "graphql"]).optional() };
+const requestInfo = { method: z.string(), url: z.url(), operation: z.string().optional(), read: z.enum(["http", "graphql"]).optional(),
+  documentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), queryKeys: z.array(z.string()).optional() };
 const screenNetworkSchema = z.object({
   blocked: z.array(z.object({ ...requestInfo, reason: z.string() })),
   responses: z.array(z.object({
@@ -225,6 +227,7 @@ const observedTransitionSchema = z.object({
 
 const candidateSchema = rootSchema.extend({
   reason: z.string(),
+  screenId: z.string().optional(),
   links: z.array(z.object({ from: transitionEndpointSchema, label: z.string(), relationship: z.literal("primary-navigation").optional() })),
 });
 
@@ -242,6 +245,14 @@ const diagnosticSchema = z.object({
   network: screenNetworkSchema.optional(),
 });
 
+export const previewReportSchema = z.object({
+  targetId: z.string(),
+  status: z.enum(["rendered", "failed", "blocked"]),
+  attempts: z.array(z.object({ reason: z.string(), evidence: z.array(z.string()) })),
+  component: z.object({ file: z.string(), exportName: z.string() }).optional(),
+  frame: stateSchema.optional(),
+});
+
 const discoverySchema = z.object({
   structure: applicationStructureSchema.optional(),
   inventory: z.object({ analyzed: z.number().int(), unanalyzed: z.number().int(), excluded: z.number().int() }),
@@ -252,13 +263,7 @@ const discoverySchema = z.object({
   })),
   diagnostics: z.array(z.string()),
   wireframes: z.array(wireframeSchema).optional(),
-  previews: z.array(z.object({
-    targetId: z.string(),
-    status: z.enum(["rendered", "failed", "blocked"]),
-    attempts: z.array(z.object({ reason: z.string(), evidence: z.array(z.string()) })),
-    component: z.object({ file: z.string(), exportName: z.string() }).optional(),
-    frame: stateSchema.optional(),
-  })).optional(),
+  previews: z.array(previewReportSchema).optional(),
   feedback: z.object({
     passes: z.array(z.object({ capture: z.string(), targets: z.number(), verified: z.number(),
       reviewed: z.array(z.string()), fixtures: z.array(z.string()) })),

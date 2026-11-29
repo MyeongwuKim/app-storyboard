@@ -37,9 +37,9 @@ export function BoardSections({ sections, tabs = [] }: { sections: BoardSection[
   </div></ViewportPortal>;
 }
 
-/** 캡처에 실패한 탐색 후보의 경로와 사유를 표시한다. */
+/** 캡처가 없는 후보는 상태만 표시하고 실패 원인은 상세 패널에서 확인한다. */
 export function CandidateFrame({ data }: NodeProps<CandidateNode>) {
-  const path = data.url && new URL(data.url).pathname;
+  const path = data.path ?? (data.url && new URL(data.url).pathname);
   return <article className={data.wireframe ? "screen-frame wireframe-frame" : "candidate-frame"} data-section={data.section} data-root={data.root}
     data-active={data.active} style={{ width: frameWidth, height: data.wireframe ? wireframeCardHeight : undefined }}>
     <Handle type="source" position={Position.Left} id="left-out" className="frame-port port-out" />
@@ -56,9 +56,7 @@ export function CandidateFrame({ data }: NodeProps<CandidateNode>) {
       <span className="wireframe-kind">{presentationLabel[data.wireframe.presentation]}</span>
     </> : <button type="button" className="candidate-open nopan" aria-pressed={data.active} onClick={data.open}>
       <strong>{data.label}</strong>{path && <span className="frame-path" title={path}>{path}</span>}
-      <span className="candidate-status">{data.discovered ? `Source ${data.target?.kind ?? "candidate"}` : "Capture unavailable"}</span>
-      {data.preview ? <span className="candidate-status">Preview {data.preview.status}</span> :
-        <span className="candidate-reason">{data.reason}</span>}
+      <span className="candidate-status">Capture unavailable</span>
     </button>}
   </article>;
 }
@@ -140,14 +138,14 @@ export function ActionEdge({ id, sourceX, sourceY, targetX, targetY, data, marke
     <>
       <title>{message}</title>
       <BaseEdge id={id} path={path} markerEnd={markerEnd} style={style} interactionWidth={16} />
-      <EdgeLabelRenderer>
+      {label && <EdgeLabelRenderer>
         <div className="edge-annotation" data-emphasis={emphasis} data-beside={label.beside}
           style={{ left: label.x, top: label.y }}>
           <button type="button" tabIndex={-1} aria-hidden="true" onClick={data.open} className="edge-label nodrag nopan"
             data-observed={connection.observed} title={message} style={{ maxWidth: label.maxWidth }}>{shortAction(connection.label)}</button>
           <span className="edge-description" aria-hidden="true">{message}</span>
         </div>
-      </EdgeLabelRenderer>
+      </EdgeLabelRenderer>}
     </>
   );
 }

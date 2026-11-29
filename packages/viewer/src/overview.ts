@@ -1,13 +1,14 @@
 import type { AnalysisRun } from "@app-storyboard/core/result";
+import { isRouteInstance } from "@app-storyboard/core/route-instance";
 import { isTransientTarget } from "@app-storyboard/core/transition-mounts";
 import { arrangeGroup, contextualEdgesFor, stackGroups } from "./board-layout.js";
-import { boardNodeHeight, frameWidth, isSupportingTransition } from "./flow-graph.js";
+import { boardNodeHeight, frameWidth, isIncomplete, isSupportingTransition } from "./flow-graph.js";
 import type { BoardTransition, buildBoard } from "./flow-graph.js";
 import type { Group } from "./flow-groups.js";
 
 type Board = ReturnType<typeof buildBoard>;
 type Discovery = NonNullable<AnalysisRun["discovery"]>;
-export type ScreenStateItem = { id: string; title: string; kind: "overlay" | "state"; status: string; reason?: string };
+export type ScreenStateItem = { id: string; title: string; kind: "overlay" | "state" | "instance"; status: string; reason?: string };
 export const dataStateTitle = { populated: "Populated data", empty: "Empty data", loading: "Loading", error: "Data error", permission: "Permission state" };
 
 function isEntry(edge: BoardTransition) {
@@ -190,6 +191,43 @@ export function buildOverview(board: Board, discovery: Discovery, run: AnalysisR
     const node = nodeByTarget.get(target.id);
     if (node) attach(node, { id: node, title: target.title, status: wireframes.has(node) ? "Source wireframe" : target.status,
       kind: target.kind, reason: target.reason }, target.parentId);
+  }
+  // 다른 파라미터의 캡처는 같은 라우트의 대표 화면 아래에 두되, 이미 독립 동선으로 표시한 도착점은 유지한다.
+  const routeRoots = new Map<string, string>();
+  for (const node of claimed) {
+    const frame = board.byId.get(node);
+    if (frame?.isInitial && frame.screen.routing?.status === "matched" && frame.params && Object.keys(frame.params).length) {
+      const root = routeRoots.get(frame.screen.id);
+      if (!root || isIncomplete(board.byId.get(root)!.state) && !isIncomplete(frame.state)) routeRoots.set(frame.screen.id, node);
+    }
+  }
+  function attachInstance(parent: string, item: ScreenStateItem) {
+    if (parent === item.id || claimed.has(item.id) || linked.has(item.id)) return;
+    linked.add(item.id);
+    children.set(parent, [...(children.get(parent) ?? []), item]);
+    parents.set(item.id, parent);
+  }
+  for (const frame of board.frames) {
+    const parent = routeRoots.get(frame.screen.id);
+    if (parent && frame.isInitial) attachInstance(parent, { id: frame.id, title: frame.title,
+      kind: "instance", status: frame.state.readiness?.status ?? "captured" });
+  }
+  const declaredPaths = new Set(discovery.targets.flatMap(({ kind, path }) => kind === "route" && path ? [path] : []));
+  const queryKeys = new Set(run.screens.flatMap(({ query }) => Object.keys(query ?? {})));
+  for (const candidate of board.candidates) {
+    if (!candidate.url || candidate.discovered) continue;
+    const address = new URL(candidate.url);
+    if (address.origin !== new URL(run.startUrl).origin || declaredPaths.has(address.pathname)) continue;
+    // 이전 결과에는 런타임 라우트 ID가 없으므로 같은 출처·패턴·화면 쿼리가 하나로 일치할 때만 연결한다.
+    const choices = [...routeRoots].filter(([screenId, node]) => {
+      if (candidate.screenId) return candidate.screenId === screenId;
+      const { screen } = board.byId.get(node)!;
+      return isRouteInstance(screen.pathname, address.pathname) &&
+        [...queryKeys].every((key) => JSON.stringify(address.searchParams.getAll(key)) === JSON.stringify(screen.query?.[key] ?? []));
+    });
+    if (choices.length === 1) attachInstance(choices[0][1], { id: candidate.id,
+      title: candidate.label === "Linked screen" ? address.pathname : candidate.label,
+      kind: "instance", status: "capture unavailable" });
   }
   for (const frame of board.frames) {
     if (!frame.isInitial) attach(frame.id, { id: frame.id, title: frame.state.dataVariant ? dataStateTitle[frame.state.dataVariant] : frame.title,

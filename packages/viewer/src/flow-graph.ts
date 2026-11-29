@@ -3,7 +3,7 @@ import type { Edge, XYPosition } from "@xyflow/react";
 import type { AnalysisRun, ObservedTransition, PreviewReport, Screen, Wireframe } from "@app-storyboard/core/result";
 import type { GraphTransition } from "@app-storyboard/core/structure";
 import { mountedScreenTransitions } from "@app-storyboard/core/transition-mounts";
-import { edgeGeometry, orthogonalPath, segments } from "./board-edge-routing.js";
+import { edgeGeometry, orthogonalPath, placeEdgeLabel, segments } from "./board-edge-routing.js";
 import type { Box } from "./board-edge-routing.js";
 import { arrangeGroup, contextualEdgesFor, stackGroups } from "./board-layout.js";
 import { groupFlows } from "./flow-groups.js";
@@ -31,7 +31,7 @@ export type BoardFrame = {
 };
 
 export type BoardCandidate = { id: string; url?: string; label: string; reason: string; discovered?: boolean; target?: BoardTarget; preview?: PreviewReport;
-  wireframe?: Wireframe; path?: string };
+  wireframe?: Wireframe; path?: string; screenId?: string };
 export type BoardSection = Group & { x: number; y: number; width: number; height: number };
 
 export type BoardTransition = {
@@ -99,7 +99,7 @@ export function buildBoard(run: AnalysisRun) {
 
   const byId = new Map(frames.map((frame) => [frame.id, frame]));
   const missing = run.candidates ?? [];
-  const candidates: BoardCandidate[] = missing.map(({ url, label, reason }, index) => ({ id: "candidate-" + index, url, label, reason }));
+  const candidates: BoardCandidate[] = missing.map(({ url, label, reason, screenId }, index) => ({ id: "candidate-" + index, url, label, reason, screenId }));
   const evidence: Pick<BoardTransition, "from" | "to" | "primary" | "observed">[] = [];
   const sourceParents: typeof evidence = [];
   for (const frame of frames) {
@@ -220,8 +220,6 @@ export function buildBoard(run: AnalysisRun) {
     const destination = byId.get(plannedNodes.get(edge.to) ?? "");
     const target = destination && targetByNode.get(destination.id);
     if (destination && target && !destination.isInitial) destination.title = target.title;
-    const candidate = candidates.find(({ target: value }) => value?.id === edge.to);
-    if (candidate && edge.execution?.reason) candidate.reason = edge.execution.reason;
   }
   for (const item of planned) {
     const canonical = structure?.screens[item.id]?.duplicateOf;
@@ -384,7 +382,7 @@ export function routeCanvasEdges(layout: CanvasLayout, showSupporting: boolean, 
     Number(contextualEdges.has(a.id)) - Number(contextualEdges.has(b.id)) ||
     Number(isSupportingTransition(a)) - Number(isSupportingTransition(b)) || Number(b.observed) - Number(a.observed));
 
-  return ordered.flatMap((connection) => {
+  const routes = ordered.flatMap((connection) => {
     const { from, to } = connection;
     const start = positions.get(from)!;
     const end = positions.get(to)!;
@@ -405,6 +403,16 @@ export function routeCanvasEdges(layout: CanvasLayout, showSupporting: boolean, 
     // 필터가 켜질 때만 나타나는 경로는 기본 배치의 우선순위에 영향을 주지 않는다.
     if (!contextualEdges.has(connection.id) && !isSupportingTransition(connection)) used.push(...segments(path));
     return [{ connection, geometry, right, targetLeft }];
+  });
+  const taken: Box[] = [];
+  const cards = boxes.map(({ left, top, right, bottom }) =>
+    ({ left: left + clearance, top: top + 22, right: right - clearance, bottom: bottom - 22 }));
+  const lines = routes.map(({ geometry }) => segments(geometry.points));
+  return routes.map((route, index) => {
+    const { geometry, connection } = route;
+    const label = geometry.label && placeEdgeLabel(geometry.points, geometry.label, connection.label, cards, taken,
+      lines.flatMap((path, other) => other === index ? [] : path), connection.observed);
+    return { ...route, geometry: { ...geometry, label } };
   });
 }
 

@@ -29,7 +29,10 @@ const dataProfileSchema = dataDraftSchema.shape.profiles.element.partial({ flow:
   endpoint: localPath,
   deferredOperations: z.array(z.string()).optional(),
   contracts: z.array(z.strictObject({ operation: z.string(), document: z.string(), source: evidenceSchema,
-    responseFile: z.string(), responseType: z.string(), get: localPath.optional(), endpoint: localPath.optional() })),
+    responseFile: z.string(), responseType: z.string(),
+    responseAnchor: z.object({ line: z.number().int().positive(), column: z.number().int().positive() }).optional(),
+    documentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    get: localPath.optional(), endpoint: localPath.optional() })),
 });
 export const discoveryDraftSchema = z.strictObject({
   app: appSchema, files: z.array(fileReviewSchema), targets: z.array(targetSchema), scenarios: z.array(plannedScenarioSchema),
@@ -78,7 +81,9 @@ const inventoryFileSchema = z.object({
 });
 export const planSchema = z.strictObject({
   schemaVersion: z.literal(1), projectPath: z.string(), app: appSchema,
-  inventory: z.object({ skillHash: z.string(), reviewSkillHash: z.string().optional(), fingerprint: z.string(), files: z.array(inventoryFileSchema) }),
+  inventory: z.object({ skillHash: z.string(), reviewSkillHash: z.string().optional(), fingerprint: z.string(), files: z.array(inventoryFileSchema),
+    engine: z.string().optional(), integrationTargets: z.array(z.string()).optional(),
+    analysisMode: z.enum(["runtime", "source"]).optional() }),
   targets: z.array(targetSchema), scenarios: z.array(plannedScenarioSchema), fixtures: z.array(fixtureSchema).default([]), diagnostics: z.array(z.string()),
   structure: applicationStructureSchema.optional(), journeys: z.array(journeySchema).optional(),
   dataProfiles: z.array(dataProfileSchema).optional(),

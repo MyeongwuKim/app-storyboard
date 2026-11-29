@@ -1,9 +1,10 @@
 import { getOperationAST, parse, stripIgnoredCharacters } from "graphql";
 import type { NetworkSettings, ScreenNetwork } from "./result.js";
 import { isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
 
 type Mock = NetworkSettings["graphqlMocks"][number];
-type Decision = { operation?: string; read?: true; reason?: string; mock?: Mock };
+type Decision = { operation?: string; read?: true; reason?: string; mock?: Mock; documentHash?: string };
 type Outcome = NonNullable<ScreenNetwork["responses"]>[number]["outcome"];
 
 /** 작업 이름과 GraphQL 문서가 모두 일치하는 로컬 읽기를 판정한다. Mock은 같은 읽기의 실제 전송보다 우선한다. */
@@ -48,8 +49,9 @@ export function graphqlReads(network: NetworkSettings, address: (value: string) 
         Object.entries(rule.mock?.variables ?? {}).every(([name, value]) =>
           payload.variables && typeof payload.variables === "object" && Object.hasOwn(payload.variables, name) &&
           isDeepStrictEqual(payload.variables[name], value)));
-      return match ? { operation, read: true, mock: match.mock } :
-        { operation, read: true, reason: generated.length ? "No generated GraphQL fixture matches the request variables." :
+      const documentHash = createHash("sha256").update(normalized).digest("hex");
+      return match ? { operation, read: true, mock: match.mock, documentHash } :
+        { operation, read: true, documentHash, reason: generated.length ? "No generated GraphQL fixture matches the request variables." :
           matches.length ? "The GraphQL query or document is not registered." : noRule };
     } catch {
       return { reason: matches.length ? "The GraphQL request is not a parseable JSON operation." : noRule };

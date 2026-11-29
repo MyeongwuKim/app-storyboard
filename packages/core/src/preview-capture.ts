@@ -7,9 +7,10 @@ import type { Capture, NetworkSettings, PrivacySettings, PreviewReport, Readines
 import type { PreviewPlan } from "./plan.js";
 
 /** 앱 재생과 같은 요청 정책과 DOM 캡처를 사용한다. 프리뷰에는 앱 세션이나 관찰 전이를 만들지 않는다. */
-export async function openPreviewBrowser(projectPath: string, viewport: Viewport, readiness: ReadinessSettings, privacy: PrivacySettings) {
+export async function openPreviewBrowser(projectPath: string, viewport: Viewport, readiness: ReadinessSettings, privacy: PrivacySettings,
+  appDirectory = projectPath) {
   const browser = await chromium.launch();
-  const analyze = createElementAnalyzer(projectPath, () => undefined);
+  const analyze = createElementAnalyzer(projectPath, () => undefined, appDirectory);
   return {
     close: () => browser.close(),
     async capture(url: URL, modulePath: string, plan: PreviewPlan, network: NetworkSettings,
@@ -21,7 +22,7 @@ export async function openPreviewBrowser(projectPath: string, viewport: Viewport
         } : expect,
       }));
       const visit = await capturePage(browser, url, projectPath, network, viewport, { ...readiness, screens: [] },
-        steps, Date.now() + 20_000, { mask: privacy.mask, previewModule: modulePath }, steps.length ? undefined : plan.expect);
+        steps, Date.now() + 20_000, { mask: privacy.mask, previewModule: modulePath, appDirectory }, steps.length ? undefined : plan.expect);
       const reported = visit.network.blocked.slice(0, 20).map(({ url, method, operation, reason }) =>
         [method, new URL(url).pathname, operation, reason].filter(Boolean).join(" · "));
       const evidence = [...new Set([...reported, ...visit.consoleErrors, ...(visit.network.renderFailures ?? [])])];

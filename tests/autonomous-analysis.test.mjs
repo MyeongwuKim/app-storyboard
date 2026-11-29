@@ -9,6 +9,7 @@ import { storyboard } from "@app-storyboard/vite-plugin";
 import { html, startProject } from "./support/project.mjs";
 import { observeRun } from "../packages/cli/dist/observations.js";
 import { graphReplays, prepareTransitionGraph } from "../packages/cli/dist/transition-plan.js";
+import { focusWork, runtimeWork } from "../packages/cli/dist/runtime-work.js";
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL("../packages/cli/bin/app-storyboard.js", import.meta.url));
@@ -64,11 +65,51 @@ test("a click after an automatic list load replays the source screen transition"
   assert.equal(graphReplays(prepareTransitionGraph(shape("onClick")))[0].steps[0].transitionId, "direct");
 });
 
+test("cached replay steps follow the surviving edge when two edges describe the same transition", () => {
+  const expect = { visible: ["main"], hidden: [], text: [] };
+  const targets = ["root", "list", "detail"].map((id) => ({
+    id, kind: "route", path: "/" + id, parentId: null, expect,
+  }));
+  const edge = (id, from, to, role) => ({ id, from, to, role, label: id });
+  const replay = { id: "open", startUrl: "/root", requiresAuth: false, steps: [
+    { targetId: "list", transitionId: "old", selector: "#list", label: "List", expect },
+    { targetId: "detail", transitionId: "open", selector: "#detail", label: "Detail", expect },
+  ] };
+  const next = prepareTransitionGraph({ targets, structure: { files: {}, transitionGraph: 1, transitions: [
+    edge("old", "root", "list", "supporting"),
+    edge("new", "root", "list", "primary"),
+    { ...edge("open", "list", "detail", "primary"), replay: [replay] },
+  ] } });
+  assert.deepEqual(graphReplays(next).map(({ steps }) => steps.map(({ transitionId }) => transitionId)), [["new", "open"]]);
+  assert(!next.structure.transitions.some(({ id }) => id === "old"));
+});
+
+test("runtime work retries unresolved routes using observed parameter values and ignores prose-only changes", () => {
+  const expect = { visible: ["main"], hidden: [], text: [] };
+  const targets = ["/", "/book/:id", "/book/new"].map((path) => ({ id: path, kind: "route", path, requiresAuth: false, expect }));
+  const plan = { targets, structure: { screens: {}, transitions: [{ id: "open", replay: [{
+    id: "old", startUrl: "/", requiresAuth: false, steps: [{ targetId: "/book/:id", selector: "button", label: "Open", expect }],
+  }] }] } };
+  const before = new Set(runtimeWork(plan, false).map(({ signature }) => signature));
+  const copy = structuredClone(plan);
+  const replay = copy.structure.transitions[0].replay[0];
+  replay.id = "renamed";
+  replay.steps[0].label = "Reworded";
+  assert.equal(focusWork(runtimeWork(copy, false), before), undefined);
+  const run = { startUrl: "http://localhost/", candidates: [{ url: "http://localhost/book/new", links: [{}] },
+    { url: "http://localhost/book/42?via=list", links: [{}] }] };
+  const next = runtimeWork(copy, false, run);
+  assert.deepEqual([...focusWork(next, before).entries], ["/book/:id"]);
+  assert(next.some(({ signature }) => signature.includes("/book/42?via=list")));
+  replay.steps[0].selector = "#open";
+  assert.deepEqual([...focusWork(runtimeWork(copy, false, run), before).scenarios], ["renamed"]);
+});
+
 test("analyze learns read endpoints from rendering and extends a verified child replay", { timeout: 55_000 }, async (t) => {
   const main = `import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { CatalogueDocument, RecordDocument, OriginDocument } from "./reads";
-async function read(url, query, variables = {}) {
+import { CatalogueDocument, OriginDocument, recordFields } from "./reads";
+async function read<T = any>(url, query, variables = {}): Promise<T> {
   return (await (await fetch(url, { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ query, variables }) })).json()).data;
 }
@@ -80,7 +121,8 @@ function Library() {
   const [record, setRecord] = useState();
   const [origin, setOrigin] = useState();
   useEffect(() => { read("/books/lookup", CatalogueDocument).then(({ entry }) => setEntry(entry)).catch(() => {}); }, []);
-  const openRecord = (id) => read("/books/lookup", RecordDocument, { id }).then(({ record }) => setRecord(record)).catch(() => {});
+  const openRecord = (id) => read<{ record: { id: string; title: string; originId: string } }>("/books/lookup",
+    \`query Record($id: ID!) { record(id: $id) { \${recordFields} } }\`, { id }).then(({ record }) => setRecord(record)).catch(() => {});
   const openOrigin = (id) => read("/archive/register", OriginDocument, { id }).then(({ origin }) => setOrigin(origin)).catch(() => {});
   return <main><h1>Library</h1>
     {entry && <button id="detail-action" onClick={() => openRecord(entry.id)}>{entry.title}</button>}
@@ -91,10 +133,9 @@ function Library() {
 createRoot(document.querySelector("#root")).render(<Library />);`;
   const reads = `const gql = (value: TemplateStringsArray) => value[0];
 export type CatalogueQuery = { entry: { id: string; title: string } };
-export type RecordQuery = { record: { id: string; title: string; originId: string } };
 export type OriginQuery = { origin: { id: string; name: string } };
 export const CatalogueDocument = gql\`query Catalogue { entry { id title } }\`;
-export const RecordDocument = gql\`query Record($id: ID!) { record(id: $id) { id title originId } }\`;
+export const recordFields = "id title originId";
 export const OriginDocument = gql\`query Origin($id: ID!) { origin(id: $id) { id name } }\`;`;
   const files = { "index.html": html, "main.tsx": main, "reads.ts": reads };
   const app = await startProject(t, files, { plugins: [storyboard()] });
@@ -118,8 +159,10 @@ export const OriginDocument = gql\`query Origin($id: ID!) { origin(id: $id) { id
   const childAnswer = { reviewed: [detail.id], targets: [origin], transitions: [
     edge(detail.id, origin.id, evidence('id="origin-action"'), ["Origin"], replay("open-origin", "origin", "#origin-action")),
   ] };
+  const settings = JSON.stringify({ serverUrl: app.url, analysis: { noView: true, maxPasses: 3 } });
+  await writeFile(join(app.project, "app-storyboard.config.json"), settings);
   const discovery = { app: { summary: "Library", stack: ["React"], devScript: null }, fixtures: [], scenarios: [],
-    targets: [home], files: Object.entries(files).map(([path, text]) => ({
+    targets: [home], files: Object.entries({ ...files, "app-storyboard.config.json": settings }).map(([path, text]) => ({
       path, summary: "Application source", evidence: { file: path, line: 1, quote: text.split("\n")[0] },
     })) };
   const fixtures = [
@@ -161,8 +204,15 @@ else if (text.includes("Mode: data")) {
 fs.writeFileSync(process.argv[process.argv.indexOf("--output-last-message") + 1], JSON.stringify(output));
 `);
   await chmod(agent, 0o700);
-  const analysis = await exec(process.execPath, [cli, "analyze", "--project", app.project, "--server-url", app.url, "--plan-only", "--no-view"],
+  const analyze = () => exec(process.execPath, [cli, "analyze"],
     { cwd: app.project, env: { ...process.env, APP_STORYBOARD_CODEX: agent } });
+  const first = await analyze();
+  const limited = JSON.parse(await readFile(join(first.stdout.trim(), "result.json")));
+  assert.equal(limited.discovery.feedback.stop, "budget");
+  assert.equal(limited.discovery.feedback.passes.length, 3);
+  const analysis = await analyze();
+  assert.match(analysis.stderr, /Resumed after 3 completed rendering pass/);
+  assert.match(analysis.stderr, /Verifying revised work:/);
   const directory = analysis.stdout.trim();
   const result = JSON.parse(await readFile(join(directory, "result.json")));
   const plan = JSON.parse(await readFile(join(directory, "plan.json")));
@@ -174,6 +224,13 @@ fs.writeFileSync(process.argv[process.argv.indexOf("--output-last-message") + 1]
   assert.equal(edgeResult?.execution.status, "verified", JSON.stringify(result.diagnostics));
   assert.equal(edgeResult.replay[0].steps.length, 2);
   const requests = plan.dataProfiles.find(({ variant }) => variant === "populated").contracts;
+  assert(requests.find(({ operation }) => operation === "Record").responseAnchor);
   assert.equal(requests.find(({ operation }) => operation === "Origin").endpoint, "/archive/register");
-  assert(result.transitions.every(({ trigger }) => trigger === "scenario-click"));
+  assert(result.transitions.some(({ trigger, transitionId }) => trigger === "scenario-click" && transitionId === edgeResult.id));
+  const responses = result.screens.flatMap(({ instances }) =>
+    instances.flatMap(({ states }) => states.flatMap(({ network }) => network?.responses ?? [])));
+  assert(responses.some(({ operation, source }) => operation === "Record" && source === "generated-mock"));
+  const warm = await analyze();
+  assert.equal(warm.stdout.trim(), directory);
+  assert.match(warm.stderr, /No source batches or rendering were needed/);
 });

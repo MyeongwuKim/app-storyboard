@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import type { Plugin } from "vite";
 import type { PreviewPlan } from "@app-storyboard/core/plan";
 import { fingerprint } from "./inventory.js";
@@ -32,16 +32,22 @@ export function previewPackages(root: string) {
 }
 
 /** 검증한 선언형 입력을 React 진입 모듈로 변환한다. props, 저장소, 라우터는 프리뷰 컨텍스트에 한정된다. */
-export function renderPreviewModule(plan: PreviewPlan, packages: readonly string[]) {
+export function renderPreviewModule(plan: PreviewPlan, packages: readonly string[], sourceRoot?: string, appDirectory = sourceRoot) {
   const imports = ['import { createElement as h } from "react";', 'import { createRoot } from "react-dom/client";'];
   const bindings = new Map<string, string>();
   const statements: string[] = [];
+  function importPath(file: string) {
+    if (!sourceRoot || !appDirectory || sourceRoot === appDirectory) return "/" + file;
+    const absolute = resolve(sourceRoot, file);
+    const subpath = relative(appDirectory, absolute).replaceAll("\\", "/");
+    return subpath.startsWith("../") ? "/@fs/" + absolute.replaceAll("\\", "/") : "/" + subpath;
+  }
   function binding(ref: ImportRef) {
     let name = bindings.get(ref.file);
     if (!name) {
       name = "module" + bindings.size;
       bindings.set(ref.file, name);
-      imports.push("import * as " + name + " from " + literal("/" + ref.file) + ";");
+      imports.push("import * as " + name + " from " + literal(importPath(ref.file)) + ";");
     }
     return name + "[" + literal(ref.exportName) + "]";
   }
@@ -49,7 +55,7 @@ export function renderPreviewModule(plan: PreviewPlan, packages: readonly string
   const props = previewObject(plan.propsJson);
   statements.push("const props = " + literal(props) + ";");
   for (const name of plan.callbacks) statements.push("props[" + literal(name) + "] = () => {};");
-  for (const file of plan.styles) imports.push("import " + literal("/" + file) + ";");
+  for (const file of plan.styles) imports.push("import " + literal(importPath(file)) + ";");
   if (plan.document.lang) statements.push("document.documentElement.lang = " + literal(plan.document.lang) + ";");
   if (plan.document.htmlClass) statements.push("document.documentElement.className = " + literal(plan.document.htmlClass) + ";");
   if (plan.document.bodyClass) statements.push("document.body.className = " + literal(plan.document.bodyClass) + ";");

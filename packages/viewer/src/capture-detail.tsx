@@ -25,7 +25,7 @@ function StateList({ items, open }: { items: ScreenStateItem[]; open: (id: strin
   return <ul className="screen-state-list">
     {items.map(({ id, title, status, kind, reason }) => <li key={id}>
       <button type="button" onClick={() => open(id)}><strong>{title}</strong>
-        <span>{kind === "overlay" ? "Overlay" : "Screen state"} · {status === "ready" ? "Captured" : status.replaceAll("-", " ")}</span>
+        <span>{kind === "overlay" ? "Overlay" : kind === "instance" ? "Route instance" : "Screen state"} · {status === "ready" ? "Captured" : status.replaceAll("-", " ")}</span>
         {reason && <small>{reason}</small>}</button>
     </li>)}
   </ul>;
@@ -183,19 +183,19 @@ export function CaptureDetail({ frame, captureBase, incoming, outgoing, byId, op
 export function CandidateDetail({ candidate, structure, close, context, outgoing }: {
   candidate: BoardCandidate; structure?: ApplicationStructure; close: () => void; context?: DetailsContext; outgoing?: BoardTransition[];
 }) {
-  const [tab, setTab] = useState<DetailTab>("Code flow");
+  const [tab, setTab] = useState<DetailTab>("Information");
   const [selected, setSelected] = useState<string>();
   const graph = buildCodeFlow({ title: candidate.label, target: candidate.target, structure, outgoing,
     dataProfile: context?.dataProfiles?.find(({ variant }) => variant === "populated") });
+  const path = candidate.target?.path ?? (candidate.url && new URL(candidate.url).pathname);
   return <aside className="capture-detail" aria-label="Screen details">
-    <header className="detail-header"><div><h2>{candidate.label}</h2>{candidate.target?.path && <p className="capture-url">{candidate.target.path}</p>}</div>
+    <header className="detail-header"><div><h2>{candidate.label}</h2>{path && <p className="capture-url">{path}</p>}</div>
       <button type="button" className="close-detail" aria-label="Close screen details" onClick={close}>×</button></header>
     <DetailTabs tab={tab} select={setTab} count={context?.states.length} />
     <div className="detail-scroll" data-flow={tab === "Code flow"}>
       {context?.parent && <button type="button" className="parent-screen" onClick={() => context.openState(context.parent!.id)}>Parent screen · {context.parent.title}</button>}
-      <div className="detail-warning" role="status"><strong>Capture unavailable</strong><p>{candidate.reason}</p></div>
-      <PreviewEvidence report={candidate.preview} target={candidate.target} />
-      {tab === "Information" && candidate.target?.preconditions.map((condition) => <p key={condition}>{condition}</p>)}
+      {tab === "Information" && <CaptureFailure candidate={candidate} structure={structure} />}
+      {tab === "Information" && <PreviewEvidence report={candidate.preview} target={candidate.target} />}
       {tab === "Code flow" && <ScreenCodeFlow graph={graph} selected={selected} select={setSelected} focused={false} />}
       {tab === "Information" && <><FeatureNames features={context?.features} />
         <DataEvidence profiles={context?.dataProfiles} diagnostics={context?.dataDiagnostics} /></>}
@@ -203,6 +203,40 @@ export function CandidateDetail({ candidate, structure, close, context, outgoing
       {tab === "States" && context && <StateList items={context.states} open={context.openState} />}
     </div>
   </aside>;
+}
+
+/** 보드의 미렌더링 상태에 실제 실패와 소스에서 확인한 진입 정보를 덧붙인다. */
+function CaptureFailure({ candidate, structure }: { candidate: BoardCandidate; structure?: ApplicationStructure }) {
+  const target = candidate.target;
+  const reason = candidate.reason.replace(/\x1b\[[\d;]*m/g, "").split(/\nCall log:/i, 1)[0].trim();
+  const summary = /session|auth|login gate/i.test(reason) ? "A test session is required." :
+    /maxDurationMs|maxNodes|budget/i.test(reason) ? "The capture budget was reached." :
+    /fixture|required read|read unavailable/i.test(reason) ? "Required test data was unavailable." :
+    /no executable entry|verification condition was found/i.test(reason)
+      ? "A verified entry or click sequence is unavailable." :
+      target?.status === "incomplete" ? "The screen did not meet its capture conditions." : "A verified capture is pending.";
+  const edges = target && structure?.transitions.filter(({ to, role }) => to === target.id && role !== "hierarchy") || [];
+  const replays = new Map((structure?.transitions ?? []).flatMap(({ replay }) => (replay ?? []).flatMap((item) => {
+    const end = item.steps.findIndex(({ targetId }) => targetId === target?.id);
+    return end < 0 ? [] : [[item.id, { startUrl: item.startUrl, steps: item.steps.slice(0, end + 1) }] as const];
+  })));
+  const operations = [...new Set(edges.flatMap(({ operations }) => operations ?? []))];
+  return <>
+    <div className="detail-warning" role="status"><strong>Capture unavailable</strong><p>{summary}</p></div>
+    {reason && <details className="detail-disclosure"><summary>Failure details</summary><p>{reason}</p></details>}
+    {target && <details className="detail-disclosure"><summary>Entry conditions</summary>
+      {target.requiresAuth && <p>Test session required</p>}
+      {target.path && <p><code>{target.path}</code></p>}
+      {target.preconditions.map((condition, index) => <p key={index}>{condition}</p>)}
+      {operations.length > 0 && <p>Required reads · {operations.join(", ")}</p>}
+      {Array.from(replays, ([id, { startUrl, steps }]) => <section key={id}>
+        <p>Start at <code>{startUrl}</code></p>
+        <ol>{steps.map(({ label, selector }, index) => <li key={index}>{label} · <code>{selector}</code></li>)}</ol>
+      </section>)}
+      {target.expect.visible.length > 0 && <p>Expected elements · <code>{target.expect.visible.join(", ")}</code></p>}
+      {target.expect.text.length > 0 && <p>Expected text · {target.expect.text.join(", ")}</p>}
+    </details>}
+  </>;
 }
 
 /** 소스 와이어프레임의 JSX 선택을 기존 코드 그래프와 소스 패널로 연결한다. */

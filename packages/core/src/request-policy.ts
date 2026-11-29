@@ -3,6 +3,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { BrowserContext, Page, Route } from "playwright";
 import type { NetworkSettings, ScreenNetwork } from "./result.js";
 import { graphqlReads, responseOutcome } from "./graphql-reads.js";
+import { httpReadMatches } from "./http-read.js";
 
 const renderResources = new Set(["script", "stylesheet", "image", "font", "media"]);
 const viteRuntime = new Set(["/@vite/client", "/@vite/env", "/@react-refresh"]);
@@ -29,7 +30,7 @@ async function isProjectFile(root: string, candidate: string) {
   }
 }
 
-async function isRenderFile(root: string, type: string, url: URL) {
+async function isRenderFile(root: string, app: string, type: string, url: URL) {
   if (!renderResources.has(type)) return false;
 
   let pathname: string;
@@ -44,8 +45,8 @@ async function isRenderFile(root: string, type: string, url: URL) {
       (viteRuntime.has(pathname) || viteRuntimeFile.test(pathname) || viteOptimizedModule.test(pathname))) return true;
   if (pathname.startsWith("/@fs/")) return isProjectFile(root, pathname.slice("/@fs".length));
 
-  return await isProjectFile(root, resolve(root, "." + pathname)) ||
-    await isProjectFile(root, resolve(root, "public", "." + pathname));
+  return await isProjectFile(root, resolve(app, "." + pathname)) ||
+    await isProjectFile(root, resolve(app, "public", "." + pathname));
 }
 
 /**
@@ -53,8 +54,11 @@ async function isRenderFile(root: string, type: string, url: URL) {
  * 반환 함수는 탐색 중 보존한 최초 문서 요청 오류를 반환한다. 기록된 오류가 없으면 undefined다.
  */
 export async function restrictCaptureRequests(context: BrowserContext, page: Page, startUrl: URL, projectPath: string, network: NetworkSettings,
-  previewModule?: string) {
+  previewModule?: string, appDirectory = projectPath) {
   const root = await realpath(projectPath);
+  const app = await realpath(appDirectory);
+  const within = relative(root, app);
+  if (isAbsolute(within) || within === ".." || within.startsWith(".." + sep)) throw new Error("The frontend is outside the source workspace.");
   let documentUrl = new URL(startUrl);
   documentUrl.hash = "";
   let documentRequested = false;
@@ -83,7 +87,15 @@ export async function restrictCaptureRequests(context: BrowserContext, page: Pag
     }
     return url.href;
   };
-  const mocks = new Map(network.mocks.map((rule) => [address(rule.url), rule]));
+  const queryAddress = (value: string) => {
+    const url = new URL(value);
+    url.searchParams.sort();
+    return url.href;
+  };
+  const mocks = new Map(network.mocks.filter(({ generated }) => !generated).map((rule) => [address(rule.url), rule]));
+  const generatedHttp = new Map(network.mocks.filter(({ generated }) => generated).map((rule) => [queryAddress(address(rule.url)), rule]));
+  const dynamic = network.mocks.flatMap(({ generated, operation, url }) => generated && operation?.startsWith("GET /") && operation.includes(":")
+    ? [{ origin: new URL(url, startUrl).origin, template: operation.slice(4) }] : []);
   const allow = new Set(network.allowReads.map(({ url }) => address(url)));
   const required = [...new Set(network.requiredReads.map(({ url }) => address(url)))];
   const checkGraphql = graphqlReads(network, address);
@@ -96,11 +108,14 @@ export async function restrictCaptureRequests(context: BrowserContext, page: Pag
     const method = request.method();
     const data = type === "fetch" || type === "xhr";
     const graphql = data && method === "POST" ? checkGraphql(url.href, request.headers()["content-type"], request.postData()) : undefined;
+    const httpMock = data && method === "GET" ? generatedHttp.get(queryAddress(url.href)) ?? mocks.get(url.href) : undefined;
+    const queryKeys = data && method === "GET" ? [...new Set(url.searchParams.keys())].filter((key) => /^[\w-]{1,40}$/.test(key)).slice(0, 20) : [];
     // URL 매칭에는 원래 값을 쓰고 기록에는 쿼리, 해시, 사용자 정보를 제외한다.
     const diagnosticUrl = new URL(url.origin === "null" ? url.href : url.origin + url.pathname);
     diagnosticUrl.search = "";
     diagnosticUrl.hash = "";
-    const info = { method, url: diagnosticUrl.href, operation: graphql?.operation,
+    const info = { method, url: diagnosticUrl.href, operation: graphql?.operation ?? httpMock?.operation, documentHash: graphql?.documentHash,
+      queryKeys: queryKeys.length ? queryKeys : undefined,
       read: data && method === "GET" ? "http" as const : graphql?.read ? "graphql" as const : undefined };
     const readKey = info.operation ?? method + " " + url.pathname + url.search;
     const renderDependency = url.origin === startUrl.origin && (type === "script" || type === "stylesheet");
@@ -119,7 +134,7 @@ export async function restrictCaptureRequests(context: BrowserContext, page: Pag
       if (source === "generated-mock") generatedOutcomes.set(readKey, { success: outcome === "ok" });
       if (outcome === "ok") completedRead = true;
     };
-    const mock = data && initial ? (method === "GET" ? mocks.get(url.href) : graphql?.mock) : undefined;
+    const mock = data && initial ? httpMock ?? graphql?.mock : undefined;
     if (mock) {
       if (mock.hold) {
         generatedOutcomes.set(readKey, { held: true });
@@ -135,16 +150,18 @@ export async function restrictCaptureRequests(context: BrowserContext, page: Pag
       }
       return;
     }
-    const allowedData = data && initial && !mockOnly && (method === "GET" && allow.has(url.href) || graphql && !graphql.reason);
+    const unmatchedFixture = data && method === "GET" && dynamic.some(({ origin, template }) =>
+      url.origin === origin && httpReadMatches(template, url.pathname, queryKeys));
+    const allowedData = data && initial && !mockOnly && !unmatchedFixture && (method === "GET" && allow.has(url.href) || graphql && !graphql.reason);
     if (data && !allowedData) return block(!initial ? "Data requests are blocked during an action replay." :
-      graphql?.reason ?? (mockOnly ? "The follow-up has no matching mock read." :
+      graphql?.reason ?? (unmatchedFixture ? "No generated HTTP fixture matches the request parameters." : mockOnly ? "The follow-up has no matching mock read." :
         method !== "GET" ? "The method is not an allowed read." : "The request has no matching test read rule."));
     const firstDocument = type === "document" && !documentRequested &&
       url.href === documentUrl.href && request.frame() === page.mainFrame();
 
     const isPreviewEntry = type === "script" && url.pathname === previewModule;
     if (!allowedData && (url.origin !== startUrl.origin || method !== "GET" ||
-        (!firstDocument && !isPreviewEntry && !(await isRenderFile(root, type, url))))) {
+        (!firstDocument && !isPreviewEntry && !(await isRenderFile(root, app, type, url))))) {
       return block("The origin or resource is outside the capture policy.");
     }
     if (firstDocument) documentRequested = true;
@@ -219,7 +236,7 @@ export async function restrictCaptureRequests(context: BrowserContext, page: Pag
     renderErrors: () => [...renderFailures],
     hasCompletedRead: () => completedRead,
     missingOperations: (names: string[]) => names.filter((name) =>
-      name.startsWith("GET /") ? !outcomes.get(address(name.slice(4))) : !operationOutcomes.get(name)),
+      name.startsWith("GET /") && !operationOutcomes.has(name) ? !outcomes.get(address(name.slice(4))) : !operationOutcomes.get(name)),
     takeRedirect() {
       const next = redirect;
       if (next) {

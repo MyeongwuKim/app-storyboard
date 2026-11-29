@@ -110,6 +110,8 @@ createRoot(document.querySelector('#root')).render(<BrowserRouter><Routes><Route
   await details.getByRole("button", { name: /^States/ }).click();
   await details.getByRole("button", { name: /Restricted detail.*unattempted/ }).click();
   await details.getByRole("heading", { name: "Restricted detail" }).waitFor();
+  await details.getByText("Entry conditions", { exact: true }).waitFor();
+  await details.getByRole("button", { name: "Code flow", exact: true }).click();
   await details.getByRole("heading", { name: "Screen code flow" }).waitFor();
 });
 

@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { explorationLimitsSchema, navigationSettingsSchema, networkSettingsSchema, privacySettingsSchema, readinessSettingsSchema, scenariosSchema, viewportSettingsSchema } from "@app-storyboard/core/result";
 
 const configName = "app-storyboard.config.json";
-export type CaptureFlags = { config?: string; project?: string; "server-url"?: string; "start-url"?: string[]; output?: string; "storage-state"?: string };
+export type CaptureFlags = { config?: string; project?: string; "server-url"?: string; "start-url"?: string[]; output?: string; "storage-state"?: string; guest?: boolean };
 
 function isSettings(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -27,14 +27,15 @@ function configuredStarts(settings: Record<string, unknown>, fallback: string): 
 
 /** 발견만 실행해도 같은 프로젝트 경로와 결과 디렉터리를 사용한다. */
 export async function resolveProjectSettings(flags: CaptureFlags, cwd: string) {
-  const configPath = resolve(cwd, flags.config ?? configName);
+  const selectedConfig = flags.config ?? process.env.APP_STORYBOARD_CONFIG;
+  const configPath = resolve(cwd, selectedConfig ?? configName);
   let settings: Record<string, unknown> = {};
   try {
     const data: unknown = JSON.parse(await readFile(configPath, "utf8"));
     if (!isSettings(data)) throw new Error("Expected a JSON object.");
     settings = data;
   } catch (error) {
-    if (flags.config !== undefined || !(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+    if (selectedConfig !== undefined || !(error instanceof Error && "code" in error && error.code === "ENOENT")) {
       throw new Error(`Could not load config ${configPath}: ${error instanceof Error ? error.message : error}`);
     }
   }
@@ -51,11 +52,13 @@ export async function resolveProjectSettings(flags: CaptureFlags, cwd: string) {
   const outputDirectory = flags.output !== undefined
     ? resolve(cwd, flags.output)
     : resolve(projectPath, configuredOutput ?? ".app-storyboard");
-  return { projectPath, outputDirectory, settings, serverValue: flags["server-url"] ?? configuredString(settings, "serverUrl") };
+  return { projectPath, outputDirectory, settings, configDirectory: dirname(configPath),
+    serverValue: flags["server-url"] ?? configuredString(settings, "serverUrl") };
 }
 
 /** 브라우저에 전달할 URL과 설정을 검증한다. */
-export function resolveCaptureOptions(flags: CaptureFlags, cwd: string, project: Awaited<ReturnType<typeof resolveProjectSettings>>, serverValue: string) {
+export function resolveCaptureOptions(flags: CaptureFlags, cwd: string, project: Awaited<ReturnType<typeof resolveProjectSettings>>,
+  serverValue: string, appDirectory = project.projectPath) {
   const { projectPath, outputDirectory, settings } = project;
   if (!serverValue) throw new Error("Set the local Vite URL with --server-url or config serverUrl.");
   const server = URL.parse(serverValue);
@@ -80,11 +83,12 @@ export function resolveCaptureOptions(flags: CaptureFlags, cwd: string, project:
   if (!Array.isArray(screenQueryKeys) || !screenQueryKeys.every((item) => typeof item === "string" && item.trim())) {
     throw new Error("Config screenQueryKeys must contain non-empty query key names.");
   }
-  const statePath = flags["storage-state"];
+  const statePath = flags.guest ? undefined : flags["storage-state"] ?? configuredString(settings, "storageState");
   if (statePath !== undefined && !statePath.trim()) throw new Error("--storage-state requires a local test session file or - for stdin.");
-  const storageStatePath = statePath === undefined || statePath === "-" ? statePath : resolve(cwd, statePath);
+  const storageStatePath = statePath === undefined || statePath === "-" ? statePath :
+    resolve(flags["storage-state"] === undefined ? project.configDirectory : cwd, statePath);
 
-  return { projectPath, startUrls, defaultStart, outputDirectory, storageStatePath, server,
+  return { projectPath, appDirectory, startUrls, defaultStart, outputDirectory, storageStatePath, server,
     privacy: privacySettingsSchema.parse(settings.privacy ?? {}), navigation: navigationSettingsSchema.parse(settings.navigation ?? {}),
     limits: explorationLimitsSchema.parse(settings),
     screenQueryKeys: [...new Set<string>(screenQueryKeys)], network: networkSettingsSchema.parse(settings.network ?? {}),

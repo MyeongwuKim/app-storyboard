@@ -8,6 +8,13 @@ import type { PlannedTarget, ProjectPlan } from "./plan.js";
 import type { SourceLocation, Wireframe, WireframeElement, WireframeEvent } from "./result.js";
 import type { GraphTransition } from "./structure.js";
 
+type Expansion = ReturnType<ReturnType<typeof createWireframeReader>["read"]>;
+type Guard = ReturnType<Expansion["guardDependencies"]>;
+export type WireframeExpansion = Pick<Expansion, "elements" | "unresolved" | "overlays"> & {
+  paths: [string, string][];
+  guards: Record<string, Omit<Guard, "references"> & { references: [string, SourceLocation][] }>;
+};
+
 const tests = /(?:^|\/)(?:tests?|__tests__|fixtures|stories|\.storybook)(?:\/|$)|\.(?:test|spec|stories)\.[^.]+$/i;
 const reference = ({ file, line, snippet }: SourceLocation) => ({ file, line, quote: snippet.split("\n")[0].trim() });
 const names = (id: string) => new Set(id.split(/[^\w$]+/).filter(Boolean));
@@ -43,7 +50,7 @@ function transitionMatch(edge: GraphTransition, event: WireframeEvent) {
 }
 
 /** 화면 ID를 단일 기준으로 소스 관계와 JSX 레이아웃을 결합한다. 대상 프로젝트의 코드는 실행하지 않는다. */
-export function compileWireframes(plan: ProjectPlan) {
+export function compileWireframes(plan: ProjectPlan, reuse: ReadonlyMap<string, WireframeExpansion> = new Map()) {
   const files = plan.inventory.files.filter(({ path, status }) => status !== "excluded" && /\.[cm]?[jt]sx?$/.test(path) && !tests.test(path)).map(({ path }) => path);
   const { checker, sources } = createProjectCode(plan.projectPath, files);
   const routes = indexWireframeRoutes(plan.projectPath, checker, sources);
@@ -56,6 +63,8 @@ export function compileWireframes(plan: ProjectPlan) {
   const inferred = new Map<string, GraphTransition>();
   const eventEdges = new Map<string, Set<string>>();
   const tabs = new Map<string, string>();
+  const expansions = new Map<string, WireframeExpansion>();
+  let reused = 0;
 
   function addTarget(id: string, title: string, kind: PlannedTarget["kind"], parentId: string | null, path: string | null, source: SourceLocation) {
     const target: PlannedTarget = { id, title, kind, parentId, path, group: parentId ? targets.get(parentId)?.group ?? null : null,
@@ -102,7 +111,25 @@ export function compileWireframes(plan: ProjectPlan) {
     const target = targets.get(id)!;
     const routeParent = route.parents.map((path) => routeIds.get(path)).filter((member) => member && member !== id).at(-1);
     if (routeParent && !target.parentId) targets.set(id, { ...target, parentId: routeParent });
-    const result = reader.read(route.entries, id);
+    const cached = reuse.get(id);
+    if (cached) reused++;
+    let expansion = cached ? structuredClone(cached) : undefined;
+    let read: Expansion | undefined;
+    if (!expansion) {
+      read = reader.read(route.entries, id);
+      expansion = { elements: read.elements, unresolved: read.unresolved, overlays: read.overlays, paths: [...read.paths], guards: {} };
+    }
+    const result = expansion;
+    // 원본 JSX와 이벤트 코드를 재사용하고, 목적지 및 화면 계층은 현재 라우트 목록에서 다시 연결한다.
+    function guardDependencies(key: string) {
+      const saved = result.guards[key];
+      if (saved) return { ...saved, references: new Map(saved.references), queries: [...saved.queries] };
+      read ??= reader.read(route.entries, id);
+      const guard = read.guardDependencies(key);
+      result.guards[key] = { ...guard, references: [...guard.references], queries: [...guard.queries] };
+      return guard;
+    }
+    expansions.set(id, result);
     for (const [path, label] of result.paths) tabs.set(path, label);
     const matched = new Map<string, { item: WireframeElement; targetId: string; parent: string }>();
     const registered = new Map(result.overlays.map(({ element, presentation }) => [element.id, presentation]));
@@ -158,14 +185,14 @@ export function compileWireframes(plan: ProjectPlan) {
     });
     const page: Wireframe = { targetId: id, presentation: "page", elements: strip(result.elements), unresolved: result.unresolved };
     wireframes.push(page);
-    const dependencies = new Map<string, ReturnType<typeof result.guardDependencies>>();
+    const dependencies = new Map<string, Guard>();
     for (const { item, targetId } of matched.values()) {
       const wireframe = wireframes.find((frame) => frame.targetId === targetId)!;
       wireframe.elements = [{ ...item, children: strip(item.children) }];
-      const boundary = result.guardDependencies(item.id);
+      const boundary = guardDependencies(item.id);
       const body = bodyLayout(item);
       if (body.id !== item.id) {
-        const inner = result.guardDependencies(body.id);
+        const inner = guardDependencies(body.id);
         boundary.queries.push(...inner.queries.filter((query) => !boundary.queries.some(({ file, line }) => file === query.file && line === query.line)));
       }
       dependencies.set(targetId, boundary);
@@ -234,5 +261,6 @@ export function compileWireframes(plan: ProjectPlan) {
   }));
   for (const id of roots.keys()) targets.set(id, { ...targets.get(id)!, parentId: null });
   const unresolvedTargets = [...targets.values()].filter(({ id, kind }) => !published.has(id) && !aliases.has(id) && kind !== "component");
-  return { targets: [...targets.values()], wireframes, transitions: [...transitions.values()], aliases, unresolvedTargets, declaredRoutes: routes.size, roots };
+  return { targets: [...targets.values()], wireframes, transitions: [...transitions.values()], aliases, unresolvedTargets, declaredRoutes: routes.size, roots,
+    expansions, reused };
 }

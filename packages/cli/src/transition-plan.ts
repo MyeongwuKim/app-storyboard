@@ -41,9 +41,9 @@ export function graphReplays(plan: ProjectPlan): Replay[] {
  * 이전 형식의 계획은 한 번만 가져오고, 이후 실행과 재저장은 그래프의 재생 절차를 사용한다.
  */
 export function prepareTransitionGraph(plan: ProjectPlan, changes: { integrated?: TransitionDraft[]; profiles?: DataProfile[];
-  analysis?: ApplicationStructure["relationshipAnalysis"] } = {}): ProjectPlan & { structure: ApplicationStructure } {
+  analysis?: ApplicationStructure["relationshipAnalysis"]; prepared?: boolean } = {}): ProjectPlan & { structure: ApplicationStructure } {
   const previous = plan.structure;
-  const recompile = !previous?.files || previous.transitionGraph !== 1 || Boolean(changes.integrated?.length);
+  const recompile = !previous || !changes.prepared && (!previous.files || previous.transitionGraph !== 1 || Boolean(changes.integrated?.length));
   const structure = recompile ? compileStructure(plan) : { ...previous };
   // 기존 전이와 코드는 보존하고, 탭 정보가 없는 이전 계획에만 소스에서 찾은 탭을 보충한다.
   if (!structure.navigation && plan.inventory?.files.length) {
@@ -56,6 +56,7 @@ export function prepareTransitionGraph(plan: ProjectPlan, changes: { integrated?
   const routes = new Map(plan.targets.filter(({ path, kind }) => path && kind === "route").map(({ path, id }) => [path, id]));
   const edges = new Map<string, GraphTransition>();
   const hierarchy = new Map<string, GraphTransition>();
+  const knownEdges = new Map<string, GraphTransition>();
   for (const entry of [...structure.transitions, ...(previous?.transitions ?? [])]) {
     const edge = { ...entry };
     if (!targets.has(edge.from) || !targets.has(edge.to)) continue;
@@ -63,7 +64,18 @@ export function prepareTransitionGraph(plan: ProjectPlan, changes: { integrated?
     else {
       const pair = key(edge.from, edge.to);
       const saved = edges.get(pair);
-      if (!saved || edge.replay?.length || edge.flow?.length || edge.role === "primary" && saved.role !== "primary") edges.set(pair, edge);
+      knownEdges.set(edge.id, edge);
+      if (!saved) {
+        edges.set(pair, edge);
+        continue;
+      }
+      const prefer = edge.replay?.length || edge.flow?.length || edge.role === "primary" && saved.role !== "primary";
+      const [winner, other] = prefer ? [edge, saved] : [saved, edge];
+      if (other.replay?.length) {
+        const owned = new Set(winner.replay?.map(({ id }) => id));
+        winner.replay = [...other.replay.filter(({ id }) => !owned.has(id)), ...winner.replay ?? []];
+      }
+      edges.set(pair, winner);
     }
   }
 
@@ -198,21 +210,27 @@ export function prepareTransitionGraph(plan: ProjectPlan, changes: { integrated?
   const mounted = mountedScreenTransitions([...edges.values()], targets);
   const moves: { from: GraphTransition; to: GraphTransition; replay: Replay }[] = [];
   for (const owner of edges.values()) {
-    owner.replay = owner.replay?.map((replay) => {
+    owner.replay = owner.replay?.flatMap((replay) => {
       const steps = replay.steps.map((step) => {
-        const edge = originalEdges.get(step.transitionId ?? "");
-        const source = edge && !edge.surface && mounted.get(key(edge.from, edge.to));
-        return source ? { ...step, transitionId: source.id } : step;
+        if (!step.transitionId) return step;
+        const previous = knownEdges.get(step.transitionId);
+        const edge = originalEdges.get(step.transitionId) ?? (previous && edges.get(key(previous.from, previous.to)));
+        if (!edge || edge.to !== step.targetId) return;
+        const source = !edge.surface && mounted.get(key(edge.from, edge.to));
+        return { ...step, transitionId: source ? source.id : edge.id };
       });
+      // 입력의 예전 ID는 같은 출발·도착이 남아 있을 때만 복구한다.
+      if (!steps.every((step) => step !== undefined) || !executableScenario(replay, targets) ||
+          replay.dataTargetId && !targets.has(replay.dataTargetId)) return [];
       const next = { ...replay, steps };
       const last = originalEdges.get(steps.at(-1)?.transitionId ?? "");
-      if (last && last !== owner && replay.steps.at(-1)?.transitionId === owner.id) moves.push({ from: owner, to: last, replay: next });
-      return next;
+      if (last && last !== owner) moves.push({ from: owner, to: last, replay: next });
+      return [next];
     });
   }
   for (const { from, to, replay } of moves) {
     from.replay = from.replay?.filter(({ id }) => id !== replay.id);
-    to.replay = [...(to.replay ?? []), replay];
+    to.replay = [...to.replay?.filter(({ id }) => id !== replay.id) ?? [], replay];
   }
   const replayed = new Map([...edges.values()].flatMap(({ replay }) => (replay ?? []).flatMap(({ steps }) =>
     steps.flatMap(({ transitionId, expect }) => transitionId ? [[transitionId, expect] as const] : []))));
@@ -227,8 +245,31 @@ export function prepareTransitionGraph(plan: ProjectPlan, changes: { integrated?
       { status: "unplanned", reason: edge.execution?.status === "unplanned" ? edge.execution.reason ?? unresolved : unresolved };
   }
   const targetList = [...targets.values()];
-  const updated = addedTargets ? compileStructure({ ...plan, targets: targetList }) : structure;
-  if (addedTargets) for (const edge of updated.transitions.filter(({ role }) => role === "hierarchy")) hierarchy.set(edge.id, edge);
+  const tabs = new Set(structure.navigation?.map(({ path }) => path));
+  const sources = new Map<string, Set<string>>();
+  for (const edge of edges.values()) {
+    if (edge.surface !== "screen" || edge.navigationKind !== "entry" || !edge.evidence?.length) continue;
+    const parents = sources.get(edge.to) ?? new Set<string>();
+    parents.add(edge.from);
+    sources.set(edge.to, parents);
+  }
+  // 출발점이 하나로 확인된 사용자 진입만 부모 계층을 보완한다. 탭과 순환 관계는 제외한다.
+  let completedParents = false;
+  for (const [index, target] of targetList.entries()) {
+    const parents = sources.get(target.id);
+    if (target.parentId || target.path && tabs.has(target.path) || target.kind === "component" || parents?.size !== 1) continue;
+    const parent = [...parents][0];
+    if (targetBranch([...targets.values()], target.id).has(parent)) continue;
+    const updated = { ...target, parentId: parent };
+    targets.set(target.id, updated);
+    targetList[index] = updated;
+    completedParents = true;
+  }
+  const updated = addedTargets || completedParents ? compileStructure({ ...plan, targets: targetList }) : structure;
+  if (addedTargets || completedParents) {
+    hierarchy.clear();
+    for (const edge of updated.transitions.filter(({ role }) => role === "hierarchy")) hierarchy.set(edge.id, edge);
+  }
   const result: ProjectPlan & { structure: ApplicationStructure } = { ...plan, targets: targetList, structure: { ...updated, overview: previous?.overview,
     relationshipAnalysis: analysis, transitionGraph: 1, transitions: [...hierarchy.values(), ...edges.values()] },
     dataProfiles: plan.dataProfiles?.map((profile) => ({ ...profile, scenario: null })) };

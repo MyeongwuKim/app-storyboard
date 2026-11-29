@@ -5,15 +5,18 @@
   "type": "module",
   "exports": {
     "./capture": "./dist/capture.js",
+    "./auth-browser": "./dist/auth-browser.js",
     "./preview-capture": "./dist/preview-capture.js",
     "./project-code": "./dist/project-code.js",
     "./plan": "./dist/plan.js",
     "./result": "./dist/result.js",
+    "./route-instance": "./dist/route-instance.js",
     "./source-relations": "./dist/source-relations.js",
     "./structure": "./dist/structure.js",
     "./transition-mounts": "./dist/transition-mounts.js",
     "./source-id": "./dist/source-id.js",
     "./data-contracts": "./dist/data-contracts.js",
+    "./http-read": "./dist/http-read.js",
     "./wireframes": "./dist/wireframes.js"
   },
   "scripts": {

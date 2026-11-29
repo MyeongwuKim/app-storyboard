@@ -1,18 +1,18 @@
-import { relative } from "node:path";
-import { realpathSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
 import { matchPath } from "react-router";
 import ts from "typescript";
 import { integrationCall } from "./integration-calls.js";
 import { callbackFunction } from "./jsx-callbacks.js";
 import { createProjectCode, functionNode, projectFile, resolveDeclaration, sourceLocation } from "./project-code.js";
 import { importedName, isStateUpdate, isStoreDeclaration, resolveStoreAction } from "./state-calls.js";
-import { indexWireframeRoutes } from "./wireframe-routes.js";
+import { indexWireframeRoutes, renderFunction } from "./wireframe-routes.js";
 import { indexSourceNavigation } from "./source-navigation.js";
 import type { CodeNode, CodeRelation } from "./structure.js";
 import type { PlannedTarget } from "./plan.js";
 
 type Evidence = PlannedTarget["evidence"][number];
-type DeclaredRoute = { path: string; evidence: Evidence };
+type DeclaredRoute = { path: string; evidence: Evidence; requiresAuth?: boolean };
 type Kind = CodeNode["kind"];
 type Relation = CodeRelation["kind"];
 type Trace = { entryId: string; relationIds: string[]; anchors: string[] };
@@ -58,9 +58,11 @@ export function coversDeclaredRoute(target: PlannedTarget, declaration: Declared
 }
 
 /** 인벤토리의 JS/TS 파일에서 내부 의존성, 화면 구성, 실제 선언에 연결되는 호출을 추출한다. */
-export function indexSourceRelations(root: string, files: readonly string[], options: { wireframes?: boolean; codeFlow?: boolean } = {}) {
+export function indexSourceRelations(root: string, files: readonly string[],
+  options: { wireframes?: boolean; codeFlow?: boolean; appDirectory?: string } = {}) {
+  const localPaths = new Set(files);
   const eligible = new Set(files.filter((file) => /\.[cm]?[jt]sx?$/i.test(file)));
-  const { checker, sources } = createProjectCode(root, [...eligible]);
+  const { checker, sources } = createProjectCode(root, [...eligible], options.appDirectory);
   const byFile = new Map(sources.map((source) => [relative(root, source.fileName).replaceAll("\\", "/"), source] as const)
     .filter(([file]) => eligible.has(file)));
   const local = new Set(options.codeFlow ? sources.filter((file) => {
@@ -72,18 +74,29 @@ export function indexSourceRelations(root: string, files: readonly string[], opt
   const outgoing = new Map<string, { edges: string[]; children: [string, ts.Node, number][] }>();
   const declaredRoutes = new Map<string, DeclaredRoute>();
   const routers = ["react-router", "react-router-dom"];
+  const inApp = (source: ts.SourceFile) => !options.appDirectory || projectFile(options.appDirectory, source.fileName);
+  const localImport = (from: string, specifier: string) => {
+    const path = specifier.split(/[?#]/, 1)[0];
+    const target = relative(root, path.startsWith("/") ? resolve(root, "." + path) : resolve(root, dirname(from), path)).replaceAll("\\", "/");
+    const entries = [target, ...[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json"].flatMap((extension) =>
+      [target + extension, target + "/index" + extension])];
+    return entries.find((candidate) => localPaths.has(candidate));
+  };
 
   for (const [file, source] of byFile) {
     const deps = new Set<string>();
     function visit(node: ts.Node) {
       const value = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier :
-        ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
+        ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+          ts.isIdentifier(node.expression) && node.expression.text === "require") ? node.arguments[0] : undefined;
       if (value && ts.isStringLiteralLike(value)) {
         const resolved = checker.getSymbolAtLocation(value)?.declarations?.[0]?.getSourceFile();
-        const connected = resolved && relative(root, resolved.fileName).replaceAll("\\", "/");
-        if (connected && connected !== file && byFile.has(connected)) deps.add(connected);
+        const resolvedPath = resolved && relative(root, resolved.fileName).replaceAll("\\", "/");
+        const connected = resolvedPath && localPaths.has(resolvedPath) ? resolvedPath : value.text.startsWith(".") || /^\/(?!\/)/.test(value.text) ?
+          localImport(file, value.text) : undefined;
+        if (connected && connected !== file) deps.add(connected);
       }
-      if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && importedName(checker, node.tagName, routers) === "Route") {
+      if (inApp(source) && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && importedName(checker, node.tagName, routers) === "Route") {
         const pathAttr = node.attributes.properties.find((item) => ts.isJsxAttribute(item) && item.name.getText() === "path");
         const attrs = node.attributes.properties;
         const value = pathAttr && ts.isJsxAttribute(pathAttr) ? pathAttr.initializer : undefined;
@@ -101,6 +114,16 @@ export function indexSourceRelations(root: string, files: readonly string[], opt
     }
     visit(source);
     dependencies.set(file, [...deps].sort());
+  }
+  for (const file of files.filter((path) => /\.html?$/i.test(path))) {
+    const absolute = resolve(root, file);
+    try {
+      if (!projectFile(root, absolute) || realpathSync(absolute) !== absolute) continue;
+      const html = readFileSync(absolute, "utf8");
+      const linked = [...html.matchAll(/<(?:script|link)\b[^>]*\b(?:src|href)\s*=\s*["']([^"']+)["']/gi)]
+        .flatMap(([, specifier]) => !/^(?:\/\/|\w+:)/.test(specifier) ? localImport(file, specifier) ?? [] : []);
+      dependencies.set(file, [...new Set(linked)].sort());
+    } catch { /* 사라진 문서에는 현재 의존 관계가 없다. */ }
   }
 
   function atOffset(source: ts.SourceFile, offset: number): ts.Node {
@@ -408,11 +431,50 @@ export function indexSourceRelations(root: string, files: readonly string[], opt
     return { entryId, relationIds: [...relationIds], anchors: [...anchors].sort() };
   }
 
-  const indexedRoutes = indexWireframeRoutes(root, checker, [...byFile.values()].filter((source) =>
+  const indexedRoutes = indexWireframeRoutes(root, checker, [...byFile.values()].filter((source) => inApp(source) &&
     !/(^|\/)(tests?|__tests__|fixtures|examples)\//i.test(relative(root, source.fileName).replaceAll("\\", "/"))));
+  for (const { path, factory, basename, entries, source: { file, line, snippet } } of indexedRoutes.values()) {
+    if (factory === "createHashRouter" || factory === "createMemoryRouter") continue;
+    const address = (basename && basename !== "/" ? basename.replace(/\/$/, "") : "") + path;
+    const requiresAuth = entries.some(({ node }) => {
+      const tag = ts.isJsxElement(node) ? node.openingElement.tagName : ts.isJsxSelfClosingElement(node) ? node.tagName : node;
+      if (/^(?:Require(?:Auth|Login|Session)|Protected(?:Route|Layout)|(?:Auth|Login|Session)Guard|AuthenticatedRoute)$/i.test(tag.getText())) return true;
+      const fn = renderFunction(checker, tag);
+      if (!fn?.body || !projectFile(root, fn.getSourceFile().fileName)) return false;
+      const body = fn.body.getText();
+      return /\b(?:isAuthenticated|isLoggedIn|useAuth|useSession|authStore|AuthContext|currentUser)\b/i.test(body) &&
+        /(?:<Navigate\b|\b(?:redirect|navigate|replace)\s*\(|\b(LoginRequired|SignInRequired)\b)/.test(body) &&
+        /\b(?:login|sign[ -]?in|unauthenticated|auth[ -]?required)\b/i.test(body);
+    });
+    declaredRoutes.set(address, { path: address, evidence: { file, line, quote: snippet.slice(0, 240) }, requiresAuth });
+  }
   const wireframeRoutes = options.wireframes ? Array.from(indexedRoutes.values(),
     ({ path, source: { file, line, snippet } }) => ({ path, evidence: { file, line, quote: snippet.slice(0, 240) } })) : undefined;
-  return { trace, nodes, relations, dependencies, declaredRoutes, wireframeRoutes, navigation: indexSourceNavigation(root, checker, indexedRoutes, byFile) };
+  const routeSources = new Map<string, { declaration: string; components: string[] }>(
+    [...indexedRoutes].map(([path, { entries, source }]) => [path, {
+    declaration: source.file,
+    components: [...new Set(entries.flatMap(({ node }) => {
+      const tag = ts.isJsxElement(node) ? node.openingElement.tagName : ts.isJsxSelfClosingElement(node) ? node.tagName : node;
+      const fn = renderFunction(checker, tag);
+      const file = fn && relative(root, fn.getSourceFile().fileName).replaceAll("\\", "/");
+      return file && localPaths.has(file) ? [file] : [];
+    }))],
+  }]));
+  const routeComponents = new Map<string, Set<string>>();
+  for (const { declaration, components } of routeSources.values()) {
+    const known = routeComponents.get(declaration) ?? new Set<string>();
+    for (const component of components) known.add(component);
+    routeComponents.set(declaration, known);
+  }
+  for (const entry of routeSources.values()) {
+    // 라우터에서 직접 가져오는 공통 provider 등은 각 진입점에 적용한다. 다른 라우트의 독립 화면은 제외한다.
+    const declared = routeComponents.get(entry.declaration);
+    for (const dependency of dependencies.get(entry.declaration) ?? []) {
+      if (!declared?.has(dependency)) entry.components.push(dependency);
+    }
+  }
+  return { trace, nodes, relations, dependencies, declaredRoutes, wireframeRoutes, routeSources,
+    navigation: indexSourceNavigation(root, checker, indexedRoutes, new Map([...byFile].filter(([, source]) => inApp(source)))) };
 }
 
 function reference(item: Evidence) {

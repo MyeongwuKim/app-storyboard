@@ -103,7 +103,10 @@ button, summary { -webkit-tap-highlight-color: transparent; }
 .collapse-board-detail { position: absolute; z-index: 2; right: 48px; top: 16px; width: 27px; height: 25px; }
 .board-detail-panel .detail-header h2 { padding-right: 34px; }
 .react-flow__viewport { isolation: isolate; }
-.board-sections { position: absolute; z-index: -1; pointer-events: none; }
+.board-sections { position: absolute; z-index: -2; pointer-events: none; }
+/* 겹친 지점에서는 연결선의 포인터 영역이 다른 전이의 라벨보다 먼저 선택된다. */
+.react-flow__edgelabel-renderer { z-index: -1; }
+.react-flow .react-flow__edges { z-index: 0; }
 .board-section { position: absolute; border: 1px solid #dcd6ed; border-radius: 14px; background: #fbfaff; padding: 15px 22px; }
 .board-section[data-kind=shared] { border-color: #ccc5f3; background: #f3efff; }
 .board-section[data-kind=external], .board-section[data-kind=unclassified] { border-style: dashed; background: #f6f5fa; }
@@ -115,8 +118,7 @@ button, summary { -webkit-tap-highlight-color: transparent; }
 .candidate-frame { border: 1px dashed #aa8b70; border-radius: 12px; background: #fffaf3; overflow-wrap: anywhere; }
 .candidate-frame[data-active=true] { outline: 3px solid var(--accent); outline-offset: 3px; }
 .candidate-open { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; width: 100%; padding: 14px; text-align: left; border: 0; background: transparent; }
-.candidate-frame .candidate-status, .candidate-reason { color: #664a35; font-size: 12px; }
-.candidate-reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.candidate-frame .candidate-status { color: #664a35; font-size: 12px; }
 .candidate-frame .frame-port { top: 62px !important; }
 .candidate-frame .candidate-status { font-weight: 700; }
 .react-flow .react-flow__controls { box-shadow: 0 3px 10px #24203e1a; border-radius: 9px; overflow: hidden; margin: 22px; }
@@ -176,12 +178,13 @@ button, summary { -webkit-tap-highlight-color: transparent; }
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
-.edge-annotation[data-beside=left] { transform: translate(calc(-100% - 6px), -50%); }
-.edge-annotation[data-beside=right] { transform: translate(6px, -50%); }
+.edge-annotation[data-beside=left] { transform: translate(calc(-100% - 12px), -50%); }
+.edge-annotation[data-beside=right] { transform: translate(12px, -50%); }
 .edge-annotation[data-emphasis=muted] { opacity: .23; }
 .edge-annotation[data-emphasis=selected], .edge-annotation:hover { z-index: 2; opacity: 1; }
 .edge-label {
   display: block;
+  box-sizing: border-box;
   pointer-events: all;
   overflow: hidden;
   text-overflow: ellipsis;

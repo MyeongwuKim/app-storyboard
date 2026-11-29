@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { copyFile, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import ts from "typescript";
 import { indexDataContracts } from "@app-storyboard/core/data-contracts";
@@ -23,6 +23,8 @@ type Options = ReturnType<typeof resolveCaptureOptions>;
 type Attempt = PreviewReport["attempts"][number];
 type Observation = Awaited<ReturnType<Awaited<ReturnType<typeof openPreviewBrowser>>["capture"]>>;
 type Pending = { target: PlannedTarget; report: PreviewReport; plan?: PreviewPlan; observation?: Observation; executionKey?: string; requested?: string[] };
+export type SavedPreview = { directory: string; report: PreviewReport; plan: PreviewPlan };
+type PreviewBatch = { reports: PreviewReport[]; plans: PreviewPlan[] };
 const testSource = /(?:^|\/)(?:tests?|__tests__|fixtures|stories|\.storybook)(?:\/|$)|\.(?:spec|test|stories)\.[^.]+$/i;
 const codeFile = /\.[cm]?[jt]sx?$/;
 const positive = (expect: PreviewPlan["expect"]) => [...expect.visible, ...expect.text].some((value) => value.trim());
@@ -137,8 +139,9 @@ function previewNetwork(root: string, origin: string, plan: PreviewPlan, contrac
 }
 
 /** 소스 그래프에서 독립 프리뷰를 계획하고 브라우저 결과가 실패한 경우에만 다음 계획을 요청한다. */
-export async function renderComponentPreviews(options: Pick<Options, "projectPath" | "outputDirectory" | "viewport" | "readiness" | "privacy">,
-  plan: ProjectPlan, output: string, settings: { jobs: number; attempts: number; limit: number; focus?: string[] }) {
+export async function renderComponentPreviews(options: Pick<Options, "projectPath" | "appDirectory" | "outputDirectory" | "viewport" | "readiness" | "privacy">,
+  plan: ProjectPlan, output: string, settings: { jobs: number; attempts: number; limit: number; focus?: string[] },
+  reuse: ReadonlyMap<string, SavedPreview> = new Map(), checkpoint?: (value: PreviewBatch) => Promise<void>) {
   const focus = new Set(settings.focus);
   const candidates = previewTargets(plan);
   const followUps = new Set(candidates.filter(({ kind }) => kind !== "route").map(({ id }) => id));
@@ -162,17 +165,36 @@ export async function renderComponentPreviews(options: Pick<Options, "projectPat
   const result = () => ({ reports: items.map(({ report }) => report), plans: items.flatMap(({ plan }) => plan ?? []) });
   if (!items.length) return result();
   const active = items.slice(0, settings.limit);
+  let reused = 0;
+  if (reuse.size) await mkdir(join(output, "captures"), { recursive: true });
+  for (const item of active) {
+    const saved = reuse.get(item.target.id);
+    const frame = saved?.report.frame;
+    if (!saved || !frame) continue;
+    try {
+      await Promise.all([frame.capture, frame.fullCapture].flatMap((image) => image ?
+        [copyFile(join(saved.directory, image.file), join(output, image.file))] : []));
+      item.report = saved.report;
+      item.plan = saved.plan;
+      reused++;
+    } catch { /* 캐시 이미지가 지워졌으면 원본 컴포넌트를 렌더한다. */ }
+  }
+  if (reused) console.error(`Reused ${reused} component preview(s).`);
+  if (reused === active.length) return result();
   const activeByTarget = new Map(active.map((item) => [item.target.id, item]));
-  const packages = previewPackages(plan.projectPath);
+  const packages = previewPackages(options.appDirectory);
   if (!packages.includes("react") || !packages.includes("react-dom/client")) {
-    for (const item of active) { item.report.status = "blocked"; record(item, "The project does not provide a browser React renderer."); }
+    for (const item of active.filter(({ report }) => report.status !== "rendered")) {
+      item.report.status = "blocked";
+      record(item, "The project does not provide a browser React renderer.");
+    }
     return result();
   }
   const { sources } = await inventoryProject(plan.projectPath, options.outputDirectory);
   const contents = new Map(sources.map(({ file, content }) => [file.path, content]));
   const parts = new Map(sources.map((source) => [source.file.path, splitSource(source)]));
   const dependencies = new Map(Object.entries(plan.structure?.files ?? {}));
-  const contracts = indexDataContracts(sources.map(({ file, content }) => ({ path: file.path, content })));
+  const contracts = indexDataContracts(sources.map(({ file, content }) => ({ path: file.path, content })), plan.projectPath);
   const symbols = previewSourceIndex(plan.projectPath, contents);
   const known = new Map(plan.targets.map((target) => [target.id, target]));
   const bootstrap = sources.filter(({ file, content }) => codeFile.test(file.path) && !testSource.test(file.path) &&
@@ -201,12 +223,12 @@ App replay expectations may refer to different fixture values or localized strin
 
 Provide real file paths and exact export names (default for a default export). Use startup files as configuration evidence and import the component from its original module, avoiding modules that already call createRoot or hydrateRoot. Props, provider props, store state and query cache use JSON strings. A Context object has kind context and propsJson with a value field. An exported Provider or real layout component has kind provider. Providers are listed outermost first inside the router. Include legitimate theme and locale defaults from source. Add source-grounded stylesheet paths. Router entry is a concrete path plus query, pattern is the matching route pattern, mode is data for useLoaderData and memory for a component that consumes route params. Use mode tree for an original component that already declares its own Routes inside the router. For Zustand seeds use the exported store and existing data fields only. Use synthetic data compatible with the real types. Fill callback names only when a directly mounted component needs a callback prop to display, or mount the real parent to exercise its callback. Seed query data only with the exact key and the shape returned by queryFn. For GraphQL send a full data envelope and include the observed or source-backed same-origin endpoint, null if unknown. Fixtures for GET have raw JSON and null variables. Preserve relationship IDs by reusing exact target IDs. Quote at least one exact source line supplied below for each preview. Return explicit unavailability if the boundary cannot mount independently with the supported inputs.
 `;
-  const entries = previewEntries(plan.projectPath);
+  const entries = previewEntries(options.appDirectory);
   let runtime: Awaited<ReturnType<typeof startProjectServer>> | undefined;
   let browser: Awaited<ReturnType<typeof openPreviewBrowser>> | undefined;
   try {
-    runtime = await startProjectServer(plan.projectPath, [entries.plugin]);
-    browser = await openPreviewBrowser(plan.projectPath, options.viewport, options.readiness, options.privacy);
+    runtime = await startProjectServer(options.appDirectory, [entries.plugin], plan.projectPath);
+    browser = await openPreviewBrowser(plan.projectPath, options.viewport, options.readiness, options.privacy, options.appDirectory);
     await mkdir(join(output, "captures"), { recursive: true });
     for (let pass = 1; pass <= settings.attempts; pass++) {
       const pending = active.filter(({ report }) => report.status === "failed");
@@ -291,7 +313,7 @@ Provide real file paths and exact export names (default for a default export). U
                 item.plan = next;
                 item.report.component = next.component;
                 const network = previewNetwork(plan.projectPath, new URL(runtime!.url).origin, next, contracts, item.observation?.network);
-                const code = renderPreviewModule(next, packages);
+                const code = renderPreviewModule(next, packages, plan.projectPath, options.appDirectory);
                 const executionKey = fingerprint(JSON.stringify([code, network, next.steps, next.expect]));
                 if (item.executionKey === executionKey) {
                   item.report.status = "blocked";
@@ -313,6 +335,7 @@ Provide real file paths and exact export names (default for a default export). U
             for (const item of group) record(item, error instanceof Error ? error.message : "Preview planning failed.");
           }
         }));
+        if (checkpoint) await checkpoint(result());
       }
       console.error(`Component previews rendered: ${active.filter(({ report }) => report.status === "rendered").length}/${active.length}.`);
     }

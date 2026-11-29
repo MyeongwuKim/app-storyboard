@@ -11,7 +11,7 @@ import { openViewer } from "./support/project.mjs";
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../packages/cli/bin/app-storyboard.js", import.meta.url));
 
-test("default analysis draws JSX without starting the target or planning replay", async (t) => {
+test("explicit wireframe analysis draws JSX without starting the target or planning replay", async (t) => {
   const output = fileURLToPath(new URL("../.app-storyboard", import.meta.url));
   await mkdir(output, { recursive: true });
   const root = await mkdtemp(join(output, "wireframe-fixture-"));
@@ -81,7 +81,7 @@ fs.writeFileSync(args[args.indexOf('--output-last-message')+1], JSON.stringify(o
 `,
   };
   for (const [path, content] of Object.entries(files)) await writeFile(join(root, path), content, { mode: path === "agent.cjs" ? 0o755 : 0o644 });
-  const cliResult = await run(process.execPath, [cli, "analyze", "--project", root, "--no-view"], {
+  const cliResult = await run(process.execPath, [cli, "wireframe", "--project", root, "--no-view"], {
     cwd: root, env: { ...process.env, APP_STORYBOARD_CODEX: join(root, "agent.cjs") },
   });
   const result = JSON.parse(await readFile(join(cliResult.stdout.trim(), "result.json"), "utf8"));

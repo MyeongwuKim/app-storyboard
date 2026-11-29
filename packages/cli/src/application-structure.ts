@@ -7,7 +7,8 @@ const testSource = /(^|\/)(tests?|__tests__|fixtures|__fixtures__)(\/|$)/i;
 
 /** 테스트 프리뷰와 동등한 화면을 표시하고, 소스의 기능·동선을 캡처 전에 고정한다. */
 export function compileStructure(plan: ProjectPlan, analysis = indexSourceRelations(plan.projectPath,
-  plan.inventory.files.filter(({ status }) => status !== "excluded").map(({ path }) => path))): ApplicationStructure {
+  plan.inventory.files.filter(({ status, hash }) => status !== "excluded" || hash).map(({ path }) => path)),
+  previous?: ApplicationStructure, affected: ReadonlySet<string> = new Set()): ApplicationStructure {
   const screens: ApplicationStructure["screens"] = Object.create(null);
   const features = new Map<string, ApplicationStructure["features"][number]>();
   const transitions = new Map<string, ApplicationStructure["transitions"][number]>();
@@ -15,10 +16,16 @@ export function compileStructure(plan: ProjectPlan, analysis = indexSourceRelati
   const paths = new Map(plan.targets.filter(({ path, kind }) => path && kind === "route").map(({ path, id }) => [path, id]));
   const duplicates = new Map<string, { id: string; refs: Set<string> }[]>();
   const related = new Set<string>();
+  const oldRelations = new Map(previous?.relations.map((relation) => [relation.id, relation]));
+  const oldNodes = new Map(previous?.nodes.map((node) => [node.id, node]));
   const evidenceKey = ({ file, line, quote }: ProjectPlan["targets"][number]["evidence"][number]) => `${file}:${line}:${quote}`;
 
   for (const target of plan.targets) {
-    const { entryId, relationIds, anchors } = analysis.trace(target);
+    const saved = !affected.has(target.id) && previous?.screens[target.id];
+    const { entryId, relationIds, anchors } = saved ? { ...saved, anchors: saved.relationIds.flatMap((id) => {
+      const relation = oldRelations.get(id);
+      return relation?.kind === "enters" && relation.from === saved.entryId ? [relation.to] : [];
+    }).sort() } : analysis.trace(target);
     const preview = Boolean(target.path && testSource.test(target.path) && target.evidence.length && target.evidence.every(({ file }) => testSource.test(file)));
     const refs = new Set(target.evidence.map(evidenceKey));
     const { visible, text, hidden } = target.expect;
@@ -73,9 +80,9 @@ export function compileStructure(plan: ProjectPlan, analysis = indexSourceRelati
       from = step.targetId;
     }
   }
-  const relations = [...related].flatMap((id) => analysis.relations.get(id) ?? []);
+  const relations = [...related].flatMap((id) => analysis.relations.get(id) ?? oldRelations.get(id) ?? []);
   const nodeIds = new Set([...Object.values(screens).map(({ entryId }) => entryId), ...relations.flatMap(({ from, to }) => [from, to])]);
   return { files: Object.fromEntries(analysis.dependencies), navigation: analysis.navigation.length ? analysis.navigation : undefined,
-    screens, relations, nodes: [...nodeIds].flatMap((id) => analysis.nodes.get(id) ?? []),
+    screens, relations, nodes: [...nodeIds].flatMap((id) => analysis.nodes.get(id) ?? oldNodes.get(id) ?? []),
     features: [...features.values()], transitions: [...transitions.values()] };
 }

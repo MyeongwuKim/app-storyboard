@@ -47,7 +47,8 @@ createRoot(document.getElementById("root")!).render(location.pathname === "/" ? 
   await page.locator(".edge-label").filter({ hasText: "Open search" }).click();
   const details = page.getByLabel("Screen details");
   await details.getByRole("heading", { name: "Search results" }).waitFor();
-  await details.getByRole("button", { name: /View pier/ }).click();
+  await details.getByRole("button", { name: "Information", exact: true }).click();
+  await details.getByRole("region", { name: "Next screens" }).getByRole("button", { name: /View pier/ }).click();
   await details.getByRole("heading", { name: "Pier detail" }).waitFor();
   await details.getByRole("button", { name: "Close screen details" }).click();
   await page.getByRole("button", { name: "Collapse states for /", exact: true }).click();

@@ -2,6 +2,7 @@ import type { XYPosition } from "@xyflow/react";
 
 export type Box = { left: number; top: number; right: number; bottom: number };
 type Segment = { from: XYPosition; to: XYPosition };
+export type EdgeLabel = XYPosition & { maxWidth: number; beside?: "left" | "right" };
 type Heading = "x" | "y";
 type Step = XYPosition & { heading?: Heading; cost: number; estimate: number; previous?: Step };
 
@@ -9,6 +10,7 @@ const samePoint = (a: XYPosition, b: XYPosition) => a.x === b.x && a.y === b.y;
 const distance = (a: XYPosition, b: XYPosition) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 const interior = (a: number, low: number, high: number) => a > low && a < high;
 const overlaps = (a: number, b: number, low: number, high: number) => Math.max(Math.min(a, b), low) < Math.min(Math.max(a, b), high);
+const intersects = (a: Box, b: Box) => overlaps(a.left, a.right, b.left, b.right) && overlaps(a.top, a.bottom, b.top, b.bottom);
 
 export function segments(points: readonly XYPosition[]): Segment[] {
   return points.slice(1).flatMap((to, index) => samePoint(points[index], to) ? [] : [{ from: points[index], to }]);
@@ -110,8 +112,8 @@ function verticalLabel(line: Segment, obstacles: readonly Box[]) {
   const choices = [middle, ...boundaries.slice(1).flatMap((y, index) => y - boundaries[index] >= 20 ? [(boundaries[index] + y) / 2] : [])];
   const options = choices.flatMap((y) => {
     const neighbors = nearby.filter((box) => overlaps(y - 14, y + 14, box.top, box.bottom));
-    const left = Math.min(144, ...neighbors.filter((box) => box.left < x).map((box) => x - box.right - 6));
-    const right = Math.min(144, ...neighbors.filter((box) => box.right > x).map((box) => box.left - x - 6));
+    const left = Math.min(144, ...neighbors.filter((box) => box.left < x).map((box) => x - box.right - 12));
+    const right = Math.min(144, ...neighbors.filter((box) => box.right > x).map((box) => box.left - x - 12));
     const beside = left > right ? "left" as const : "right" as const;
     const maxWidth = Math.max(left, right);
     return { x, y, maxWidth: Math.max(32, maxWidth), beside, score: maxWidth - Math.abs(y - middle) * 0.12 };
@@ -120,7 +122,7 @@ function verticalLabel(line: Segment, obstacles: readonly Box[]) {
 }
 
 /** 수평 구간 위나 세로 경로 옆의 빈 공간에 라벨을 둔다. */
-export function edgeGeometry(points: readonly XYPosition[], obstacles: readonly Box[]) {
+export function edgeGeometry(points: readonly XYPosition[], obstacles: readonly Box[]): { points: XYPosition[]; label?: EdgeLabel } | undefined {
   const unique = points.filter((point, index) => !index || !samePoint(point, points[index - 1]));
   const bends = unique.filter((point, index) => {
     if (!index || index === unique.length - 1) return true;
@@ -138,4 +140,42 @@ export function edgeGeometry(points: readonly XYPosition[], obstacles: readonly 
       maxWidth: Math.max(44, Math.floor(distance(line.from, line.to) - 8)), beside: undefined }
     : verticalLabel(line, obstacles);
   return { points: bends, label };
+}
+
+/** 라벨의 클릭 영역을 다른 라벨·연결선·카드와 겹치지 않는 위치에 예약한다. */
+export function placeEdgeLabel(points: readonly XYPosition[], preferred: EdgeLabel, text: string, obstacles: readonly Box[],
+  taken: Box[], otherPaths: readonly Segment[], keepVisible: boolean) {
+  const width = Math.min(180, 18 + Math.min(24, Array.from(text.trim()).length) * 15);
+  const labels: EdgeLabel[] = [preferred];
+  for (const { from, to } of segments(points).sort((a, b) => distance(b.from, b.to) - distance(a.from, a.to))) {
+    const length = distance(from, to);
+    if (length < 30) continue;
+    for (const ratio of [0.5, 0.25, 0.75, 0.125, 0.875, 0.375, 0.625]) {
+      const x = from.x + (to.x - from.x) * ratio;
+      const y = from.y + (to.y - from.y) * ratio;
+      if (from.y === to.y) {
+        for (const offset of [-24, 24, -36, 36, -48, 48]) labels.push({ x, y: y + offset, maxWidth: length - 8 });
+      } else labels.push({ x, y, maxWidth: width, beside: "right" }, { x, y, maxWidth: width, beside: "left" });
+    }
+  }
+  let fallback: { label: EdgeLabel; box: Box } | undefined;
+  for (const label of labels) {
+    for (const maxWidth of new Set([width, 112, 72, 42].map((size) => Math.min(label.maxWidth, size)))) {
+      const left = label.x + (label.beside === "left" ? -maxWidth - 12 : label.beside === "right" ? 12 : -maxWidth / 2);
+      const box = { left: left - 3, right: left + maxWidth + 3, top: label.y - 16, bottom: label.y + 16 };
+      if (maxWidth < 32 || obstacles.some((card) => intersects(card, box)) || taken.some((item) => intersects(item, box))) continue;
+      const hit = { left: box.left - 5, right: box.right + 5, top: box.top - 5, bottom: box.bottom + 5 };
+      if (otherPaths.some((line) => crossesBox(line, hit))) {
+        if (keepVisible) fallback ??= { label: { ...label, maxWidth }, box };
+        continue;
+      }
+      taken.push(box);
+      return { ...label, maxWidth };
+    }
+  }
+  // 통로가 모두 공유되는 경우에도 검증된 클릭의 라벨은 카드와 다른 라벨을 피해 남긴다.
+  if (fallback) {
+    taken.push(fallback.box);
+    return fallback.label;
+  }
 }

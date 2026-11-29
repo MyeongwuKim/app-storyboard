@@ -22,6 +22,7 @@ export function observeRun(plan: ProjectPlan, run: AnalysisRun) {
     const endpoint = { screenId: screen.id, instanceId: instance.id, stateId: state.id };
     return [{ endpoint, state, targets: endpoints.get(endpointKey(endpoint)) ?? [], initial: instance.initialStateId === state.id }];
   })));
+  const byEndpoint = new Map(frames.map((frame) => [endpointKey(frame.endpoint), frame]));
   function rootOf(id: string) {
     const visited = new Set<string>();
     for (let target = targets.get(id); target && !visited.has(target.id); target = targets.get(target.parentId ?? "")) {
@@ -38,29 +39,44 @@ export function observeRun(plan: ProjectPlan, run: AnalysisRun) {
     const diagnostics = (run.diagnostics ?? []).filter(({ url, code, network }) => URL.parse(url)?.pathname === path &&
       (network || ["scenario-step", "scenario-start-incomplete", "data-dependency"].includes(code ?? "")));
     if (related.length ? related.every(({ state }) => state.access) : !diagnostics.some(({ network }) => network)) return [];
-    const reads = new Map<string, { operation: string; endpoint: string; outcome: string; entry: boolean }>();
+    const reads = new Map<string, { operation: string; endpoint: string; outcome: string; entry: boolean; documentHash?: string; queryKeys?: string[] }>();
     function addReads(network: ScreenNetwork | undefined, entry: boolean) {
       const requests = [...(network?.blocked ?? []).map((item) => ({ ...item, outcome: "blocked" })),
         ...(network?.responses ?? []).map((item) => ({ ...item, outcome: item.collection === "empty" ? "empty" : item.outcome }))];
       for (const request of requests) {
         const url = new URL(request.url);
         if (url.origin !== origin || !/^\/(?![\/\\])/.test(url.pathname)) continue;
-        const operation = request.read === "graphql" ? request.operation : request.read === "http" ? "GET " + url.pathname : undefined;
+        const operation = request.read === "graphql" ? request.operation : request.read === "http" ? request.operation ?? "GET " + url.pathname : undefined;
         if (!operation) continue;
-        const key = JSON.stringify([operation, url.pathname, request.outcome, entry]);
-        reads.set(key, { operation, endpoint: url.pathname, outcome: request.outcome, entry });
+        const key = JSON.stringify([operation, url.pathname, request.outcome, entry, request.documentHash]);
+        reads.set(key, { operation, endpoint: url.pathname, outcome: request.outcome, entry,
+          ...(request.documentHash ? { documentHash: request.documentHash } : {}) });
+        if (request.queryKeys?.length) reads.get(key)!.queryKeys = request.queryKeys;
       }
     }
     for (const { state, initial } of related) addReads(state.network, initial && new URL(state.url).pathname === path);
     for (const { code, network } of diagnostics) addReads(network, code !== "scenario-step" && code !== "data-action");
-    const failures = diagnostics.map(({ message }) => message).slice(0, 12);
+    const failures = [...new Set(diagnostics.map(({ message }) => message.replace(/\x1b\[[\d;]*m/g, "")
+      .split(/\nCall log:/i, 1)[0].replace(/\(\d+\/\d+ frames\)/g, "").trim()))].sort().slice(0, 12);
     const recent = [...related.filter(({ initial }) => initial).slice(0, 2),
       ...related.filter(({ initial }) => !initial).slice(-10)];
     const framesForAgent = recent.map(({ targets, state, initial }) => ({
       targets, initial, path: new URL(state.url).pathname, heading: state.heading, label: state.label,
       readiness: state.readiness, access: state.access, controls: controls(state),
     }));
-    return [{ entry, frames: related, observations: { frames: framesForAgent, reads: [...reads.values()], failures } }];
+    const fromEndpoints = new Set(related.map(({ endpoint }) => endpointKey(endpoint)));
+    const clicks = (run.transitions ?? []).flatMap((transition) => {
+      const from = endpointKey(transition.from);
+      if (transition.trigger === "direct-url" || !fromEndpoints.has(from)) return [];
+      const start = byEndpoint.get(from);
+      const destination = byEndpoint.get(endpointKey(transition.to));
+      if (!start || !destination) return [];
+      const element = start.state.elements?.find(({ id }) => id === transition.elementId);
+      return [{ from: start.targets, to: destination.targets, label: transition.label, transitionId: transition.transitionId,
+        path: new URL(destination.state.url).pathname, heading: destination.state.heading, detail: transition.dataEvent === "detail",
+        selector: element?.sourceSelector, source: element?.source, handler: element?.handler }];
+    }).slice(-24);
+    return [{ entry, frames: related, observations: { frames: framesForAgent, reads: [...reads.values()], failures, clicks } }];
   });
 }
 

@@ -14,10 +14,26 @@ import { groupParts, splitSource, verifyEvidence } from "./source-batches.js";
 import type { SourcePart } from "./source-batches.js";
 import { compileStructure } from "./application-structure.js";
 import { executableScenario, prepareTransitionGraph } from "./transition-plan.js";
+import { analysisEngineIdentity, countAnalysis } from "./analysis-cache.js";
+import type { AnalysisCache } from "./analysis-cache.js";
+import { affectedTargets, sourceImpact } from "./source-impact.js";
+import { scopeFrontend } from "./frontend.js";
+import { scenarioExecutionKey } from "./runtime-work.js";
+import { modelInput } from "./private-input.js";
 
 const exec = promisify(execFile);
 const skillFile = new URL("../skills/storyboard-discovery/SKILL.md", import.meta.url);
 export const discoveryInstructions = () => readFile(skillFile, "utf8");
+export const legacyDiscoverySkill = (skill: string) => skill.split("\n## CLI execution\n")[0].trimEnd() + "\n";
+export const fileReviewInstructions = (skill: string) => skill.split("\n## Cross-file integration")[0].trimEnd() + "\n";
+
+/** 엔진 갱신 후에도 같은 파일 검토 지침으로 얻은 인용은 현재 해시와 원문을 대조해 재사용한다. */
+export function compatibleFileReviews(plan: ProjectPlan, skill: string) {
+  const review = fileReviewInstructions(skill);
+  const { skillHash, reviewSkillHash } = plan.inventory;
+  return skillHash === fingerprint(skill) || skillHash === fingerprint(legacyDiscoverySkill(skill)) ||
+    [fingerprint(review), fingerprint(review.replace("\n## Runtime plan\n\n", ""))].includes(reviewSkillHash ?? skillHash);
+}
 
 /** 신뢰할 수 없는 소스를 프롬프트 데이터로 전달하고, 대상과 떨어진 빈 디렉터리에서 구조화 응답을 받는다. */
 export async function askCodex(mode: Parameters<typeof agentOutputSchema>[0], skill: string, input: unknown, planning = false, sourceOnly = false) {
@@ -28,6 +44,7 @@ export async function askCodex(mode: Parameters<typeof agentOutputSchema>[0], sk
     await writeFile(schema, JSON.stringify(agentOutputSchema(mode)));
     const args = ["exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
       "--sandbox", "read-only", "--cd", work, "--output-schema", schema, "--output-last-message", output, "-"];
+    countAnalysis("call");
     const call = exec(process.env.APP_STORYBOARD_CODEX || "codex", args, { timeout: 180_000, maxBuffer: 24 * 1024 * 1024 });
     call.child.stdin?.on("error", () => undefined);
     const instructions = sourceOnly && mode === "discover"
@@ -46,7 +63,7 @@ export async function askCodex(mode: Parameters<typeof agentOutputSchema>[0], sk
       : mode === "discover"
       ? "\n\nReview every supplied source or part before proposing targets. Copy files[].path (the review key) into the review's path and files[].sourcePath (the real filename) into evidence.file. Each review needs one exact quoted substring of a numbered source line and a short file-specific finding. Keep findings concise."
       : "\n\nUse valid Playwright locator syntax (role=button[name=\"Label\"], with no exact attribute). If only one assertion failed, retain the other distinctive assertions of the destination and adjust the failed assertion with source or runtime evidence. Preserve the target and keep a positive destination condition. For missing sessions, SDKs, fixtures or unsupported controls, omit the replacement unless the source supports a safe alternative.";
-    call.child.stdin?.end(`${skill}${instructions}\n\nMode: ${mode}\nInput data:\n${JSON.stringify(input)}`);
+    call.child.stdin?.end(`${skill}${instructions}\n\nMode: ${mode}\nInput data:\n${modelInput(input)}`);
     try {
       await call;
     } catch (error) {
@@ -105,19 +122,29 @@ function flowSources(batch: PlannedTarget[], known: ReadonlyMap<string, PlannedT
 
 /** 한 진입점의 JSX와 내부 의존성을 따라가며 관련 원문을 우선 제공한다. */
 export function integrationSources(entry: PlannedTarget[], parts: ReadonlyMap<string, SourcePart[]>,
-  dependencies: ReadonlyMap<string, string[]>, additional: readonly string[] = [], maxBytes = 125_000) {
+  dependencies: ReadonlyMap<string, string[]>, additional: readonly string[] = [], maxBytes = 125_000,
+  routes?: ReturnType<typeof indexSourceRelations>["routeSources"]) {
   const excerpts = flowSources(entry, new Map(), parts);
   const stem = (path: string) => path.split("/").at(-1)!.replace(/\.[^.]+$/, "");
   const jsxNames = (text: string) => [...text.matchAll(/<([A-Z][\w$]*)\b/g)].map((match) => match[1]);
-  const isRouter = (path: string) => /(?:\/router\/|\bAppRouter\.)/.test(path);
+  const boundaries = new Map<string, Set<string>>();
+  for (const target of entry) {
+    const route = target.path && routes?.get(target.path);
+    if (!route) continue;
+    const components = boundaries.get(route.declaration) ?? new Set<string>();
+    for (const component of route.components) if (component !== route.declaration) components.add(component);
+    boundaries.set(route.declaration, components);
+  }
+  const isRouter = (path: string) => boundaries.has(path) || /(?:\/router\/|\bAppRouter\.)/.test(path);
   const words = new Set(entry.flatMap(({ evidence }) => evidence.flatMap(({ file, line }) =>
-    (parts.get(file) ?? []).flatMap((part) => part.lines.filter((value) => Math.abs(value.line - line) <= 4)
+    (parts.get(file) ?? []).flatMap((part) => part.lines.filter((value) => Math.abs(value.line - line) <= (boundaries.has(file) ? 0 : 4))
       .flatMap(({ text }) => jsxNames(text))))));
   const named = [...parts.keys()].filter((path) => words.has(stem(path)));
   const excerptsByPath = new Map(excerpts.map((part) => [part.path, part]));
   const files = new Map<string, SourcePart>();
   const entryFiles = excerpts.map(({ path }) => path);
-  const queue = [...new Set([...entryFiles.filter(isRouter), ...named, ...entryFiles, ...additional])]
+  const scoped = [...boundaries.values()].flatMap((components) => [...components]);
+  const queue = [...new Set([...entryFiles.filter(isRouter), ...named, ...scoped, ...entryFiles, ...additional])]
     .filter((path) => parts.has(path)).map((path) => ({ path, depth: 0 }));
   const seen = new Set<string>();
   let remaining = maxBytes;
@@ -143,7 +170,7 @@ export function integrationSources(entry: PlannedTarget[], parts: ReadonlyMap<st
       if (depth <= 1) queue.unshift(...pending);
       else queue.push(...pending);
       queue.push(...dependency.filter((file) => !essential.includes(file)).map((file) => ({ path: file, depth: depth + 1 })));
-    } else if (!named.length) {
+    } else if (!boundaries.has(path) && !named.length) {
       queue.push(...linked.map((file) => ({ path: file, depth: depth + 1 })));
     }
     const size = parts.get(path)?.reduce((total, part) => total + part.bytes, 0) ?? 0;
@@ -207,6 +234,11 @@ type DiscoveryOptions = {
   jobs: number;
   maxBatches?: number;
   resume?: ProjectPlan;
+  cached?: ProjectPlan;
+  legacy?: ProjectPlan;
+  cache?: AnalysisCache;
+  appDirectory?: string;
+  inventory?: Awaited<ReturnType<typeof inventoryProject>>;
   focus?: string[];
   runtimeFeedback?: boolean;
   sourceOnly?: boolean;
@@ -218,19 +250,33 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
   const root = await realpath(projectPath);
   const skill = await readFile(skillFile, "utf8");
   const skillHash = fingerprint(skill);
-  const reviewSkill = skill.split("\n## Cross-file integration")[0].trimEnd() + "\n";
-  const wireframeSkill = skill.split("\n## Runtime plan")[0] + "\n\n## Source wireframes" + skill.split("\n## Source wireframes")[1];
-  const reviewSkillHash = fingerprint(reviewSkill);
-  const inventory = await inventoryProject(root, outputDirectory);
+  const reviewSkill = fileReviewInstructions(skill);
+  const sourceSkill = legacyDiscoverySkill(skill);
+  const wireframeSkill = sourceSkill.split("\n## Runtime plan")[0] + "\n\n## Source wireframes" + sourceSkill.split("\n## Source wireframes")[1];
+  const reviewSkillHash = fingerprint(options.sourceOnly ? wireframeSkill : reviewSkill);
+  const engine = options.cache?.engine ?? await analysisEngineIdentity();
+  const inventory = options.inventory ?? await inventoryProject(root, outputDirectory);
   if (options.resume && options.resume.projectPath !== root) throw new Error("The discovery checkpoint belongs to a different project.");
-  const cachedSkill = options.resume?.inventory;
-  const reviewHash = cachedSkill?.reviewSkillHash ?? cachedSkill?.skillHash;
-  // 런타임 절차의 제목만 추가된 기존 계획에서도 원문으로 검증한 파일 검토를 이어간다.
-  const previous = cachedSkill && (cachedSkill.skillHash === skillHash || reviewHash === reviewSkillHash ||
-    reviewHash === fingerprint(reviewSkill.replace("\n## Runtime plan\n\n", ""))) ? options.resume : undefined;
+  const legacy = options.legacy && options.legacy.projectPath === root && !options.legacy.inventory.engine &&
+    options.legacy.inventory.skillHash === fingerprint(legacyDiscoverySkill(skill)) ? options.legacy : undefined;
+  const candidate = options.resume ?? options.cached ?? legacy;
+  const previous = candidate && (options.sourceOnly ? candidate.inventory.reviewSkillHash === reviewSkillHash :
+    compatibleFileReviews(candidate, skill)) ? candidate : undefined;
   const oldFiles = new Map(previous?.inventory.files.map((file) => [file.path, file]));
   const partsByFile = new Map(inventory.sources.map((source) => [source.file.path, splitSource(source)]));
-  const sourceIndex = indexSourceRelations(root, inventory.sources.map(({ file }) => file.path), { wireframes: options.sourceOnly });
+  const sourceIndex = indexSourceRelations(root, inventory.files.filter(({ status, hash }) => status !== "excluded" || hash).map(({ path }) => path),
+    { wireframes: options.sourceOnly, appDirectory: options.appDirectory });
+  const dependencies = Object.fromEntries(sourceIndex.dependencies);
+  const baseline = [options.resume, options.cached].find((plan) => plan?.inventory.engine === engine &&
+    plan.inventory.skillHash === skillHash && plan.structure &&
+    (plan.inventory.analysisMode ?? (plan.structure.relationshipAnalysis?.evidence ? "source" : "runtime")) ===
+      (options.sourceOnly ? "source" : "runtime")) ?? legacy;
+  const comparable = previous && !previous.inventory.engine ? inventory.files.filter(({ status }) => status !== "excluded") : inventory.files;
+  const impact = baseline && sourceImpact(baseline.inventory.files, comparable, baseline.structure?.files, dependencies);
+  const dirty = baseline && impact ? affectedTargets(baseline.targets, baseline.structure, impact, sourceIndex.routeSources) : new Set<string>();
+  const changed = previous ? sourceImpact(previous.inventory.files, comparable).changed : new Set<string>();
+  const integrationTargets = new Set(baseline?.inventory.integrationTargets ?? []);
+  if (impact) console.error(`Source changes: ${impact.added.length} added, ${impact.modified.length} modified, ${impact.removed.length} removed.`);
   const parts = [...partsByFile.values()].flat();
   const targets = new Map<string, PlannedTarget>();
   const scenarios = new Map<string, PlannedScenario>();
@@ -255,11 +301,14 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
     return partsByFile.get(item.file)?.map(({ lines }) => verifyEvidence(item, lines)).find(Boolean);
   }
   for (const target of previous?.targets ?? []) {
+    if (target.evidence.some(({ file }) => changed.has(file)) || integrationTargets.has(target.id) && dirty.has(target.id)) continue;
     const evidence = target.evidence.flatMap((item) => currentEvidence(item) ?? []);
     if (evidence.length && evidence.length === target.evidence.length) targets.set(target.id, { ...target, evidence });
   }
   for (const scenario of options.sourceOnly ? [] : previous?.scenarios ?? []) {
-    if (executableScenario(scenario, targets)) scenarios.set(scenario.id, scenario);
+    const entry = baseline?.targets.find(({ path, kind }) => kind === "route" && path === scenario.startUrl);
+    if ((!entry || !dirty.has(entry.id)) && !scenario.steps.some(({ targetId }) => dirty.has(targetId)) &&
+        executableScenario(scenario, targets)) scenarios.set(scenario.id, scenario);
   }
   for (const fixture of options.sourceOnly ? [] : previous?.fixtures ?? []) {
     const source = currentEvidence(fixture.source);
@@ -275,7 +324,8 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
         Object.assign(file, { status: "analyzed", reason: undefined, summary: reviews[0].summary, evidence: reviews[0].evidence });
       }
     }
-    return { schemaVersion: 1, projectPath: root, app, inventory: { skillHash, reviewSkillHash, fingerprint: inventory.fingerprint, files: inventory.files },
+    return { schemaVersion: 1, projectPath: root, app, inventory: { skillHash, reviewSkillHash, fingerprint: inventory.fingerprint, files: inventory.files,
+      engine, integrationTargets: [...integrationTargets].filter((id) => targets.has(id)), analysisMode: options.sourceOnly ? "source" : "runtime" },
       targets: [...targets.values()], scenarios: [...scenarios.values()].filter((scenario) => executableScenario(scenario, targets)),
       fixtures: [...fixtures.values()].filter(({ targetId }) => targets.has(targetId)), diagnostics: [...diagnostics] };
   }
@@ -312,13 +362,24 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
   }
 
   if (!parts.length) diagnostics.push("No eligible source files were found.");
-  await options.checkpoint(snapshot());
+  async function checkpointFileReviews() {
+    const next = snapshot();
+    // 관계 통합이 끝난 항목은 파일 검토를 다시 시작하는 동안에도 다음 실행에서 복원할 수 있게 보관한다.
+    if (baseline?.structure && baseline.inventory.fingerprint === next.inventory.fingerprint) {
+      next.structure = baseline.structure;
+      next.journeys = baseline.journeys;
+    }
+    await options.checkpoint(next);
+  }
+  await checkpointFileReviews();
   const reused = inventory.files.filter(({ status }) => status === "analyzed").length;
   if (reused) console.error(`Reused verified reviews for ${reused} unchanged files.`);
   const filePaths = inventory.sources.map(({ file }) => file.path);
   let submitted = 0;
   let stop = false;
-  const ceilings = [30, 10, 4];
+  // 시간 제한에 걸린 파일 묶음은 더 작게 나눠 같은 요청을 반복하지 않는다.
+  const ceilings = previous?.diagnostics.some((message) => message.includes("Codex exceeded the discovery time limit.")) ?
+    [2, 1] : [30, 10, 4, 1];
   const budget = options.maxBatches ?? Infinity;
   for (const [round, maxFiles] of ceilings.entries()) {
     const groups = groupParts(parts.filter((part) => !part.review), maxFiles).slice(0, budget - submitted);
@@ -326,6 +387,7 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
       const wave = groups.slice(index, index + options.jobs);
       const knownTargets = [...targets.values()].slice(0, 100).map(({ id, path, title }) => ({ id, path, title }));
       const results = await Promise.allSettled(wave.map((batch, offset) => {
+        countAnalysis("batch", batch.map(({ path }) => path));
         console.error(`Discovering source batch ${index + offset + 1}/${groups.length} (pass ${round + 1}, ${batch.length} source parts).`);
         return askCodex("discover", options.sourceOnly ? wireframeSkill : reviewSkill,
           { project: app, inventory: filePaths.slice(0, 600), knownTargets,
@@ -346,8 +408,7 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
         if (/^Codex (executable|rejected|authentication)/.test(detail)) stop = true;
       }
       submitted += wave.length;
-      const plan = snapshot();
-      await options.checkpoint(plan);
+      await checkpointFileReviews();
       const analyzed = inventory.files.filter(({ status }) => status === "analyzed").length;
       console.error(`Verified ${analyzed}/${filePaths.length} readable source files.`);
     }
@@ -394,6 +455,12 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
       await options.checkpoint(snapshot());
     }
   }
+  if (options.appDirectory && options.appDirectory !== root) {
+    const selected = scopeFrontend(snapshot(), options.appDirectory);
+    const scoped = new Set(selected.targets.map(({ id }) => id));
+    for (const id of targets.keys()) if (!scoped.has(id)) targets.delete(id);
+    for (const [id, scenario] of scenarios) if (!selected.scenarios.includes(scenario)) scenarios.delete(id);
+  }
   const current = snapshot();
   const verifiedJourneys = (journeys: NonNullable<ProjectPlan["journeys"]>) => journeys.flatMap((journey) => {
     const steps = journey.steps.flatMap((step) => {
@@ -407,42 +474,65 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
   const routeEntries = new Map<string, PlannedTarget>();
   for (const declaration of sourceIndex.wireframeRoutes ?? sourceIndex.declaredRoutes.values()) {
     const { path, evidence } = declaration;
+    const requiresAuth = !options.sourceOnly && sourceIndex.declaredRoutes.get(path)?.requiresAuth === true;
     const match = current.targets.find((target) => coversDeclaredRoute(target, declaration));
     if (match) {
-      if (options.sourceOnly) {
-        const entry = match.evidence.some((item) => item.file === evidence.file && item.line === evidence.line) ? match :
-          { ...match, evidence: [...match.evidence, evidence] };
-        targets.set(entry.id, entry);
-        routeEntries.set(entry.id, entry);
-      }
+      const entry = { ...match, requiresAuth: match.requiresAuth || requiresAuth,
+        evidence: match.evidence.some((item) => item.file === evidence.file && item.line === evidence.line)
+          ? match.evidence : [...match.evidence, evidence] };
+      targets.set(entry.id, entry);
+      routeEntries.set(entry.id, entry);
       continue;
     }
     const id = `declared-route:${path}`;
-    const entry: PlannedTarget = { id, title: path, kind: "route", path, parentId: null, group: null, requiresAuth: false,
+    const entry: PlannedTarget = { id, title: path, kind: "route", path, parentId: null, group: null, requiresAuth,
       preconditions: ["The route declaration was found. Its rendered entry and readiness conditions are unresolved."],
       expect: { visible: [], hidden: [], text: [] }, evidence: [evidence] };
     targets.set(id, entry);
     routeEntries.set(id, entry);
   }
-  const entries = options.sourceOnly && routeEntries.size ? [...routeEntries.values()] : [...targets.values()].filter(({ kind }) => kind === "route");
+  const entries = options.sourceOnly && routeEntries.size ? [...routeEntries.values()] : [...new Map(
+    [...routeEntries.values(), ...targets.values()].filter(({ kind }) => kind === "route")
+      .map((entry) => [entry.path ?? entry.id, routeEntries.get(entry.id) ?? [...routeEntries.values()].find(({ path }) => path === entry.path) ?? entry])).values()];
   const assigned = entries.length ? entries : [...targets.values()].filter(({ parentId, kind }) => !parentId && kind !== "component");
   const requested = new Set(options.focus?.map((value) => value.toLowerCase()));
   const priorityTabs = sourceIndex.navigation.filter(({ path, label }) =>
     !requested.size || requested.has(path.toLowerCase()) || requested.has(label.toLowerCase()));
   const focus = new Set([...options.focus ?? [], ...priorityTabs.map(({ path }) => path)]);
-  const focused = assigned.filter(({ id, path }) => focus.has(id) || Boolean(path && focus.has(path)));
-  const rest = assigned.filter((entry) => !focused.includes(entry));
+  const relationshipEvidence: Record<string, PlannedTarget["evidence"][number]> = Object.create(null);
+  const reviewedRelationships = new Set<string>();
+  const savedRelationships = baseline?.structure?.relationshipAnalysis;
+  const owners = new Set(assigned.map(({ id }) => id));
+  for (const id of savedRelationships?.reviewed ?? []) {
+    if (!owners.has(id) || dirty.has(id)) continue;
+    const evidence = savedRelationships?.evidence?.[id];
+    const proof = evidence && currentEvidence(evidence);
+    if (options.sourceOnly && !proof) continue;
+    if (legacy && !options.sourceOnly && !baseline?.structure?.transitions.some((edge) => edge.from === id && edge.replay?.length)) continue;
+    if (proof) relationshipEvidence[id] = proof;
+    reviewedRelationships.add(id);
+  }
+  const needsIntegration = assigned.filter(({ id }) => !reviewedRelationships.has(id));
+  const focused = needsIntegration.filter(({ id, path }) => focus.has(id) || Boolean(path && focus.has(path)));
+  const rest = needsIntegration.filter((entry) => !focused.includes(entry));
   const scopes = [...focused.map((entry) => [entry])];
   const scopeSize = options.sourceOnly ? 2 : 3;
   for (let index = 0; index < rest.length; index += scopeSize) scopes.push(rest.slice(index, index + scopeSize));
   const integrated: IntegrationDraft["transitions"] = [];
-  const reviewedRelationships = new Set<string>();
-  const relationshipEvidence: Record<string, PlannedTarget["evidence"][number]> = Object.create(null);
+  const savedTransitions = baseline?.structure?.transitions.filter((edge) => edge.role !== "hierarchy" &&
+    targets.has(edge.from) && targets.has(edge.to) && !dirty.has(edge.from) &&
+    ![...edge.evidence ?? [], ...edge.flow?.map(({ evidence }) => evidence) ?? []]
+      .some((evidence) => impact?.changed.has(evidence.file) || !currentEvidence(evidence))) ?? [];
+  function rememberIntegration<T>(mode: "source-integrate" | "integrate", instructions: string, input: unknown,
+    parse: (value: unknown) => T, reusable: (value: T) => boolean) {
+    const ask = async () => parse(await askCodex(mode, instructions, input));
+    return options.cache?.remembered(JSON.stringify([mode, instructions, input]), parse, ask, reusable) ?? ask();
+  }
   const unresolvedScopes: { scope: PlannedTarget[]; files: SourcePart[]; pending: IntegrationDraft["transitions"] }[] = [];
   let contracts: ReturnType<typeof indexDataContracts> | undefined;
   function integrationInput(scope: PlannedTarget[], files: SourcePart[], unresolved = [] as IntegrationDraft["transitions"]) {
     const ids = new Set(scope.map(({ id }) => id));
-    contracts ??= indexDataContracts(inventory.sources.map(({ file, content }) => ({ path: file.path, content })));
+    contracts ??= indexDataContracts(inventory.sources.map(({ file, content }) => ({ path: file.path, content })), root);
     const documents = new Set(files.flatMap(({ lines }) => lines.flatMap(({ text }) =>
       [...text.matchAll(/\b\w+Document\b/g)].map((match) => match[0]))));
     const paths = new Set(files.map(({ path }) => path));
@@ -456,6 +546,30 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
       files: files.map(({ path, lines }) => ({ path, content: lines.map(({ line, text }) => `${line}\t${text}`).join("\n") })),
     };
   }
+  /** 파일 검토와 지금까지 검증한 관계를 함께 기록해 남은 진입점만 재개할 수 있게 한다. */
+  function relationshipCheckpoint() {
+    let result = snapshot();
+    if (pending) result.diagnostics.push(`Partial source analysis: ${pending} file(s) remain unverified.`);
+    if (result.scenarios.length < scenarios.size) result.diagnostics.push("Some scenario steps could not be linked to sourced targets or verified with a positive UI condition.");
+    result.journeys = [...new Map(journeys.map((journey) => [journey.name.trim().toLowerCase(), journey])).values()];
+    const originalTargets = new Map(baseline?.targets.map((target) => [target.id, target]));
+    const retrace = new Set(dirty);
+    for (const target of result.targets) if (JSON.stringify(target) !== JSON.stringify(originalTargets.get(target.id))) retrace.add(target.id);
+    result.structure = compileStructure(result, sourceIndex, baseline?.structure, retrace);
+    const live = new Set(result.targets.map(({ id }) => id));
+    const liveEdges = new Set(savedTransitions.map(({ id }) => id));
+    result.structure.transitions.push(...savedTransitions.map((edge) => ({ ...edge,
+      replay: edge.replay?.filter((replay) => (!replay.dataTargetId || live.has(replay.dataTargetId)) &&
+        replay.steps.every(({ targetId, transitionId }) => live.has(targetId) && !dirty.has(targetId) && (!transitionId || liveEdges.has(transitionId)))) })));
+    const pendingRelationships = assigned.map(({ id }) => id).filter((id) => !reviewedRelationships.has(id));
+    if (pendingRelationships.length) result.diagnostics.push(`Cross-file relationship analysis is pending for ${pendingRelationships.length} entries.`);
+    result = prepareTransitionGraph(result, { integrated, prepared: true, analysis: {
+      status: !pending && !pendingRelationships.length && assigned.length ? "complete" : reviewedRelationships.size ? "partial" : "pending",
+      reviewed: [...reviewedRelationships], pending: pendingRelationships,
+      evidence: options.sourceOnly ? relationshipEvidence : undefined,
+    } });
+    return result;
+  }
   if ((!pending || options.runtimeFeedback || options.sourceOnly) && !stop && submitted < budget) {
     const selected = scopes.slice(0, budget - submitted);
     for (let index = 0; index < selected.length; index += options.jobs) {
@@ -465,12 +579,15 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
         const ids = new Set(scope.map(({ id }) => id));
         const related = [...targets.values()].filter(({ parentId }) => parentId && ids.has(parentId));
         if (options.sourceOnly) {
-          const files = integrationSources([...scope, ...related.slice(0, 5)], partsByFile, sourceIndex.dependencies, [], 42_000);
-          const draft = sourceIntegrationDraftSchema.parse(await askCodex("source-integrate", wireframeSkill, {
+          const files = integrationSources([...scope, ...related.slice(0, 5)], partsByFile, sourceIndex.dependencies, [], 42_000, sourceIndex.routeSources);
+          const input = {
             entries: scope.map(({ id, path, title, evidence }) => ({ id, path, title, evidence })),
             knownTargets: [...targets.values()].map(({ id, path, title, parentId }) => ({ id, path, title, parentId })),
             files: files.map(({ path, lines }) => ({ path, content: lines.map(({ line, text }) => `${line}\t${text}`).join("\n") })),
-          }));
+          };
+          const draft = await rememberIntegration("source-integrate", wireframeSkill, input, sourceIntegrationDraftSchema.parse,
+            (value) => scope.every(({ id }) => value.reviewed.some((review) => review.id === id &&
+              files.some(({ path, lines }) => path === review.evidence.file && verifyEvidence(review.evidence, lines)))));
           const numbered = new Map(files.map(({ path, lines }) => [path, lines]));
           const proof = draft.reviewed.flatMap(({ id, evidence }) => {
             const entry = scope.find((target) => target.id === id);
@@ -483,8 +600,9 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
           return { answer, files, scope, proof };
         }
         const files = integrationSources([...scope, ...related.slice(0, 10)], partsByFile, sourceIndex.dependencies,
-          [], scope.length === 1 ? 100_000 : undefined);
-        const answer = integrationDraftSchema.parse(await askCodex("integrate", skill, integrationInput(scope, files)));
+          [], scope.length === 1 ? 100_000 : undefined, sourceIndex.routeSources);
+        const answer = await rememberIntegration("integrate", skill, integrationInput(scope, files), integrationDraftSchema.parse,
+          (value) => scope.every(({ id }) => value.reviewed.includes(id)));
         return { answer, files, scope, proof: [] };
       }));
       for (const response of answers) {
@@ -494,7 +612,9 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
           continue;
         }
         const { answer, files, scope, proof } = response.value;
+        const added = answer.targets.filter(({ id }) => !targets.has(id)).map(({ id }) => id);
         const accepted = acceptIntegration(answer, files, scope, targets);
+        for (const id of added) if (targets.has(id)) integrationTargets.add(id);
         integrated.push(...accepted.transitions);
         for (const id of accepted.reviewed) reviewedRelationships.add(id);
         for (const { id, evidence } of proof) {
@@ -506,6 +626,7 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
         if (!options.sourceOnly && unresolved.length) unresolvedScopes.push({ scope, files, pending: unresolved });
       }
       submitted += wave.length;
+      await options.checkpoint(relationshipCheckpoint());
     }
   }
   const refinements = options.runtimeFeedback ? [] : unresolvedScopes.slice(0, budget - submitted);
@@ -569,18 +690,7 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
       }
     }
   }
-  let result = snapshot();
-  if (pending) result.diagnostics.push(`Partial source analysis: ${pending} file(s) remain unverified.`);
-  if (result.scenarios.length < scenarios.size) result.diagnostics.push("Some scenario steps could not be linked to sourced targets or verified with a positive UI condition.");
-  result.journeys = [...new Map(journeys.map((journey) => [journey.name.trim().toLowerCase(), journey])).values()];
-  result.structure = compileStructure(result, sourceIndex);
-  const pendingRelationships = assigned.map(({ id }) => id).filter((id) => !reviewedRelationships.has(id));
-  if (pendingRelationships.length) result.diagnostics.push(`Cross-file relationship analysis is pending for ${pendingRelationships.length} entries.`);
-  result = prepareTransitionGraph(result, { integrated, analysis: {
-    status: !pending && !pendingRelationships.length && assigned.length ? "complete" : reviewedRelationships.size ? "partial" : "pending",
-    reviewed: [...reviewedRelationships], pending: pendingRelationships,
-    evidence: options.sourceOnly ? relationshipEvidence : undefined,
-  } });
+  const result = relationshipCheckpoint();
   const choices = verifiedOverview(result, previous?.structure?.overview);
   if (choices && (choices.features.length || choices.milestones?.length) && resumingJourneys) result.structure!.overview = choices;
   else if (!options.sourceOnly && result.journeys?.length && !stop && submitted < budget) {
@@ -635,6 +745,6 @@ export async function repairScenarios(plan: ProjectPlan, failures: { scenario: P
     const previous = attempted.get(scenario.id);
     return previous && scenario.startUrl === previous.startUrl && scenario.requiresAuth === previous.requiresAuth &&
       scenario.steps.length === previous.steps.length && scenario.steps.every((step, index) => step.targetId === previous.steps[index].targetId) &&
-      executableScenario(scenario, targets) && JSON.stringify(scenario) !== JSON.stringify(previous);
+      executableScenario(scenario, targets) && scenarioExecutionKey(scenario) !== scenarioExecutionKey(previous);
   });
 }

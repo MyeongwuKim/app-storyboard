@@ -3,7 +3,8 @@ import { relative, resolve } from "node:path";
 import { matchRoutes } from "react-router";
 import type { RouteObject } from "react-router";
 import ts from "typescript";
-import { projectFile } from "./project-code.js";
+import { createProjectCode, projectFile } from "./project-code.js";
+import { indexWireframeRoutes } from "./wireframe-routes.js";
 
 type RouteRecord = RouteObject & { pattern: string; children?: RouteRecord[]; declaration: string };
 type RouteMatch =
@@ -105,6 +106,15 @@ export async function createBrowserRouterAdapter(root: string) {
       ts.forEachChild(node, visit);
     }
     visit(source);
+  }
+  if (sources.length && !basenames.size && !unknownBasename) {
+    const code = createProjectCode(root, sources.map(({ fileName }) => relative(root, fileName)));
+    const indexed = indexWireframeRoutes(root, code.checker, code.sources);
+    for (const { path, factory, basename, source } of indexed.values()) {
+      if (factory !== "createBrowserRouter" || !basename) continue;
+      basenames.add(basename);
+      routes.push({ path, pattern: path, declaration: `${source.file}:${source.line}:${source.column}:${path}` });
+    }
   }
 
   return {

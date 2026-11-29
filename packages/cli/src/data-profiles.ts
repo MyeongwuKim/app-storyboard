@@ -1,4 +1,5 @@
 import { fixturePointer, validateResponseTypes } from "@app-storyboard/core/data-contracts";
+import { materializeHttpRead } from "@app-storyboard/core/http-read";
 import type { DataProfile } from "@app-storyboard/core/plan";
 import { networkSettingsSchema } from "@app-storyboard/core/result";
 import type { NetworkSettings } from "@app-storyboard/core/result";
@@ -21,7 +22,8 @@ export function compileDataProfiles(projectPath: string, profiles: DataProfile[]
       const fixtures = profile.fixtures.map((fixture) => {
         const contract = profile.contracts.find(({ operation }) => operation === fixture.operation);
         if (!contract || fixture.json.length > 100_000 || (fixture.variables?.length ?? 0) > 10_000 ||
-            !/^[\w]+$/.test(contract.responseType) || !/^[\w./-]+$/.test(contract.responseFile) ||
+            (contract.responseAnchor ? !contract.responseType.trim() || contract.responseType.length > 18_000 : !/^[\w]+$/.test(contract.responseType)) ||
+            !/^[\w./-]+$/.test(contract.responseFile) ||
             contract.responseFile.startsWith("/") || contract.responseFile.split("/").includes("..")) {
           throw new Error("Missing or invalid source contract for " + fixture.operation + ".");
         }
@@ -30,12 +32,13 @@ export function compileDataProfiles(projectPath: string, profiles: DataProfile[]
         if (variables !== undefined && (!variables || typeof variables !== "object" || Array.isArray(variables))) {
           throw new Error("GraphQL fixture variables must be a JSON object.");
         }
-        if (contract.get && variables !== undefined) throw new Error("HTTP GET rules use the exact source URL.");
+        const address = contract.get && materializeHttpRead(contract.get, variables as Record<string, unknown> | undefined);
+        if (contract.get && !address) throw new Error("HTTP fixture variables must resolve the source URL exactly.");
         if (!contract.get && profile.variant !== "error" && (fixture.status !== 200 || !json?.data || json.errors)) {
           throw new Error("A successful data variant needs a GraphQL data envelope.");
         }
         if (profile.variant !== "error" && fixture.status !== 200) throw new Error("A successful variant needs HTTP 200.");
-        return { contract, fixture, json, data: contract.get ? fixture.status === 200 ? json : undefined : json?.data, variables };
+        return { contract, fixture, json, address, data: contract.get ? fixture.status === 200 ? json : undefined : json?.data, variables };
       });
       const typed = fixtures.filter(({ data }) => data !== undefined && !(profile.variant === "error" && data === null));
       if (profile.variant === "error" && fixtures.every(({ contract, fixture, json }) => fixture.status < 400 &&
@@ -63,8 +66,8 @@ export function compileDataProfiles(projectPath: string, profiles: DataProfile[]
       }
       if (profile.variant === "empty" && !typed.length) throw new Error("Empty states need valid successful responses.");
       const network = networkSettingsSchema.parse({
-        mocks: fixtures.filter(({ contract }) => contract.get).map(({ contract, fixture, json }) => ({
-          url: contract.get, status: fixture.status, json, generated: true, hold: profile.variant === "loading",
+        mocks: fixtures.filter(({ address }) => address).map(({ contract, fixture, json, address }) => ({
+          url: address, operation: contract.operation, status: fixture.status, json, generated: true, hold: profile.variant === "loading",
         })),
         graphqlMocks: fixtures.filter(({ contract }) => !contract.get).map(({ contract, fixture, json, variables }) => ({
           url: contract.endpoint ?? profile.endpoint, operationName: contract.operation, document: contract.document, status: fixture.status,

@@ -28,7 +28,7 @@ export function functionNode(node: ts.Node | undefined): ts.FunctionLikeDeclarat
 }
 
 /** 솔루션 tsconfig도 실제 소스가 속한 설정을 찾아 경로 별칭을 적용한다. */
-function compilerOptions(root: string, roots: string[]) {
+export function compilerOptions(root: string, roots: string[]) {
   const configPath = ts.findConfigFile(root, ts.sys.fileExists);
   if (!configPath) return;
   const host = { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => undefined };
@@ -44,12 +44,12 @@ function compilerOptions(root: string, roots: string[]) {
 }
 
 /** 프로젝트의 원본과 DOM 식별자를 검증하고 같은 스냅샷에서 이벤트 선언을 찾는다. */
-export function createProjectCode(root: string, files?: readonly string[]) {
+export function createProjectCode(root: string, files?: readonly string[], configRoot = root) {
   const roots = files ? files.map((file) => resolve(root, file)) : ts.sys.readDirectory(root, [".tsx", ".jsx", ".ts", ".js", ".mjs", ".mts", ".cjs", ".cts"],
     ["**/node_modules/**", "**/.git/**", "**/dist/**", "**/.app-storyboard/**"]);
   const program = ts.createProgram(roots, {
     target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
-    ...compilerOptions(root, roots), allowJs: true, jsx: ts.JsxEmit.Preserve, noEmit: true, types: [], skipLibCheck: true,
+    ...compilerOptions(configRoot, roots), allowJs: true, jsx: ts.JsxEmit.Preserve, noEmit: true, types: [], skipLibCheck: true,
   });
   const checker = program.getTypeChecker();
   const sourceRoot = realpathSync(root);

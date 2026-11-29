@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
+import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { FileInventory } from "@app-storyboard/core/plan";
+import { privateFileContents } from "./private-input.js";
 
 const exec = promisify(execFile);
 const sourceTypes = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs", ".vue", ".svelte", ".astro",
@@ -15,11 +17,12 @@ export function fingerprint(value: string | Buffer) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-async function filesIn(root: string, folder = ""): Promise<string[]> {
+async function filesIn(root: string, output: string, folder = ""): Promise<string[]> {
   const entries = await readdir(resolve(root, folder), { withFileTypes: true });
   return (await Promise.all(entries.map((entry) => {
     const name = folder + entry.name;
-    return entry.isDirectory() && !skippedDirectories.has(entry.name) ? filesIn(root, name + "/") : [name];
+    if (name === output) return [];
+    return entry.isDirectory() && !skippedDirectories.has(entry.name) ? filesIn(root, output, name + "/") : [name];
   }))).flat();
 }
 
@@ -59,22 +62,24 @@ export async function inventoryProject(projectPath: string, outputDirectory: str
   const output = relative(root, outputDirectory).split(sep).join("/");
   const tracked = await exec("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
     { maxBuffer: 16 * 1024 * 1024 }).then(({ stdout }) => stdout.split("\0").filter(Boolean), () => []);
-  const paths = tracked.length ? tracked : await filesIn(root);
+  const paths = tracked.length ? tracked : await filesIn(root, output);
   const files: FileInventory[] = [];
   const sources: Source[] = [];
   for (const path of [...new Set(paths)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))) {
-    const file: FileInventory = { path, status: "unanalyzed", bytes: 0 };
-    files.push(file);
-    const reason = defaultExclusion(path) ?? (output && (path === output || path.startsWith(output + "/")) ? "Storyboard output" : undefined);
-    if (reason) {
-      file.status = "excluded";
-      file.reason = reason;
-      continue;
-    }
+    if (output && (path === output || path.startsWith(output + "/"))) continue;
+    const reason = defaultExclusion(path);
+    const runtimeInput = reason === "Dependency lock or package configuration" && basename(path) !== ".npmrc" ||
+      reason === "Unsupported source format" && /\.(?:avif|gif|ico|jpe?g|png|webp|svg|woff2?|[ot]tf|wasm|sass|less)$/i.test(path);
+    const file: FileInventory = { path, status: reason ? "excluded" : "unanalyzed", bytes: 0, reason };
     const absolute = resolve(root, path);
     try {
+      if (reason && !runtimeInput) {
+        files.push(file);
+        continue;
+      }
       const inside = relative(root, absolute);
       const stats = await lstat(absolute);
+      files.push(file);
       if (!inside || isAbsolute(inside) || inside === ".." || inside.startsWith(".." + sep) ||
           !stats.isFile() || await realpath(absolute) !== absolute) {
         file.status = "excluded";
@@ -82,9 +87,21 @@ export async function inventoryProject(projectPath: string, outputDirectory: str
         continue;
       }
       file.bytes = stats.size;
+      if (runtimeInput) {
+        const hash = createHash("sha256");
+        for await (const chunk of createReadStream(absolute)) hash.update(chunk);
+        file.hash = hash.digest("hex");
+        continue;
+      }
       const bytes = await readFile(absolute);
       file.hash = fingerprint(bytes);
       const content = bytes.toString("utf8");
+      if (privateFileContents(path, content)) {
+        file.status = "excluded";
+        file.reason = "Private credentials or browser state";
+        delete file.hash;
+        continue;
+      }
       if (content.includes("\0") || !content.trim()) {
         file.status = "excluded";
         file.reason = "Empty or binary file";
@@ -98,11 +115,14 @@ export async function inventoryProject(projectPath: string, outputDirectory: str
       }
       file.reason = "Waiting for a reviewed source reference";
       sources.push({ file, content });
-    } catch {
+    } catch (error) {
+      if (!files.includes(file) && (error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      if (!files.includes(file)) files.push(file);
       file.reason = "File could not be read";
     }
   }
-  return { files, sources, fingerprint: fingerprint(JSON.stringify(files.map(({ path, hash }) => [path, hash ?? null]).sort())) };
+  return { files, sources, fingerprint: fingerprint(JSON.stringify(files.filter(({ status, hash }) => status !== "excluded" || hash)
+    .map(({ path, hash }) => [path, hash ?? null]).sort())) };
 }
 
 export type InventorySource = Source;

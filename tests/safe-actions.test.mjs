@@ -54,7 +54,9 @@ function App() {
   await page.getByRole("button", { name: "Information", exact: true }).click();
   await page.getByRole("button", { name: "Flow", exact: true }).click();
   await page.getByRole("button", { name: "Select on image: Details", exact: true }).click();
-  await page.getByRole("button", { name: "Close details", exact: true }).waitFor();
+  const details = page.getByLabel("Screen details");
+  await details.getByRole("heading", { name: "Details", exact: true }).waitFor();
+  await details.getByRole("button", { name: "Close screen details", exact: true }).waitFor();
 });
 
 test("skips updates when render effects or ancestor listeners cannot be verified", async (t) => {

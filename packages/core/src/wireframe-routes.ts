@@ -6,8 +6,96 @@ import type { SourceLocation } from "./result.js";
 
 type Tag = ts.JsxOpeningLikeElement;
 export type RenderEntry = { node: ts.Expression; component?: boolean };
-export type WireframeRoute = { path: string; source: SourceLocation; entries: RenderEntry[]; parents: string[] };
+type Factory = "createBrowserRouter" | "createHashRouter" | "createMemoryRouter" | "useRoutes";
+export type WireframeRoute = { path: string; source: SourceLocation; entries: RenderEntry[]; parents: string[]; factory?: Factory; basename?: string };
 export const routerPackages = ["react-router", "react-router-dom"];
+const factories = new Set<string>(["createBrowserRouter", "createHashRouter", "createMemoryRouter", "useRoutes"]);
+
+type Bindings = ReadonlyMap<ts.Declaration, ts.Expression>;
+
+/** 별칭, 재수출, 조건식과 함수의 반환을 따라 React Router 호출에 전달되는 정적 입력을 찾는다. */
+function routerCalls(checker: ts.TypeChecker, call: ts.CallExpression) {
+  const found: { factory: Factory; routes: ts.Expression; basename?: string; bindings: Bindings }[] = [];
+  let visitedNodes = 0;
+  function walk(expr: ts.Expression, bindings: Bindings, seen: ReadonlySet<ts.Node>, depth: number,
+    invoke?: ts.NodeArray<ts.Expression>) {
+    if (seen.has(expr) || depth > 16 || ++visitedNodes > 80) return;
+    const visited = new Set([...seen, expr]);
+    const next = (node: ts.Expression, args = invoke) => walk(node, bindings, visited, depth + 1, args);
+    if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr)) {
+      next(expr.expression);
+      return;
+    }
+    if (ts.isConditionalExpression(expr)) { next(expr.whenTrue); next(expr.whenFalse); return; }
+    if (ts.isCallExpression(expr)) { next(expr.expression, expr.arguments); return; }
+    const target = resolveDeclaration(checker, expr);
+    const name = importedName(checker, expr, routerPackages) ??
+      (target && /\/node_modules\/(?:react-router|react-router-dom)\//.test(target.getSourceFile().fileName.replaceAll("\\", "/")) &&
+        "name" in target && target.name && ts.isIdentifier(target.name as ts.Node) ? (target.name as ts.Identifier).text : undefined);
+    if (invoke && name && factories.has(name) && invoke[0]) {
+      const options = invoke[1] && valueOf(checker, invoke[1], bindings);
+      const basename = options && ts.isObjectLiteralExpression(options) && options.properties.find((prop) =>
+        ts.isPropertyAssignment(prop) && prop.name.getText().replace(/^['"]|['"]$/g, "") === "basename");
+      const base = basename && ts.isPropertyAssignment(basename) && valueOf(checker, basename.initializer, bindings);
+      if (basename && (!base || !ts.isStringLiteralLike(base))) return;
+      found.push({ factory: name as Factory, routes: invoke[0], bindings, basename: base && ts.isStringLiteralLike(base) ? base.text : "/" });
+      return;
+    }
+    const declaration = target;
+    const value = declaration && (bindings.get(declaration) ??
+      (ts.isVariableDeclaration(declaration) || ts.isPropertyAssignment(declaration) || ts.isParameter(declaration) ? declaration.initializer : undefined));
+    if (value) { next(value); return; }
+    const fn = ts.isArrowFunction(expr) || ts.isFunctionExpression(expr) ? expr :
+      declaration && (ts.isFunctionDeclaration(declaration) || ts.isMethodDeclaration(declaration)) ? declaration : undefined;
+    if (!fn?.body || !invoke || !projectFileForRouter(fn.getSourceFile())) return;
+    const scoped = new Map(bindings);
+    fn.parameters.forEach((parameter, index) => {
+      if (invoke[index]) scoped.set(parameter, valueOf(checker, invoke[index], bindings));
+    });
+    for (const result of returnedExpressions(fn.body)) walk(result, scoped, visited, depth + 1);
+  }
+  walk(call.expression, new Map(), new Set(), 0, call.arguments);
+  return found;
+}
+
+const projectFileForRouter = (source: ts.SourceFile) => !source.isDeclarationFile && !source.fileName.split(/[\\/]/).includes("node_modules");
+
+function returnedExpressions(body: ts.ConciseBody) {
+  if (!ts.isBlock(body)) return [body];
+  const values: ts.Expression[] = [];
+  function visit(node: ts.Node) {
+    if (ts.isReturnStatement(node) && node.expression) values.push(node.expression);
+    else if (!ts.isFunctionLike(node)) ts.forEachChild(node, visit);
+  }
+  visit(body);
+  return values;
+}
+
+function valueOf(checker: ts.TypeChecker, expression: ts.Expression, bindings: Bindings, visited = new Set<ts.Node>()): ts.Expression {
+  if (visited.has(expression) || visited.size > 16) return expression;
+  visited.add(expression);
+  if (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression) ||
+      ts.isNonNullExpression(expression)) return valueOf(checker, expression.expression, bindings, visited);
+  const decl = resolveDeclaration(checker, expression);
+  const next = decl && (bindings.get(decl) ??
+    (ts.isVariableDeclaration(decl) || ts.isPropertyAssignment(decl) || ts.isParameter(decl) ? decl.initializer : undefined));
+  if (next) return valueOf(checker, next, bindings, visited);
+  if (ts.isCallExpression(expression)) {
+    const target = resolveDeclaration(checker, expression.expression);
+    const fn = target && (ts.isVariableDeclaration(target) ? target.initializer : target);
+    if (fn && ts.isFunctionLike(fn) && "body" in fn && fn.body && projectFileForRouter(fn.getSourceFile())) {
+      const values = returnedExpressions(fn.body);
+      if (values.length === 1) {
+        const scoped = new Map(bindings);
+        fn.parameters.forEach((parameter, index) => {
+          if (expression.arguments[index]) scoped.set(parameter, valueOf(checker, expression.arguments[index], bindings, new Set(visited)));
+        });
+        return valueOf(checker, values[0], scoped, visited);
+      }
+    }
+  }
+  return expression;
+}
 
 export function jsxAttribute(tag: Tag, name: string) {
   return tag.attributes.properties.find((prop): prop is ts.JsxAttribute => ts.isJsxAttribute(prop) && prop.name.getText() === name);
@@ -61,7 +149,7 @@ function joinRoute(parent: string, segment: string) {
 export function indexWireframeRoutes(root: string, checker: ts.TypeChecker, sources: readonly ts.SourceFile[]) {
   const routes = new Map<string, WireframeRoute>();
   function add(segment: string | undefined, index: boolean, entry: RenderEntry | undefined, anchor: ts.Node,
-    parent: string, entries: RenderEntry[], parents: string[]) {
+    parent: string, entries: RenderEntry[], parents: string[], factory?: Factory, basename?: string) {
     const path = segment === undefined ? parent : joinRoute(parent, segment);
     const view = entry ? [...entries, entry] : entries;
     if ((segment !== undefined || index) && entry && /^\/(?![/\\])[^#\\\s]*$/.test(path)) {
@@ -69,7 +157,10 @@ export function indexWireframeRoutes(root: string, checker: ts.TypeChecker, sour
       const tag = ts.isJsxElement(jsx) ? jsx.openingElement : ts.isJsxSelfClosingElement(jsx) ? jsx : undefined;
       if (!tag || importedName(checker, tag.tagName, routerPackages) !== "Navigate") {
         const source = sourceLocation(root, anchor);
-        routes.set(path, { path, source: { ...source, snippet: source.snippet.split("\n")[0].trim() }, entries: view, parents });
+        const existing = routes.get(path);
+        // 조건부 팩토리에서 브라우저와 해시가 같은 배열을 쓰면 웹 문서 주소를 우선한다.
+        if (existing?.factory !== "createBrowserRouter" || factory === "createBrowserRouter")
+          routes.set(path, { path, source: { ...source, snippet: source.snippet.split("\n")[0].trim() }, entries: view, parents, factory, basename });
       }
     }
     return { path, entries: view, parents: segment === undefined ? parents : [...parents, path] };
@@ -89,9 +180,9 @@ export function indexWireframeRoutes(root: string, checker: ts.TypeChecker, sour
     }
     ts.forEachChild(node, (child) => visitJsx(child, parent, entries, parents));
   }
-  function visitObjects(expression: ts.Expression, parent: string, entries: RenderEntry[], parents: string[], seen: ReadonlySet<ts.Node>) {
-    const declaration = ts.isIdentifier(expression) ? resolveDeclaration(checker, expression) : undefined;
-    const list = declaration && ts.isVariableDeclaration(declaration) ? declaration.initializer : expression;
+  function visitObjects(expression: ts.Expression, parent: string, entries: RenderEntry[], parents: string[], seen: ReadonlySet<ts.Node>,
+    context: ReturnType<typeof routerCalls>[number]) {
+    const list = valueOf(checker, expression, context.bindings);
     if (!list || !ts.isArrayLiteralExpression(list) || seen.has(list)) return;
     const visited = new Set([...seen, list]);
     for (const route of list.elements) {
@@ -103,17 +194,17 @@ export function indexWireframeRoutes(root: string, checker: ts.TypeChecker, sour
       const component = properties.get("Component");
       const element = properties.get("element") ?? component;
       const next = add(segment, properties.get("index")?.kind === ts.SyntaxKind.TrueKeyword,
-        element ? { node: element, component: element === component } : undefined, path ?? route, parent, entries, parents);
+        element ? { node: element, component: element === component } : undefined, path ?? route, parent, entries, parents,
+        context.factory, context.basename);
       const children = properties.get("children");
-      if (children) visitObjects(children, next.path, next.entries, next.parents, visited);
+      if (children) visitObjects(children, next.path, next.entries, next.parents, visited, context);
     }
   }
   for (const source of sources) {
     visitJsx(source, "/", [], []);
     function visit(node: ts.Node) {
-      if (ts.isCallExpression(node) && node.arguments[0] &&
-          ["createBrowserRouter", "createHashRouter", "createMemoryRouter", "useRoutes"].includes(importedName(checker, node.expression, routerPackages) ?? "")) {
-        visitObjects(node.arguments[0], "/", [], [], new Set());
+      if (ts.isCallExpression(node) && node.arguments[0]) {
+        for (const context of routerCalls(checker, node)) visitObjects(context.routes, "/", [], [], new Set(), context);
       }
       ts.forEachChild(node, visit);
     }

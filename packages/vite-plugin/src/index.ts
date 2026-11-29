@@ -5,13 +5,13 @@ import type { Plugin } from "vite";
 import { encodeSourceId, sourceAttribute, sourceFingerprint } from "@app-storyboard/core/source-id";
 
 /** 개발 서버의 JSX 원본에 위치 식별자를 삽입한다. 프로덕션 변환에는 참여하지 않는다. */
-export function storyboard(): Plugin {
+export function storyboard(projectPath?: string): Plugin {
   let root: string;
   return {
     name: "vite-plugin-app-storyboard",
     apply: "serve",
     enforce: "pre",
-    configResolved(config) { root = config.root; },
+    configResolved(config) { root = projectPath ?? config.root; },
     transform(code, id, options) {
       if (options?.ssr || !/\.[jt]sx$/.test(id)) return;
       const file = relative(root, id).replaceAll("\\", "/");

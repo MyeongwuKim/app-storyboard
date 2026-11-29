@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { test } from "node:test";
-import { indexDataContracts } from "@app-storyboard/core/data-contracts";
+import { storyboard } from "@app-storyboard/vite-plugin";
+import { indexDataContracts, observedReadContract, validateResponseTypes } from "@app-storyboard/core/data-contracts";
 import { networkSettingsSchema } from "@app-storyboard/core/result";
 import { graphqlReads } from "../packages/core/dist/graphql-reads.js";
 import { compileDataProfiles } from "../packages/cli/dist/data-profiles.js";
@@ -13,6 +15,29 @@ import { analyzeProject, html, startProject } from "./support/project.mjs";
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL("../packages/cli/bin/app-storyboard.js", import.meta.url));
+
+test("typed GraphQL reads follow re-exported request wrappers and imported template fragments", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "storyboard-contract-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sources = [
+    { path: "transport.ts", content: 'export async function request<T>(doc: string) { const res = await fetch("/api", {method:"POST", body:JSON.stringify({query:doc})}); return (await res.json()).data as T; }' },
+    { path: "exports.ts", content: 'export {request as execute} from "./transport"; export const fields = "id " + "name"; export type Row = { id: string; name: string };' },
+    { path: "page.ts", content: 'import {execute, fields, type Row} from "./exports";\nexport async function load() {\n type Result = { rows: Row[] };\n return execute<Result>(`query GetRows { rows { ${fields} } }`);\n}' },
+    { path: "indirect.ts", content: 'declare const sdk: <T>(input: string) => Promise<T>;\nexport function read() { return sdk<{ count: number }>("query Count { count }"); }\nexport function change() { return sdk<{ ok: boolean }>("mutation Change { ok }"); }' },
+  ];
+  for (const { path, content } of sources) await writeFile(join(root, path), content);
+  const contracts = indexDataContracts(sources, root);
+  assert.deepEqual([...contracts.keys()], ["GetRows"]);
+  const fixture = (data) => [{ contract: contracts.get("GetRows"), fixture: { operation: "GetRows" }, data }];
+  assert.doesNotThrow(() => validateResponseTypes(root, fixture({ rows: [{ id: "demo", name: "Example" }] })));
+  assert.throws(() => validateResponseTypes(root, fixture({ rows: [{ id: false, name: "Example" }] })), /not assignable/);
+  const read = graphqlReads(networkSettingsSchema.parse({}), (value) => value);
+  const count = read("/api", "application/json", '{"query":"query Count { count }"}');
+  const write = read("/api", "application/json", '{"query":"mutation Change { ok }"}');
+  assert(count.documentHash);
+  assert.equal(write.documentHash, undefined);
+  assert.deepEqual([...indexDataContracts(sources, root, new Set([count.documentHash])).keys()], ["GetRows", "Count"]);
+});
 
 test("agent data profiles replay a coherent list/detail and distinguish real UI data states", async (t) => {
   const app = `
@@ -140,4 +165,78 @@ test("matches each generated detail by its ID and keeps unmatched IDs from reach
   assert.equal(execute("first").mock.json.data.volume.id, "first");
   assert.equal(execute("archived").mock.json.data.volume.id, "archived");
   assert.match(execute("missing").reason, /request variables/);
+});
+
+test("a dynamic REST wrapper is observed and populated fixtures replay the same list and detail ID", { timeout: 55_000 }, async (t) => {
+  const main = `import React from "react";
+import { createRoot } from "react-dom/client";
+import { read, detailById } from "./reexport";
+type Record = { id: string; title: string };
+function App() {
+  const [items, setItems] = React.useState<Record[]>([]);
+  const [detail, setDetail] = React.useState<Record>();
+  React.useEffect(() => { read<Record[]>("/documents/list").then(setItems).catch(() => {}); }, []);
+  const open = (id: string, language: string) => detailById<Record>(id, language).then(setDetail);
+  return <main><h1>Archives</h1>{items.map((item) => <button key={item.id} id="record" onClick={() => open(item.id, "en")}>{item.title}</button>)}
+    {detail && <section role="dialog" id="record-detail"><h2>{detail.title}</h2></section>}</main>;
+}
+createRoot(document.querySelector("#root")).render(<App />);`;
+  const transport = 'export async function fetchValue<T>(url: string) { const response = await fetch(url, { headers: { accept: "application/json" } }); return await response.json() as T; }\n' +
+    'export function fetchDetail<T>(id: string, language: string) { return fetchValue<T>(`/documents/by-id/${id}?${new URLSearchParams({ lang: language }).toString()}`); }';
+  const files = { "index.html": html, "main.tsx": main, "transport.ts": transport, "reexport.ts": 'export { fetchValue as read, fetchDetail as detailById } from "./transport";' };
+  const app = await startProject(t, files, { plugins: [storyboard(), { name: "empty-local-rest-list", configureServer(server) {
+    server.middlewares.use((request, response, next) => {
+      if (request.method !== "GET" || request.url !== "/documents/list") return next();
+      response.writeHead(200, { "content-type": "application/json" }).end("[]");
+    });
+  } }] });
+  const contracts = indexDataContracts(Object.entries(files).map(([path, content]) => ({ path, content })), app.project);
+  const detailRead = "GET /documents/by-id/:id?lang=:language";
+  assert.equal(observedReadContract(contracts, "GET /documents/by-id/sample", ["lang"])?.operation, detailRead);
+  const location = (quote) => ({ file: "main.tsx", line: main.split("\n").findIndex((line) => line.includes(quote)) + 1, quote });
+  const expect = (selector) => ({ visible: [selector], hidden: [], text: [] });
+  const base = { group: "Archive", requiresAuth: false, preconditions: [] };
+  const home = { ...base, id: "archive", title: "Archives", path: "/", parentId: null, kind: "route", expect: expect("h1"), evidence: [location("function App()")] };
+  const detail = { ...base, id: "detail", title: "Record detail", path: null, parentId: home.id, kind: "overlay", expect: expect("#record-detail"),
+    evidence: [location('id="record-detail"')] };
+  const entryRead = "GET /documents/list";
+  const serverConfig = JSON.stringify({ serverUrl: app.url, analysis: { noView: true }, network: { allowReads: [{ url: "/documents/list" }] } });
+  await writeFile(join(app.project, "app-storyboard.config.json"), serverConfig);
+  const discovery = { app: { summary: "Archive", stack: ["React"], devScript: null }, targets: [home, detail], fixtures: [], scenarios: [],
+    files: Object.entries({ ...files, "app-storyboard.config.json": serverConfig }).map(([path, text]) => ({
+      path, summary: "Source file", evidence: { file: path, line: 1, quote: text.split("\n")[0] },
+    })) };
+  const transition = { from: home.id, to: detail.id, label: "Open record", surface: "screen", reason: null,
+    event: { component: "App", event: "onClick", handler: "open", arguments: [] }, operations: [detailRead],
+    flow: [{ kind: "event", name: "open", evidence: location('id="record"') }], evidence: [location('id="record"')], scenario: null };
+  const profile = { targetId: home.id, variant: "populated", reason: "Readable archive", evidence: home.evidence, flow: [], expect: expect("#record"),
+    fixtures: [{ operation: entryRead, json: '[{"id":"sample","title":"Index card"}]', variables: null, status: 200 },
+      { operation: detailRead, json: '{"id":"sample","title":"Record A"}', variables: '{"id":"sample","language":"en"}', status: 200 }],
+    links: [{ fromOperation: entryRead, fromPointer: "/0/id", toOperation: detailRead, toPointer: "/id", valueIn: "variables" },
+      { fromOperation: entryRead, fromPointer: "/0/id", toOperation: detailRead, toPointer: "/id", valueIn: "response" }],
+    scenario: { id: "open-record", startUrl: "/", requiresAuth: false, steps: [
+      { targetId: detail.id, selector: "#record", label: "Open record", expect: { ...expect("#record-detail"), url: "/" } },
+    ] } };
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(join(app.project, ".app-storyboard"), { recursive: true });
+  const agent = join(app.project, ".app-storyboard", "rest-agent.cjs");
+  await writeFile(agent, `#!/usr/bin/env node
+const fs = require("node:fs");
+const prompt = fs.readFileSync(0, "utf8");
+const input = JSON.parse(prompt.split("Input data:\\n").at(-1));
+const d = prompt.includes("Mode: data") ? { profiles: [${JSON.stringify(profile)}], diagnostics: [] } :
+  prompt.includes("Mode: integrate") ? { reviewed: input.entries?.map(({id}) => id) ?? [], targets: [], transitions: input.observations ? [] : [${JSON.stringify(transition)}] } :
+  prompt.includes("Mode: repair") ? { scenarios: [] } : ${JSON.stringify(discovery)};
+fs.writeFileSync(process.argv[process.argv.indexOf("--output-last-message") + 1], JSON.stringify(d));`, { mode: 0o700 });
+  const analysis = await exec(process.execPath, [cli, "analyze"], { cwd: app.project, env: { ...process.env, APP_STORYBOARD_CODEX: agent } });
+  const run = JSON.parse(await readFile(join(analysis.stdout.trim(), "result.json"), "utf8"));
+  const first = JSON.parse(await readFile(join(analysis.stdout.trim(), "..", run.discovery.feedback.passes[0].capture, "result.json"), "utf8"));
+  assert(first.screens.some(({ instances }) => instances.some(({ states }) => states.some(({ network }) =>
+    network?.responses?.some(({ source, collection }) => source === "test-api" && collection === "empty")))));
+  const frames = run.screens.flatMap(({ instances }) => instances.flatMap(({ states }) => states));
+  const rendered = frames.find(({ heading }) => heading === "Record A");
+  assert(rendered, analysis.stderr + JSON.stringify({ profiles: run.discovery.dataProfiles, diagnostics: run.diagnostics,
+    transitions: run.discovery.structure.transitions.map(({ id, replay, operations, execution }) => ({ id, replay, operations, execution })) }));
+  assert(rendered.network.responses.some(({ source, operation }) => source === "generated-mock" && operation === detailRead));
+  assert(run.transitions.some(({ trigger, scenario }) => trigger === "scenario-click" && scenario === "open-record"));
 });

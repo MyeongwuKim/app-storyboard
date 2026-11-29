@@ -76,8 +76,11 @@ createRoot(document.getElementById("root")!).render(path === "/loading"
   await page.goto(await openViewer(t, result.directory));
   await page.getByText("Exploration diagnostics", { exact: true }).click();
   await page.getByText(/HTTP 302 redirected/).waitFor();
+  await page.getByText("Exploration diagnostics", { exact: true }).click();
   await page.getByRole("button", { name: "Open screen /loading", exact: true }).click();
-  await page.getByText(/condition-unmet.*Wait expired/).waitFor();
+  const details = page.getByLabel("Screen details");
+  await details.getByRole("button", { name: "Information", exact: true }).click();
+  await details.getByText(/condition-unmet.*Wait expired/).waitFor();
 });
 
 test("keeps navigation-only captures, blocked render scripts and unavailable screen data out of ready states", async (t) => {

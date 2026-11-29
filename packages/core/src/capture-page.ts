@@ -1,5 +1,7 @@
 import type { Browser, Page } from "playwright";
 import type { CaptureStorage } from "./capture-session.js";
+import { restoreSessionStorage } from "./capture-session.js";
+import { authSurface } from "./auth-surface.js";
 import { captureNavigation } from "./capture-navigation.js";
 import { restrictCaptureRequests } from "./request-policy.js";
 import { captureElements, elementSelector, partialCollection, unobstructedPosition } from "./capture-elements.js";
@@ -9,7 +11,7 @@ import type { AnalysisRun, CaptureScenario, NetworkSettings, ReadinessSettings, 
 import { waitForReadiness } from "./readiness.js";
 
 const pageTimeout = 15_000;
-const sensitiveInputs = 'input[type="password"],input[type="email"]';
+const sensitiveInputs = 'input[type="password"],input[type="email"],input[autocomplete="username"],a[href^="mailto:"],a[href^="tel:"],[data-storyboard-private]';
 export type BrowserAction = { id: string; token: string; expectedUrl?: string; before?: string; dataAction?: "route" | "state"; branch?: string };
 type ScenarioStep = CaptureScenario["steps"][number] & { previewInput?: { kind: "fill" | "select"; value: string } };
 export type ReplayAction = BrowserAction | ScenarioStep;
@@ -44,7 +46,7 @@ async function internalLinks(page: Page, origin: string, current: URL, mask: str
 export async function capturePage(browser: Browser, startUrl: URL, projectPath: string, network: NetworkSettings,
   viewport: Viewport, readiness: ReadinessSettings, actions: ReplayAction[] = [], deadline = Infinity,
   environment: { storageState?: CaptureStorage; mask?: string[]; navigationSelector?: string; matchesRoute?: (url: URL) => boolean;
-    previewModule?: string } = {}, entry?: EntryExpectation,
+    previewModule?: string; appDirectory?: string } = {}, entry?: EntryExpectation,
   data?: DataExpectation) {
   const timeout = (cap: number) => {
     const remaining = deadline - Date.now();
@@ -55,6 +57,7 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
     .catch((error: unknown) => { throw environment.storageState ? new Error("Could not restore the Playwright test storage state.") : error; });
   let prepareClose: (() => void) | undefined;
   try {
+    await restoreSessionStorage(context, environment.storageState);
     const page = await context.newPage();
     const mask = [sensitiveInputs, ...(environment.mask ?? [])].join(",");
     const screenshotMask = [page.locator(mask)];
@@ -64,7 +67,7 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
     if (environment.previewModule) page.on("console", (message) => {
       if (message.type() === "error" && consoleErrors.length < 12) consoleErrors.push(message.text().slice(0, 420));
     });
-    const policy = await restrictCaptureRequests(context, page, startUrl, projectPath, network, environment.previewModule);
+    const policy = await restrictCaptureRequests(context, page, startUrl, projectPath, network, environment.previewModule, environment.appDirectory);
     prepareClose = policy.prepareClose;
     const screenRule = () => readiness.screens.find((rule) => rule.path === new URL(page.url()).pathname);
     if (data && data.variant !== "populated") readiness = { ...readiness, screens: readiness.screens.map((rule) =>
@@ -206,8 +209,30 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
         }
         ready = await waitForReadiness(page, readiness, errors, deadline, undefined, required);
       }
-      const authGate = screenRule()?.authGate;
-      const access = authGate && await page.locator(authGate).filter({ visible: true }).count() ? "login-required" as const : undefined;
+      const auth = await authSurface(page, screenRule()?.authGate);
+      const redirectedToLogin = new URL(page.url()).pathname !== startUrl.pathname && auth.login;
+      const networkStatus = policy.snapshot();
+      const authError = networkStatus.responses?.some(({ source, outcome }) => source === "test-api" && outcome === "auth-error");
+      const access = auth.gate || redirectedToLogin || authError ? "login-required" as const : undefined;
+      if (environment.storageState) {
+        const storage = environment.storageState;
+        const sensitive = /token|secret|cookie|password|api.?key|authorization/i;
+        const credentials = [...storage.cookies.map(({ value }) => value),
+          ...storage.origins.flatMap(({ localStorage }) => localStorage.filter(({ name }) => sensitive.test(name)).map(({ value }) => value)),
+          ...Object.values(storage.sessionStorage ?? {}).flatMap((items) => Object.entries(items)
+            .filter(([name]) => sensitive.test(name)).map(([, value]) => value)),
+        ].filter((value) => value.length >= 8 && value.length <= 8_192).slice(0, 128);
+        await page.evaluate((credentials) => {
+          const privateText = /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+\d{1,3}[- .]?)?(?:\d{2,4}[- .]){2}\d{3,4}|\beyJ[A-Za-z\d_-]+\.[A-Za-z\d_-]+\.[A-Za-z\d_-]+/i;
+          for (const element of document.querySelectorAll("body *")) {
+            const text = [...element.childNodes].flatMap((node) => node.nodeType === Node.TEXT_NODE ? [node.textContent ?? ""] : []);
+            const attributes = ["aria-label", "title", "alt", "href", "value"].map((name) => element.getAttribute(name) ?? "");
+            if ([...text, ...attributes].some((value) => privateText.test(value) || credentials.some((credential) => value.includes(credential)))) {
+              element.setAttribute("data-storyboard-private", "");
+            }
+          }
+        }, credentials);
+      }
       const image = await page.screenshot({ type: "png", mask: screenshotMask, maskColor: "#d8d8e2", timeout: timeout(pageTimeout) });
       const capturedAt = new Date().toISOString();
       const url = new URL(page.url());
@@ -228,7 +253,6 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
       const longPage = await page.evaluate(() => document.documentElement.scrollHeight > innerHeight);
       const fullImage = longPage ? await page.screenshot({ type: "png", fullPage: true, scale: "css", mask: screenshotMask,
         maskColor: "#d8d8e2", timeout: timeout(pageTimeout) }) : undefined;
-      const networkStatus = policy.snapshot();
       const missingData = networkStatus.missingRequired.map((address) => "Required test read unavailable: " + new URL(address).pathname);
       const checkData = screenRule()?.failOnBlockedData ?? !policy.hasCompletedRead();
       const blockedReads = checkData ? networkStatus.blocked.filter(({ url: address }) => new URL(address).origin === url.origin)
@@ -247,18 +271,20 @@ export async function capturePage(browser: Browser, startUrl: URL, projectPath: 
         ready = { ...ready, status: renderErrors.length || ready.status === "render-failed" ? "render-failed" : "condition-unmet",
           reasons: [...new Set([...ready.reasons, ...failures])] };
       }
-      return { ok: true, url, title, heading, access, image, fullImage, links, navigation, elements, fingerprint, capturedAt,
+      return { ok: true, url, requested: startUrl, title, heading, access, image, fullImage, links, navigation, elements, fingerprint, capturedAt,
         readiness: ready, redirects, lastActionElementId, dataRead, missingFollowUp,
         partialCollection: await partialCollection(page), network: networkStatus, consoleErrors } as const;
     } catch (error) {
       const reason = policy.getDocumentError() ?? error;
       const message = reason instanceof Error ? reason.message : String(reason);
-      const code = /ECONNREFUSED|ERR_CONNECTION_REFUSED/i.test(message) ? "connection-refused" :
+      const code = /^HTTP (401|403)$/.test(message) ? "auth-required" :
+        /ECONNREFUSED|ERR_CONNECTION_REFUSED/i.test(message) ? "connection-refused" :
         /^HTTP \d{3}/.test(message) ? "http-error" : "navigation-failed";
       // 선택자가 실패해도 현재 프리뷰의 실제 컨트롤을 다음 계획에 전달할 수 있다.
       const elements = environment.previewModule && URL.parse(page.url())?.origin === startUrl.origin && Date.now() < deadline
         ? await captureElements(page, mask).catch(() => undefined) : undefined;
-      return { ok: false, code, error: new Error(`Could not capture ${startUrl.href}: ${message}`, { cause: reason }),
+      const detail = environment.storageState && code === "navigation-failed" ? "Navigation or a screen condition failed during the test session." : message;
+      return { ok: false, code, error: new Error(`Could not capture ${startUrl.origin + startUrl.pathname}: ${detail}`),
         network: policy.snapshot(), consoleErrors, elements } as const;
     }
   } finally {

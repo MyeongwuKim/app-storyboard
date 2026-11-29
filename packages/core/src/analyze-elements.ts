@@ -10,7 +10,7 @@ import ts from "typescript";
 import type { captureElements } from "./capture-elements.js";
 
 /** 캡처 요소를 분석한다. 원본을 찾지 못해도 요소와 탐색 사유는 결과에 남긴다. */
-export function createElementAnalyzer(root: string, navigateTo: (path: string, current: URL) => URL | undefined) {
+export function createElementAnalyzer(root: string, navigateTo: (path: string, current: URL) => URL | undefined, appDirectory = root) {
   let project: ReturnType<typeof createProjectCode> | undefined;
   let risk: string | undefined;
   let checked = false;
@@ -21,7 +21,7 @@ export function createElementAnalyzer(root: string, navigateTo: (path: string, c
     token, candidate, blocked, nativeButton, offscreen, dataControl, branch, ancestors, ...element
   }) => {
     if (!token) return { ...element, reason: "Element is not instrumented.", action: undefined };
-    project ??= createProjectCode(root);
+    project ??= createProjectCode(root, undefined, appDirectory);
     const mapping = project.lookup(token);
     if (!mapping) return { ...element, directBlocked: Boolean(element.href) || element.directBlocked,
       reason: "Instrumented source could not be verified.", action: undefined };

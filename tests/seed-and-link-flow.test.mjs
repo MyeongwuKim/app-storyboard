@@ -134,8 +134,8 @@ test("crawls unique internal URLs and opens a real destination from a directed e
       const { x, y } = curve.getPointAtLength(curve.getTotalLength() * 0.5).matrixTransform(curve.getScreenCTM());
       return { x, y };
     });
-    assert.match(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.outerHTML.slice(0, 540) ?? "outside viewport", point),
-      /react-flow__edge-interaction|edge-label/);
+    assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest(".react-flow__edge")?.getAttribute("aria-label"), point),
+      "URL discovery · Berth details");
     await page.mouse.click(point.x, point.y);
     await page.getByRole("button", { name: "Information", exact: true }).click();
     await page.getByRole("img", { name: "Full capture of Berth Details" }).waitFor({ state: "visible" });

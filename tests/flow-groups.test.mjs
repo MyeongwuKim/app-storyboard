@@ -199,7 +199,13 @@ createRoot(document.getElementById("root")).render(<App />);`,
   });
   const failed = page.locator(".candidate-frame").filter({ hasText: "Retired screen" });
   assert.equal(await failed.getAttribute("data-section"), "Discover");
-  assert.match(await failed.textContent(), /Capture unavailable.*HTTP 404/);
+  assert.match(await failed.textContent(), /Capture unavailable/);
+  assert.doesNotMatch(await failed.textContent(), /HTTP 404/);
+  await failed.getByRole("button").click();
+  const details = page.getByLabel("Screen details");
+  await details.getByText("Failure details", { exact: true }).click();
+  await details.getByText(/HTTP 404/).waitFor();
+  await details.getByRole("button", { name: "Close screen details" }).click();
   for (const name of ["Discover", "Plans", "Community", "Account", "Shared/Common", "External", "Unclassified"]) {
     await page.getByRole("region", { name, exact: true }).waitFor({ state: "attached" });
   }
