@@ -1,3 +1,4 @@
+import { analysisLog } from "./progress.js";
 import { copyFile, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import ts from "typescript";
@@ -29,8 +30,8 @@ const testSource = /(?:^|\/)(?:tests?|__tests__|fixtures|stories|\.storybook)(?:
 const codeFile = /\.[cm]?[jt]sx?$/;
 const positive = (expect: PreviewPlan["expect"]) => [...expect.visible, ...expect.text].some((value) => value.trim());
 
-/** 실제 독립 화면과 그래프의 의미 있는 목적지를 선택한다. 로딩·오류 등 보조 상태는 기존 상세 보기의 대상이다. */
-export function previewTargets(plan: ProjectPlan) {
+/** 독립 화면과 주요 목적지를 선택한다. 화면 전환이 없는 컴포넌트는 사용자가 ID로 지정한 경우에만 추가한다. */
+export function previewTargets(plan: ProjectPlan, focus: ReadonlySet<string> = new Set()) {
   const screenIds = new Set(plan.structure?.transitions.filter(({ surface }) => surface === "screen").map(({ to }) => to));
   const supporting = new Set(plan.structure?.transitions.filter(({ surface }) => surface === "state").map(({ to }) => to));
   const targets = new Map(plan.targets.map((target) => [target.id, target]));
@@ -49,6 +50,8 @@ export function previewTargets(plan: ProjectPlan) {
     if (screen?.duplicateOf || isTestBranch(target)) return false;
     if (target.kind === "route") return Boolean(target.path || target.evidence.some(({ file }) => codeFile.test(file)));
     if (screenIds.has(target.id)) return true;
+    if (target.kind === "component" && focus.has(target.id) &&
+        target.evidence.some(({ file }) => codeFile.test(file) && !testSource.test(file))) return true;
     if (!target.parentId) return false;
     if (isTransientTarget(target)) return false;
     const quotes = target.evidence.map(({ quote }) => quote);
@@ -139,11 +142,11 @@ function previewNetwork(root: string, origin: string, plan: PreviewPlan, contrac
 }
 
 /** 소스 그래프에서 독립 프리뷰를 계획하고 브라우저 결과가 실패한 경우에만 다음 계획을 요청한다. */
-export async function renderComponentPreviews(options: Pick<Options, "projectPath" | "appDirectory" | "outputDirectory" | "viewport" | "readiness" | "privacy">,
+export async function renderComponentPreviews(options: Pick<Options, "projectPath" | "appDirectory" | "outputDirectory" | "viewport" | "readiness" | "privacy" | "isolatedExploration">,
   plan: ProjectPlan, output: string, settings: { jobs: number; attempts: number; limit: number; focus?: string[] },
   reuse: ReadonlyMap<string, SavedPreview> = new Map(), checkpoint?: (value: PreviewBatch) => Promise<void>) {
   const focus = new Set(settings.focus);
-  const candidates = previewTargets(plan);
+  const candidates = previewTargets(plan, focus);
   const followUps = new Set(candidates.filter(({ kind }) => kind !== "route").map(({ id }) => id));
   const branches = new Set(plan.targets.filter(({ id, path }) => focus.has(id) || path && focus.has(path))
     .flatMap(({ id }) => [...targetBranch(plan.targets, id)]));
@@ -179,7 +182,7 @@ export async function renderComponentPreviews(options: Pick<Options, "projectPat
       reused++;
     } catch { /* 캐시 이미지가 지워졌으면 원본 컴포넌트를 렌더한다. */ }
   }
-  if (reused) console.error(`Reused ${reused} component preview(s).`);
+  if (reused) analysisLog(`Reused ${reused} component preview(s).`);
   if (reused === active.length) return result();
   const activeByTarget = new Map(active.map((item) => [item.target.id, item]));
   const packages = previewPackages(options.appDirectory);
@@ -227,13 +230,13 @@ Provide real file paths and exact export names (default for a default export). U
   let runtime: Awaited<ReturnType<typeof startProjectServer>> | undefined;
   let browser: Awaited<ReturnType<typeof openPreviewBrowser>> | undefined;
   try {
-    runtime = await startProjectServer(options.appDirectory, [entries.plugin], plan.projectPath);
-    browser = await openPreviewBrowser(plan.projectPath, options.viewport, options.readiness, options.privacy, options.appDirectory);
+    runtime = await startProjectServer(options.appDirectory, [entries.plugin], plan.projectPath, 0, options.isolatedExploration);
+    browser = await openPreviewBrowser(plan.projectPath, options.viewport, options.readiness, options.privacy, options.appDirectory, settings.jobs);
     await mkdir(join(output, "captures"), { recursive: true });
     for (let pass = 1; pass <= settings.attempts; pass++) {
       const pending = active.filter(({ report }) => report.status === "failed");
       if (!pending.length) break;
-      console.error(`Component preview pass ${pass}/${settings.attempts} · ${pending.length} targets.`);
+      analysisLog(`Component preview pass ${pass}/${settings.attempts} · ${pending.length} targets.`);
       const groups: Pending[][] = [];
       const groupSize = pass === 1 ? 2 : 1;
       for (let offset = 0; offset < pending.length; offset += groupSize) groups.push(pending.slice(offset, offset + groupSize));
@@ -337,7 +340,7 @@ Provide real file paths and exact export names (default for a default export). U
         }));
         if (checkpoint) await checkpoint(result());
       }
-      console.error(`Component previews rendered: ${active.filter(({ report }) => report.status === "rendered").length}/${active.length}.`);
+      analysisLog(`Component previews rendered: ${active.filter(({ report }) => report.status === "rendered").length}/${active.length}.`);
     }
   } catch (error) {
     for (const item of active.filter(({ report }) => report.status !== "rendered")) {

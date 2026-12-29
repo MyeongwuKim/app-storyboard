@@ -1,3 +1,4 @@
+import { aiLimitError, analysisLog, countAnalysis, countDataReuse, recordUsage, reportProgress, reportStage, reserveAiCall } from "./progress.js";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,18 +15,20 @@ import { groupParts, splitSource, verifyEvidence } from "./source-batches.js";
 import type { SourcePart } from "./source-batches.js";
 import { compileStructure } from "./application-structure.js";
 import { executableScenario, prepareTransitionGraph } from "./transition-plan.js";
-import { analysisEngineIdentity, countAnalysis } from "./analysis-cache.js";
+import { analysisEngineIdentity, openAnalysisCache, semanticInputKey } from "./analysis-cache.js";
 import type { AnalysisCache } from "./analysis-cache.js";
 import { affectedTargets, sourceImpact } from "./source-impact.js";
 import { scopeFrontend } from "./frontend.js";
 import { scenarioExecutionKey } from "./runtime-work.js";
 import { modelInput } from "./private-input.js";
+import { scopedTargetIds } from "./tab-scope.js";
 
 const exec = promisify(execFile);
 const skillFile = new URL("../skills/storyboard-discovery/SKILL.md", import.meta.url);
 export const discoveryInstructions = () => readFile(skillFile, "utf8");
 export const legacyDiscoverySkill = (skill: string) => skill.split("\n## CLI execution\n")[0].trimEnd() + "\n";
 export const fileReviewInstructions = (skill: string) => skill.split("\n## Cross-file integration")[0].trimEnd() + "\n";
+const relationshipInstructions = (skill: string) => legacyDiscoverySkill(skill).split("\n## Source wireframes")[0];
 
 /** 엔진 갱신 후에도 같은 파일 검토 지침으로 얻은 인용은 현재 해시와 원문을 대조해 재사용한다. */
 export function compatibleFileReviews(plan: ProjectPlan, skill: string) {
@@ -35,19 +38,32 @@ export function compatibleFileReviews(plan: ProjectPlan, skill: string) {
     [fingerprint(review), fingerprint(review.replace("\n## Runtime plan\n\n", ""))].includes(reviewSkillHash ?? skillHash);
 }
 
+/** 구조화된 CLI 종료 이벤트만 신뢰한다. 모델의 답변, 도구 출력과 일반 로그에서 토큰 수를 추측하지 않는다. */
+function turnUsage(stdout: string) {
+  const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  for (const line of stdout.split("\n")) {
+    let event: { type?: unknown; usage?: Record<string, unknown> };
+    try { event = JSON.parse(line); } catch { continue; }
+    if (event?.type !== "turn.completed" || !event.usage) continue;
+    const { input_tokens: inputTokens, cached_input_tokens: cachedInputTokens, output_tokens: outputTokens } = event.usage;
+    if (count(inputTokens) && count(cachedInputTokens) && count(outputTokens) && cachedInputTokens <= inputTokens) {
+      return { inputTokens, cachedInputTokens, outputTokens };
+    }
+  }
+}
+
 /** 신뢰할 수 없는 소스를 프롬프트 데이터로 전달하고, 대상과 떨어진 빈 디렉터리에서 구조화 응답을 받는다. */
-export async function askCodex(mode: Parameters<typeof agentOutputSchema>[0], skill: string, input: unknown, planning = false, sourceOnly = false) {
+export async function askCodex(mode: Parameters<typeof agentOutputSchema>[0], skill: string, input: unknown, planning = false, sourceOnly = false, timeout = 180_000) {
+  const blocked = aiLimitError();
+  if (blocked) throw blocked;
   const work = await mkdtemp(join(tmpdir(), "storyboard-agent-"));
   try {
     const schema = join(work, "output-schema.json");
     const output = join(work, "output.json");
     await writeFile(schema, JSON.stringify(agentOutputSchema(mode)));
-    const args = ["exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
+    const args = ["exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
       "--sandbox", "read-only", "--cd", work, "--output-schema", schema, "--output-last-message", output, "-"];
-    countAnalysis("call");
-    const call = exec(process.env.APP_STORYBOARD_CODEX || "codex", args, { timeout: 180_000, maxBuffer: 24 * 1024 * 1024 });
-    call.child.stdin?.on("error", () => undefined);
-    const instructions = sourceOnly && mode === "discover"
+    const instructions = mode === "goals" ? "" : sourceOnly && mode === "discover"
       ? "\n\nReview every supplied source or part before proposing targets. Copy files[].path (the review key) into the review's path and files[].sourcePath (the real filename) into evidence.file. Use a file-specific finding and one short verbatim quote."
       : mode === "source-integrate" ? ""
       : mode === "data" || mode === "preview"
@@ -63,9 +79,17 @@ export async function askCodex(mode: Parameters<typeof agentOutputSchema>[0], sk
       : mode === "discover"
       ? "\n\nReview every supplied source or part before proposing targets. Copy files[].path (the review key) into the review's path and files[].sourcePath (the real filename) into evidence.file. Each review needs one exact quoted substring of a numbered source line and a short file-specific finding. Keep findings concise."
       : "\n\nUse valid Playwright locator syntax (role=button[name=\"Label\"], with no exact attribute). If only one assertion failed, retain the other distinctive assertions of the destination and adjust the failed assertion with source or runtime evidence. Preserve the target and keep a positive destination condition. For missing sessions, SDKs, fixtures or unsupported controls, omit the replacement unless the source supports a safe alternative.";
-    call.child.stdin?.end(`${skill}${instructions}\n\nMode: ${mode}\nInput data:\n${modelInput(input)}`);
+    const prompt = `${skill}${instructions}\n\nMode: ${mode}\nInput data:\n${modelInput(input)}`;
+    const stage = mode === "data" ? "data" : mode === "preview" || mode === "repair" ? "render" : undefined;
+    reserveAiCall();
+    const call = exec(process.env.APP_STORYBOARD_CODEX || "codex", args, { timeout, maxBuffer: 24 * 1024 * 1024 });
+    call.child.stdin?.on("error", () => undefined);
+    const callStage = countAnalysis("call", [], Buffer.byteLength(prompt), stage);
+    call.child.stdin?.end(prompt);
     try {
-      await call;
+      const { stdout } = await call;
+      const usage = callStage && turnUsage(stdout);
+      if (callStage && usage) recordUsage(callStage, usage);
     } catch (error) {
       const failure = error as NodeJS.ErrnoException & { killed?: boolean; stderr?: string };
       if (failure.code === "ENOENT") throw new Error("Codex executable is unavailable. Install and sign in to Codex to use discovery.");
@@ -73,6 +97,7 @@ export async function askCodex(mode: Parameters<typeof agentOutputSchema>[0], sk
       if (failure.stderr?.match(/(?:401 Unauthorized|authentication required|not logged in)/i)) {
         throw new Error("Codex authentication is required.");
       }
+      if (failure.killed) countAnalysis("timeout", [], 0, callStage);
       throw new Error(failure.killed ? "Codex exceeded the discovery time limit." : "Codex did not finish. Check its connectivity.");
     }
     return JSON.parse(await readFile(output, "utf8")) as unknown;
@@ -123,7 +148,7 @@ function flowSources(batch: PlannedTarget[], known: ReadonlyMap<string, PlannedT
 /** 한 진입점의 JSX와 내부 의존성을 따라가며 관련 원문을 우선 제공한다. */
 export function integrationSources(entry: PlannedTarget[], parts: ReadonlyMap<string, SourcePart[]>,
   dependencies: ReadonlyMap<string, string[]>, additional: readonly string[] = [], maxBytes = 125_000,
-  routes?: ReturnType<typeof indexSourceRelations>["routeSources"]) {
+  routes?: ReturnType<typeof indexSourceRelations>["routeSources"], primaryCount = 1) {
   const excerpts = flowSources(entry, new Map(), parts);
   const stem = (path: string) => path.split("/").at(-1)!.replace(/\.[^.]+$/, "");
   const jsxNames = (text: string) => [...text.matchAll(/<([A-Z][\w$]*)\b/g)].map((match) => match[1]);
@@ -144,7 +169,12 @@ export function integrationSources(entry: PlannedTarget[], parts: ReadonlyMap<st
   const files = new Map<string, SourcePart>();
   const entryFiles = excerpts.map(({ path }) => path);
   const scoped = [...boundaries.values()].flatMap((components) => [...components]);
-  const queue = [...new Set([...entryFiles.filter(isRouter), ...named, ...scoped, ...entryFiles, ...additional])]
+  const primary = new Set(entry.slice(0, primaryCount).flatMap((target) => {
+    const route = target.path && routes?.get(target.path);
+    return route ? [...(route.entryComponents.length ? route.entryComponents : route.components.slice(0, 1)),
+      route.declaration] : target.evidence.map(({ file }) => file);
+  }));
+  const queue = [...new Set([...primary, ...entryFiles.filter(isRouter), ...additional, ...scoped, ...named, ...entryFiles])]
     .filter((path) => parts.has(path)).map((path) => ({ path, depth: 0 }));
   const seen = new Set<string>();
   let remaining = maxBytes;
@@ -164,10 +194,13 @@ export function integrationSources(entry: PlannedTarget[], parts: ReadonlyMap<st
       const essential = dependency.filter((file) => linked.includes(file) &&
         (lines.length <= 80 || stem(file).startsWith(feature) || /(?:Card|Detail|Popup|Dialog|Sheet)$/.test(stem(file))) ||
         /(?:\/api\/|Api\.[cm]?[jt]s$|\/hooks\/use)/.test(file) && depth <= 1);
-      const priority = (file: string) => /(?:^|\/)api\//.test(file) ? 0 :
-        /(?:Card|Detail|Popup|Sheet)$/.test(stem(file)) ? 1 : stem(file).startsWith(feature) ? 2 : 3;
+      const priority = (file: string) => linked.includes(file) ? 0 :
+        /(?:^|\/)hooks\//.test(file) ? 1 : 2;
       const pending = essential.sort((a, b) => priority(a) - priority(b)).map((file) => ({ path: file, depth: depth + 1 }));
-      if (depth <= 1) queue.unshift(...pending);
+      if (depth <= 1) {
+        const next = queue.findIndex(({ path }) => !primary.has(path));
+        queue.splice(next === -1 ? queue.length : next, 0, ...pending);
+      }
       else queue.push(...pending);
       queue.push(...dependency.filter((file) => !essential.includes(file)).map((file) => ({ path: file, depth: depth + 1 })));
     } else if (!boundaries.has(path) && !named.length) {
@@ -175,10 +208,23 @@ export function integrationSources(entry: PlannedTarget[], parts: ReadonlyMap<st
     }
     const size = parts.get(path)?.reduce((total, part) => total + part.bytes, 0) ?? 0;
     if (router || size > Math.min(remaining, 72_000)) {
-      const excerpt = excerptsByPath.get(path);
-      if (excerpt && excerpt.bytes < remaining) {
+      const excerpt = excerptsByPath.get(path) ?? (primary.has(path) ? parts.get(path)?.[0] : undefined);
+      if (excerpt && excerpt.bytes < remaining - (primary.has(path) && !router ? 1500 : 0)) {
         files.set(path, excerpt);
         remaining -= excerpt.bytes;
+      } else if (primary.has(path) && !router) {
+        const prioritized = lines.filter(({ text }) => /\b(?:return|on[A-Z]\w*|useState|useReducer|navigate|dispatch)\b|<[A-Z]/.test(text));
+        const anchors = new Set(prioritized.map(({ line }) => line));
+        const selected: SourcePart["lines"] = [];
+        let bytes = 0;
+        for (const line of lines) {
+          if (![-2, -1, 0, 1, 2].some((offset) => anchors.has(line.line + offset))) continue;
+          const size = Buffer.byteLength(line.text) + 10;
+          if (bytes + size > Math.min(remaining - 1500, 22_000)) break;
+          selected.push(line);
+          bytes += size;
+        }
+        if (selected.length) { files.set(path, { id: path, path, lines: selected, bytes }); remaining -= bytes; }
       }
       continue;
     }
@@ -187,6 +233,115 @@ export function integrationSources(entry: PlannedTarget[], parts: ReadonlyMap<st
     remaining -= size;
   }
   return [...files.values()];
+}
+
+/** 큰 진입 파일과 직접 렌더링되는 자식이 첫 입력에 다 들어가지 않으면 별도 검토 작업으로 보존한다. */
+function integrationWork(scope: PlannedTarget[], related: PlannedTarget[], parts: ReadonlyMap<string, SourcePart[]>,
+  index: ReturnType<typeof indexSourceRelations>) {
+  const base = integrationSources([...scope, ...related], parts, index.dependencies, [], 32_000, index.routeSources, scope.length);
+  const roots = new Set(scope.flatMap(({ path, evidence }) => {
+    const route = path && index.routeSources.get(path);
+    return route ? route.entryComponents.length ? route.entryComponents : route.components.slice(0, 1) : evidence.map(({ file }) => file);
+  }));
+  const required = new Set(roots);
+  for (const file of roots) {
+    const names = new Set((parts.get(file) ?? []).flatMap(({ lines }) => lines.flatMap(({ text }) =>
+      [...text.matchAll(/<([A-Z][\w$]*)\b/g)].map((match) => match[1]))));
+    for (const dependency of index.dependencies.get(file) ?? []) {
+      if (names.has(dependency.split("/").at(-1)!.replace(/\.[^.]+$/, ""))) required.add(dependency);
+    }
+  }
+  const covered = new Map(base.map(({ path, lines }) => [path, new Set(lines.map(({ line, text }) => JSON.stringify([line, text])))]));
+  const missing = [...required].flatMap((path) => (parts.get(path) ?? []).flatMap((part) => {
+    const lines = part.lines.filter(({ line, text }) => !covered.get(path)?.has(JSON.stringify([line, text])));
+    return lines.length ? [{ ...part, lines }] : [];
+  }));
+  const context = flowSources(scope, new Map(), parts).filter(({ path }) => roots.has(path) ||
+    scope.some((target) => target.path && index.routeSources.get(target.path)?.declaration === path));
+  const work = [base];
+  let batch = new Map<string, SourcePart>();
+  let bytes = 0;
+  // 여러 작은 자식 파일은 하나의 작업에 묶고, 큰 파일은 원본 줄 번호를 보존해 나눈다.
+  function save() {
+    if (!batch.size) return;
+    let anchorBytes = 0;
+    for (const part of context) {
+      const existing = batch.get(part.path);
+      const recorded = new Set(existing?.lines.map(({ line, text }) => JSON.stringify([line, text])) ?? []);
+      const anchors = new Set(scope.flatMap(({ evidence }) => evidence.filter(({ file }) => file === part.path).map(({ line }) => line)));
+      const supporting = part.lines.filter(({ line }) => [...anchors].some((anchor) => Math.abs(anchor - line) <= 10));
+      for (const line of supporting) {
+        const key = JSON.stringify([line.line, line.text]);
+        const size = Buffer.byteLength(line.text) + 10;
+        if (recorded.has(key) || anchorBytes + size > 6_000) continue;
+        recorded.add(key);
+        anchorBytes += size;
+        const item = batch.get(part.path) ?? { ...part, lines: [], bytes: 0 };
+        item.lines.push(line);
+        item.bytes += size;
+        batch.set(part.path, item);
+      }
+    }
+    work.push([...batch.values()].map((part) => ({ ...part, lines: part.lines.sort((a, b) => a.line - b.line) })));
+    batch = new Map();
+    bytes = 0;
+  }
+  for (const part of missing) for (const line of part.lines) {
+    const size = Buffer.byteLength(line.text) + 10;
+    if (bytes + size > 24_000) save();
+    const item = batch.get(part.path) ?? { ...part, lines: [], bytes: 0 };
+    item.lines.push(line);
+    item.bytes += size;
+    batch.set(part.path, item);
+    bytes += size;
+  }
+  save();
+  return work;
+}
+
+/** 후보 설명이나 외부 분기 메타데이터가 달라져도 이미 시간 초과된 동일 원문 묶음은 작게 재개한다. */
+export function relationshipPartitionTimeoutKey(files: SourcePart[], scope: PlannedTarget[]) {
+  return "partition-timeout-" + fingerprint(semanticInputKey([
+    scope.map(({ id, path }) => [id, path]),
+    files.map(({ path, lines }) => [path, lines.map(({ line, text }) => [line, text])]),
+  ]));
+}
+
+/** 같은 입력이 제한 시간을 초과하면 원문과 진입점 인용을 보존한 더 작은 작업으로 나눈다. */
+export function splitRelationshipWork(files: SourcePart[], scope: PlannedTarget[]) {
+  const total = files.reduce((sum, part) => sum + part.bytes, 0);
+  if (total < 12_000) return [];
+  const halves: SourcePart[][] = [[], []];
+  let bytes = 0;
+  for (const part of files) for (const line of part.lines) {
+    const index = bytes < total / 2 ? 0 : 1;
+    const size = Buffer.byteLength(line.text) + 10;
+    let item = halves[index].find(({ path }) => path === part.path);
+    if (!item) { item = { ...part, lines: [], bytes: 0 }; halves[index].push(item); }
+    item.lines.push(line);
+    item.bytes += size;
+    bytes += size;
+  }
+  if (halves.some((half) => !half.length)) return [];
+  for (const half of halves) {
+    let anchors = 0;
+    for (const part of files) {
+      const exact = scope.flatMap(({ evidence }) => evidence.filter(({ file }) => file === part.path).map(({ line }) => line));
+      for (const line of part.lines) {
+        if (!exact.some((anchor) => Math.abs(anchor - line.line) <= 2)) continue;
+        const size = Buffer.byteLength(line.text) + 10;
+        if (anchors + size > 4_000) continue;
+        let item = half.find(({ path }) => path === part.path);
+        if (!item) { item = { ...part, lines: [], bytes: 0 }; half.push(item); }
+        if (item.lines.some((entry) => entry.line === line.line && entry.text === line.text)) continue;
+        item.lines.push(line);
+        item.bytes += size;
+        anchors += size;
+      }
+      half.find(({ path }) => path === part.path)?.lines.sort((a, b) => a.line - b.line);
+    }
+  }
+  return halves.every((half) => half.reduce((sum, part) => sum + part.bytes, 0) < total * .85) ? halves : [];
 }
 
 /** 통합 응답의 대상과 각 흐름 근거를 실제로 전달한 원문에 맞춰 검증한다. */
@@ -240,6 +395,8 @@ type DiscoveryOptions = {
   appDirectory?: string;
   inventory?: Awaited<ReturnType<typeof inventoryProject>>;
   focus?: string[];
+  scope?: string[];
+  sourceIndex?: ReturnType<typeof indexSourceRelations>;
   runtimeFeedback?: boolean;
   sourceOnly?: boolean;
   checkpoint: (plan: ProjectPlan) => Promise<void>;
@@ -247,14 +404,22 @@ type DiscoveryOptions = {
 
 /** 현재 해시와 인용문을 확인해 검토한 부분만 재사용하고, 나머지 소스는 묶음 단위로 검증한다. */
 export async function discoverProject(projectPath: string, outputDirectory: string, options: DiscoveryOptions): Promise<ProjectPlan> {
+  reportStage("source", "running", "Index source files and validate saved reviews");
   const root = await realpath(projectPath);
   const skill = await readFile(skillFile, "utf8");
   const skillHash = fingerprint(skill);
   const reviewSkill = fileReviewInstructions(skill);
   const sourceSkill = legacyDiscoverySkill(skill);
   const wireframeSkill = sourceSkill.split("\n## Runtime plan")[0] + "\n\n## Source wireframes" + sourceSkill.split("\n## Source wireframes")[1];
+  const relationSkill = options.sourceOnly ? wireframeSkill : relationshipInstructions(skill);
   const reviewSkillHash = fingerprint(options.sourceOnly ? wireframeSkill : reviewSkill);
-  const engine = options.cache?.engine ?? await analysisEngineIdentity();
+  const engine = options.cache?.engine ?? await analysisEngineIdentity("source");
+  const relationshipMemoEngine = fingerprint(JSON.stringify([await analysisEngineIdentity("relationships"), relationSkill,
+    acceptIntegration.toString(), options.sourceOnly ?? false]));
+  const relationshipEngine = fingerprint(JSON.stringify([relationshipMemoEngine,
+    integrationSources.toString(), integrationWork.toString(), splitRelationshipWork.toString(), integrationInput.toString()]));
+  const relationshipCache = options.cache && await openAnalysisCache(outputDirectory, root,
+    { phase: "relationships", appDirectory: options.appDirectory ?? root, sourceOnly: options.sourceOnly ?? false }, options.cache.full, relationshipMemoEngine);
   const inventory = options.inventory ?? await inventoryProject(root, outputDirectory);
   if (options.resume && options.resume.projectPath !== root) throw new Error("The discovery checkpoint belongs to a different project.");
   const legacy = options.legacy && options.legacy.projectPath === root && !options.legacy.inventory.engine &&
@@ -264,11 +429,12 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
     compatibleFileReviews(candidate, skill)) ? candidate : undefined;
   const oldFiles = new Map(previous?.inventory.files.map((file) => [file.path, file]));
   const partsByFile = new Map(inventory.sources.map((source) => [source.file.path, splitSource(source)]));
-  const sourceIndex = indexSourceRelations(root, inventory.files.filter(({ status, hash }) => status !== "excluded" || hash).map(({ path }) => path),
+  const sourceIndex = options.sourceIndex ?? indexSourceRelations(root, inventory.files.filter(({ status, hash }) => status !== "excluded" || hash).map(({ path }) => path),
     { wireframes: options.sourceOnly, appDirectory: options.appDirectory });
   const dependencies = Object.fromEntries(sourceIndex.dependencies);
-  const baseline = [options.resume, options.cached].find((plan) => plan?.inventory.engine === engine &&
-    plan.inventory.skillHash === skillHash && plan.structure &&
+  const baseline = [options.resume, options.cached].find((plan) => plan?.structure &&
+    (plan.inventory.relationshipEngine === relationshipEngine ||
+      !plan.inventory.relationshipEngine && plan.inventory.engine === engine && plan.inventory.skillHash === skillHash) &&
     (plan.inventory.analysisMode ?? (plan.structure.relationshipAnalysis?.evidence ? "source" : "runtime")) ===
       (options.sourceOnly ? "source" : "runtime")) ?? legacy;
   const comparable = previous && !previous.inventory.engine ? inventory.files.filter(({ status }) => status !== "excluded") : inventory.files;
@@ -276,7 +442,38 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
   const dirty = baseline && impact ? affectedTargets(baseline.targets, baseline.structure, impact, sourceIndex.routeSources) : new Set<string>();
   const changed = previous ? sourceImpact(previous.inventory.files, comparable).changed : new Set<string>();
   const integrationTargets = new Set(baseline?.inventory.integrationTargets ?? []);
-  if (impact) console.error(`Source changes: ${impact.added.length} added, ${impact.modified.length} modified, ${impact.removed.length} removed.`);
+  // 전체 라우터 인덱스는 유지하고, 정적으로 연결된 Root와 공유 의존성에 파일 검토 예산을 우선 배정한다.
+  const sourceNavigation = sourceIndex.navigation.length ? sourceIndex.navigation :
+    [...sourceIndex.declaredRoutes.values()].filter(({ path }) => !/[:*]/.test(path)).map(({ path, evidence }) => ({ path, label: path, evidence }));
+  const rootReviewFiles: Record<string, string[]> = {};
+  const requestedRoots = sourceNavigation.filter(({ path, label }) => options.scope?.some((value) =>
+    [path.toLowerCase(), label.toLowerCase()].includes(value.toLowerCase())));
+  const declarations = new Set([...sourceIndex.routeSources.values()].map(({ declaration }) => declaration));
+  for (const { path } of sourceNavigation) {
+    const own = sourceIndex.routeSources.get(path);
+    if (!own?.components.length) continue;
+    const owned = scopedTargetIds(previous?.targets ?? [], sourceNavigation, [path], baseline?.structure?.transitions);
+    const branch = (previous?.targets ?? []).filter(({ id }) => owned.has(id));
+    const branchPaths = new Set(branch.flatMap(({ path }) => path ?? []));
+    const routes = [...sourceIndex.routeSources].filter(([route]) => branchPaths.has(route) || route === path ||
+      path !== "/" && route.startsWith(path + "/") && !sourceNavigation.some((other) => other.path !== path &&
+        (route === other.path || route.startsWith(other.path + "/"))));
+    const files = new Set(routes.flatMap(([, { declaration, components }]) => [declaration, ...components]));
+    for (const target of branch) if (target.path !== path || !own.entryComponents.length) for (const evidence of target.evidence) files.add(evidence.file);
+    const ownEntries = new Set(routes.flatMap(([, route]) => route.entryComponents));
+    const foreignEntries = new Set(sourceNavigation.filter((other) => other.path !== path)
+      .flatMap((other) => sourceIndex.routeSources.get(other.path)?.entryComponents ?? []).filter((file) => !ownEntries.has(file)));
+    const shared = new Set(sourceNavigation.filter((other) => other.path !== path)
+      .flatMap((other) => sourceIndex.routeSources.get(other.path)?.components ?? []));
+    for (const file of files) if (!declarations.has(file)) for (const dependency of sourceIndex.dependencies.get(file) ?? []) {
+      if (!foreignEntries.has(dependency) || !shared.has(file)) files.add(dependency);
+    }
+    rootReviewFiles[path] = [...files].sort();
+  }
+  const selectedReviewFiles = options.scope?.length && requestedRoots.length === options.scope.length &&
+    requestedRoots.every(({ path }) => rootReviewFiles[path]) ?
+    new Set(requestedRoots.flatMap(({ path }) => rootReviewFiles[path])) : undefined;
+  if (impact) analysisLog(`Source changes: ${impact.added.length} added, ${impact.modified.length} modified, ${impact.removed.length} removed.`);
   const parts = [...partsByFile.values()].flat();
   const targets = new Map<string, PlannedTarget>();
   const scenarios = new Map<string, PlannedScenario>();
@@ -325,7 +522,7 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
       }
     }
     return { schemaVersion: 1, projectPath: root, app, inventory: { skillHash, reviewSkillHash, fingerprint: inventory.fingerprint, files: inventory.files,
-      engine, integrationTargets: [...integrationTargets].filter((id) => targets.has(id)), analysisMode: options.sourceOnly ? "source" : "runtime" },
+      engine, relationshipEngine, rootReviewFiles, integrationTargets: [...integrationTargets].filter((id) => targets.has(id)), analysisMode: options.sourceOnly ? "source" : "runtime" },
       targets: [...targets.values()], scenarios: [...scenarios.values()].filter((scenario) => executableScenario(scenario, targets)),
       fixtures: [...fixtures.values()].filter(({ targetId }) => targets.has(targetId)), diagnostics: [...diagnostics] };
   }
@@ -373,22 +570,41 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
   }
   await checkpointFileReviews();
   const reused = inventory.files.filter(({ status }) => status === "analyzed").length;
-  if (reused) console.error(`Reused verified reviews for ${reused} unchanged files.`);
+  if (reused) analysisLog(`Reused verified reviews for ${reused} unchanged files.`);
   const filePaths = inventory.sources.map(({ file }) => file.path);
+  const requestedFiles = new Set<string>();
+  const reportFiles = (done: number) => reportProgress({ type: "metrics", values: {
+    files: { done, total: filePaths.length, reused, requested: requestedFiles.size },
+    screens: { discovered: [...targets.values()].filter(({ kind }) => kind !== "component").length },
+  } });
+  reportFiles(reused);
   let submitted = 0;
   let stop = false;
+  // 이미 시작한 병렬 요청의 정상 응답은 반영하고, 거절된 요청은 실패 재시도나 시간 초과 분할 대상으로 보내지 않는다.
+  function stoppedByLimit(error: unknown, messages = diagnostics) {
+    const limit = aiLimitError();
+    if (!limit || error !== limit) return false;
+    stop = true;
+    if (!messages.includes(limit.message)) messages.push(limit.message);
+    return true;
+  }
   // 시간 제한에 걸린 파일 묶음은 더 작게 나눠 같은 요청을 반복하지 않는다.
   const ceilings = previous?.diagnostics.some((message) => message.includes("Codex exceeded the discovery time limit.")) ?
     [2, 1] : [30, 10, 4, 1];
   const budget = options.maxBatches ?? Infinity;
   for (const [round, maxFiles] of ceilings.entries()) {
-    const groups = groupParts(parts.filter((part) => !part.review), maxFiles).slice(0, budget - submitted);
+    const groups = groupParts(parts.filter((part) => !part.review && (!selectedReviewFiles || selectedReviewFiles.has(part.path))), maxFiles).slice(0, budget - submitted);
     for (let index = 0; index < groups.length && !stop; index += options.jobs) {
       const wave = groups.slice(index, index + options.jobs);
+      reportStage("source", "running", "Review source batches");
+      for (const batch of wave) for (const { path } of batch) requestedFiles.add(path);
+      reportProgress({ type: "metrics", values: { batches: { round: round + 1, first: index + 1,
+        last: index + wave.length, total: groups.length } } });
+      reportFiles(inventory.files.filter(({ status }) => status === "analyzed").length);
       const knownTargets = [...targets.values()].slice(0, 100).map(({ id, path, title }) => ({ id, path, title }));
       const results = await Promise.allSettled(wave.map((batch, offset) => {
         countAnalysis("batch", batch.map(({ path }) => path));
-        console.error(`Discovering source batch ${index + offset + 1}/${groups.length} (pass ${round + 1}, ${batch.length} source parts).`);
+        analysisLog(`Discovering source batch ${index + offset + 1}/${groups.length} (pass ${round + 1}, ${batch.length} source parts).`);
         return askCodex("discover", options.sourceOnly ? wireframeSkill : reviewSkill,
           { project: app, inventory: filePaths.slice(0, 600), knownTargets,
           dependencies: Object.fromEntries(batch.map(({ path }) => [path, sourceIndex.dependencies.get(path) ?? []])),
@@ -402,6 +618,7 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
           continue;
         }
         const error: unknown = result.reason;
+        if (stoppedByLimit(error)) continue;
         const detail = error instanceof Error && /^(Codex executable|Codex did not|Codex exceeded|Codex rejected|Codex authentication)/.test(error.message)
           ? error.message : "Codex returned unusable structured analysis.";
         diagnostics.push(`Pass ${round + 1}, batch ${index + offset + 1}: ${detail}`);
@@ -410,32 +627,37 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
       submitted += wave.length;
       await checkpointFileReviews();
       const analyzed = inventory.files.filter(({ status }) => status === "analyzed").length;
-      console.error(`Verified ${analyzed}/${filePaths.length} readable source files.`);
+      reportFiles(analyzed);
+      analysisLog(`Verified ${analyzed}/${filePaths.length} readable source files.`);
     }
     if (stop || submitted >= budget) break;
   }
 
   for (const { file } of inventory.sources) {
     const missing = partsByFile.get(file.path)!.filter((part) => !part.review);
-    if (missing.length) file.reason = stop ? "Discovery could not continue"
+    if (missing.length) file.reason = selectedReviewFiles && !selectedReviewFiles.has(file.path) ? "Deferred outside the selected root" : stop ? "Discovery could not continue"
       : submitted >= budget ? "Discovery batch budget reached"
       : `Missing verified review for ${missing.length} source part(s) after retries`;
   }
   const reviewed = snapshot();
   const pending = inventory.files.filter(({ status }) => status === "unanalyzed").length;
+  const sourcePending = inventory.files.filter(({ status, path }) => status === "unanalyzed" &&
+    (!selectedReviewFiles || selectedReviewFiles.has(path))).length;
+  reportStage("source", sourcePending ? "partial" : requestedFiles.size ? "done" : reused ? "reused" : "skipped");
+  reportStage("relationships", "running", "Find entry screens and build their hierarchy");
   const resumingJourneys = previous?.inventory.fingerprint === reviewed.inventory.fingerprint && !!previous.journeys?.length;
   if (!options.sourceOnly && !options.runtimeFeedback && !pending && !stop && submitted < budget && !resumingJourneys) {
     const planned = new Set(reviewed.scenarios.flatMap(({ steps }) => steps.map(({ targetId }) => targetId)));
     const gaps = reviewed.targets.filter((target) => target.kind !== "component" && !planned.has(target.id) &&
       (target.kind !== "route" || !target.path || !hasPositiveCondition(target.expect)));
     const size = 8;
-    for (let index = 0; index < gaps.length && submitted < budget; index += options.jobs * size) {
+    for (let index = 0; index < gaps.length && submitted < budget && !stop; index += options.jobs * size) {
       const batches = [];
       for (let offset = index; offset < gaps.length && batches.length < Math.min(options.jobs, budget - submitted); offset += size) {
         batches.push(gaps.slice(offset, offset + size));
       }
       const known = [...targets.values()].map(({ id, path, title, parentId, requiresAuth }) => ({ id, path, title, parentId, requiresAuth }));
-      console.error(`Planning entry for ${Math.min(index + batches.length * size, gaps.length)}/${gaps.length} uncovered screen candidates.`);
+      analysisLog(`Planning entry for ${Math.min(index + batches.length * size, gaps.length)}/${gaps.length} uncovered screen candidates.`);
       const answers = await Promise.allSettled(batches.map(async (batch) => {
         const files = flowSources(batch, targets, partsByFile);
         const draft = discoveryDraftSchema.parse(await askCodex("discover", skill, {
@@ -450,7 +672,7 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
       submitted += batches.length;
       for (const answer of answers) {
         if (answer.status === "fulfilled") merge(answer.value.files, answer.value.draft, true);
-        else diagnostics.push("Some screen candidates could not be replanned across source files.");
+        else if (!stoppedByLimit(answer.reason)) diagnostics.push("Some screen candidates could not be replanned across source files.");
       }
       await options.checkpoint(snapshot());
     }
@@ -512,11 +734,23 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
     if (proof) relationshipEvidence[id] = proof;
     reviewedRelationships.add(id);
   }
-  const needsIntegration = assigned.filter(({ id }) => !reviewedRelationships.has(id));
+  const navigation = sourceIndex.navigation.length ? sourceIndex.navigation :
+    assigned.filter(({ path }) => path && !/[:*]/.test(path)).map(({ path, title, evidence }) => ({ path: path!, label: title, evidence: evidence[0] }));
+  const selectedIds = options.scope?.length ? scopedTargetIds([...targets.values()], navigation, options.scope,
+    baseline?.structure?.transitions) : undefined;
+  const needsIntegration = assigned.filter(({ id }) => !reviewedRelationships.has(id) && (!selectedIds || selectedIds.has(id)));
+  const reusedRelationships = reviewedRelationships.size;
+  const reportRelationships = () => reportProgress({ type: "metrics", values: {
+    relationships: { done: assigned.filter(({ id }) => (!selectedIds || selectedIds.has(id)) && reviewedRelationships.has(id)).length,
+      total: assigned.filter(({ id }) => !selectedIds || selectedIds.has(id)).length,
+      reused: selectedIds ? [...reviewedRelationships].filter((id) => selectedIds.has(id) && !needsIntegration.some((target) => target.id === id)).length : reusedRelationships },
+    screens: { discovered: [...targets.values()].filter(({ kind }) => kind !== "component").length },
+  } });
+  reportRelationships();
   const focused = needsIntegration.filter(({ id, path }) => focus.has(id) || Boolean(path && focus.has(path)));
   const rest = needsIntegration.filter((entry) => !focused.includes(entry));
   const scopes = [...focused.map((entry) => [entry])];
-  const scopeSize = options.sourceOnly ? 2 : 3;
+  const scopeSize = options.sourceOnly ? 2 : options.scope?.length ? 1 : 3;
   for (let index = 0; index < rest.length; index += scopeSize) scopes.push(rest.slice(index, index + scopeSize));
   const integrated: IntegrationDraft["transitions"] = [];
   const savedTransitions = baseline?.structure?.transitions.filter((edge) => edge.role !== "hierarchy" &&
@@ -526,22 +760,40 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
   function rememberIntegration<T>(mode: "source-integrate" | "integrate", instructions: string, input: unknown,
     parse: (value: unknown) => T, reusable: (value: T) => boolean) {
     const ask = async () => parse(await askCodex(mode, instructions, input));
-    return options.cache?.remembered(JSON.stringify([mode, instructions, input]), parse, ask, reusable) ?? ask();
+    return relationshipCache?.remembered(semanticInputKey([mode, instructions, input]), parse, ask, reusable) ?? ask();
   }
   const unresolvedScopes: { scope: PlannedTarget[]; files: SourcePart[]; pending: IntegrationDraft["transitions"] }[] = [];
   let contracts: ReturnType<typeof indexDataContracts> | undefined;
-  function integrationInput(scope: PlannedTarget[], files: SourcePart[], unresolved = [] as IntegrationDraft["transitions"]) {
+  function integrationInput(scope: PlannedTarget[], files: SourcePart[], unresolved = [] as IntegrationDraft["transitions"],
+    known = targets, workUnit = false) {
     const ids = new Set(scope.map(({ id }) => id));
+    const numbered = new Map(files.map(({ path, lines }) => [path, lines]));
+    const verified = (target: PlannedTarget) => target.evidence.filter((item) => verifyEvidence(item, numbered.get(item.file) ?? []));
+    const relevant = new Set(ids);
+    if (!workUnit) for (const id of relevant) for (const target of known.values()) if (target.parentId === id) relevant.add(target.id);
+    const declarations = new Set([...sourceIndex.routeSources.values()].map(({ declaration }) => declaration));
+    for (const target of known.values()) if (verified(target).some(({ file }) => !declarations.has(file))) relevant.add(target.id);
+    if (workUnit) {
+      const sourceText = files.flatMap(({ lines }) => lines.map(({ text }) => text)).join("\n");
+      for (const target of known.values()) if (target.path && target.path !== "/" &&
+        [`'${target.path}'`, `"${target.path}"`, `\`${target.path}\``].some((literal) => sourceText.includes(literal))) relevant.add(target.id);
+      for (const id of relevant) {
+        const parent = known.get(id)?.parentId;
+        if (parent) relevant.add(parent);
+      }
+    }
+    if (!workUnit) for (const edge of savedTransitions) if (relevant.has(edge.from)) relevant.add(edge.to);
     contracts ??= indexDataContracts(inventory.sources.map(({ file, content }) => ({ path: file.path, content })), root);
     const documents = new Set(files.flatMap(({ lines }) => lines.flatMap(({ text }) =>
       [...text.matchAll(/\b\w+Document\b/g)].map((match) => match[0]))));
     const paths = new Set(files.map(({ path }) => path));
     const reads = [...contracts.values()].filter(({ source }) => documents.has(source.quote) || paths.has(source.file))
       .map(({ operation, source }) => ({ operation, source }));
-    return { entries: scope, related: [...targets.values()].filter(({ parentId }) => parentId && ids.has(parentId)),
-      existingJourneys: journeys.flatMap(({ steps }) => steps.filter(({ from }) => ids.has(from))),
+    const evidenceInInput = (target: PlannedTarget) => ({ ...target, evidence: verified(target) });
+    return { entries: scope.map(evidenceInInput), related: [...known.values()].filter(({ id, parentId }) => parentId && ids.has(parentId) && (!workUnit || relevant.has(id))).map(evidenceInInput),
+      existingJourneys: workUnit ? [] : journeys.flatMap(({ steps }) => steps.filter(({ from }) => ids.has(from))),
       unresolved, reads,
-      targets: [...targets.values()].map(({ id, path, title, kind, parentId, group }) => ({ id, path, title, kind, parentId, group })),
+      targets: [...known.values()].filter(({ id }) => relevant.has(id)).map(({ id, path, title, kind, parentId, group }) => ({ id, path, title, kind, parentId, group })),
       scenarios: current.scenarios.filter(({ startUrl }) => scope.some(({ path }) => path === startUrl)),
       files: files.map(({ path, lines }) => ({ path, content: lines.map(({ line, text }) => `${line}\t${text}`).join("\n") })),
     };
@@ -561,6 +813,14 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
     result.structure.transitions.push(...savedTransitions.map((edge) => ({ ...edge,
       replay: edge.replay?.filter((replay) => (!replay.dataTargetId || live.has(replay.dataTargetId)) &&
         replay.steps.every(({ targetId, transitionId }) => live.has(targetId) && !dirty.has(targetId) && (!transitionId || liveEdges.has(transitionId)))) })));
+    if (selectedReviewFiles) for (const { path } of requestedRoots) {
+      const owned = scopedTargetIds(result.targets, sourceNavigation, [path], result.structure.transitions);
+      const original = new Set(rootReviewFiles[path]);
+      const files = new Set(original);
+      for (const target of result.targets) if (owned.has(target.id) && target.path !== path) for (const { file } of target.evidence) files.add(file);
+      for (const file of files) if (!original.has(file) && !declarations.has(file)) for (const dependency of sourceIndex.dependencies.get(file) ?? []) files.add(dependency);
+      rootReviewFiles[path] = [...files].sort();
+    }
     const pendingRelationships = assigned.map(({ id }) => id).filter((id) => !reviewedRelationships.has(id));
     if (pendingRelationships.length) result.diagnostics.push(`Cross-file relationship analysis is pending for ${pendingRelationships.length} entries.`);
     result = prepareTransitionGraph(result, { integrated, prepared: true, analysis: {
@@ -571,15 +831,16 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
     return result;
   }
   if ((!pending || options.runtimeFeedback || options.sourceOnly) && !stop && submitted < budget) {
-    const selected = scopes.slice(0, budget - submitted);
-    for (let index = 0; index < selected.length; index += options.jobs) {
-      const wave = selected.slice(index, index + options.jobs);
-      console.error(`Integrating source relationships for entry group ${index + 1}–${index + wave.length}/${scopes.length}.`);
+    const selected = options.sourceOnly ? scopes.slice(0, budget - submitted) : scopes;
+    for (let index = 0; index < selected.length && !stop;) {
+      const wave = selected.slice(index, index + Math.max(1, Math.min(options.jobs, budget - submitted)));
+      reportStage("relationships", "running", "Review screen and component relationships");
+      if (submitted < budget) analysisLog(`Integrating source relationships for entry group ${index + 1}–${index + wave.length}/${scopes.length}.`);
       const answers = await Promise.allSettled(wave.map(async (scope) => {
         const ids = new Set(scope.map(({ id }) => id));
         const related = [...targets.values()].filter(({ parentId }) => parentId && ids.has(parentId));
         if (options.sourceOnly) {
-          const files = integrationSources([...scope, ...related.slice(0, 5)], partsByFile, sourceIndex.dependencies, [], 42_000, sourceIndex.routeSources);
+          const files = integrationSources([...scope, ...related.slice(0, 5)], partsByFile, sourceIndex.dependencies, [], 42_000, sourceIndex.routeSources, scope.length);
           const input = {
             entries: scope.map(({ id, path, title, evidence }) => ({ id, path, title, evidence })),
             knownTargets: [...targets.values()].map(({ id, path, title, parentId }) => ({ id, path, title, parentId })),
@@ -597,46 +858,99 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
           });
           const answer: IntegrationDraft = { reviewed: [], targets: draft.targets.map((target) => ({ ...target,
             expect: { visible: [], hidden: [], text: [] } })), transitions: draft.transitions.map((edge) => ({ ...edge, scenario: null })) };
-          return { answer, files, scope, proof };
+          return { results: [{ answer, files, proof }], scope, complete: true };
         }
-        const files = integrationSources([...scope, ...related.slice(0, 10)], partsByFile, sourceIndex.dependencies,
-          [], scope.length === 1 ? 100_000 : undefined, sourceIndex.routeSources);
-        const answer = await rememberIntegration("integrate", skill, integrationInput(scope, files), integrationDraftSchema.parse,
-          (value) => scope.every(({ id }) => value.reviewed.includes(id)));
-        return { answer, files, scope, proof: [] };
+        const localTargets = new Map([...targets].filter(([id]) => !integrationTargets.has(id) || ids.has(id)));
+        const works = integrationWork(scope, related.filter(({ id }) => localTargets.has(id)), partsByFile, sourceIndex);
+        const results: { answer: IntegrationDraft; files: SourcePart[]; proof: never[] }[] = [];
+        for (let unit = 0; unit < works.length; unit++) {
+          const files = works[unit];
+          const input = integrationInput(scope, files, [], localTargets, true);
+          const instructions = relationSkill + "\n\nReview only the supplied source partition. Prioritize its rendered controls and immediate callback, state and destination evidence. Other partitions are checked separately. Do not expand to the entire route or repeat previously reviewed components. Return concise transitions with exact source quotes.";
+          const key = semanticInputKey(["integrate", instructions, input]);
+          const reusable = (value: IntegrationDraft) => scope.every(({ id }) =>
+            acceptIntegration(value, files, scope, new Map(localTargets)).reviewed.includes(id));
+          let answer = await relationshipCache?.lookup(key, integrationDraftSchema.parse, reusable);
+          const timeoutKey = "timeout-" + fingerprint(key);
+          const partitionTimeoutKey = relationshipPartitionTimeoutKey(files, scope);
+          if (!answer && (await relationshipCache?.resumeState(timeoutKey) ||
+            await relationshipCache?.resumeState(partitionTimeoutKey))) {
+            const smaller = splitRelationshipWork(files, scope);
+            if (!smaller.length) {
+              diagnostics.push("A relationship partition exceeded its time limit and remains pending because it cannot be divided further.");
+              break;
+            }
+            works.splice(unit, 1, ...smaller);
+            unit--;
+            continue;
+          }
+          if (answer) {
+            countDataReuse("relationshipUnits", 1);
+            analysisLog("Reused relationship work for " + scope.map(({ id }) => id).join(", ") + ".");
+          }
+          if (!answer) {
+            if (submitted >= budget) break;
+            submitted++;
+            analysisLog("Relationship work " + (results.length + 1) + "/" + works.length + " for " +
+              scope.map(({ id }) => id).join(", ") + ": " + files.map(({ path }) => path).join(", ") +
+              " (" + files.reduce((sum, item) => sum + item.bytes, 0) + " source bytes).");
+            try {
+              answer = integrationDraftSchema.parse(await askCodex("integrate", instructions, input));
+              if (reusable(answer)) await relationshipCache?.writeMemo(key, answer);
+            } catch (error) {
+              if (stoppedByLimit(error)) break;
+              if (error instanceof Error && error.message.includes("exceeded the discovery time limit")) {
+                await relationshipCache?.writeState(timeoutKey, { timeout: true });
+                await relationshipCache?.writeState(partitionTimeoutKey, { timeout: true });
+              }
+              diagnostics.push("A source integration group did not return valid relationships: " +
+                (error instanceof Error ? error.message.slice(0, 300) : "unknown error"));
+              break;
+            }
+          }
+          if (!reusable(answer)) break;
+          acceptIntegration(answer, files, scope, localTargets);
+          results.push({ answer, files, proof: [] });
+        }
+        return { results, scope, complete: results.length === works.length };
       }));
       for (const response of answers) {
         if (response.status === "rejected") {
+          if (stoppedByLimit(response.reason)) continue;
           diagnostics.push("A source integration group did not return valid relationships: " +
             (response.reason instanceof Error ? response.reason.message.slice(0, 300) : "unknown error"));
           continue;
         }
-        const { answer, files, scope, proof } = response.value;
-        const added = answer.targets.filter(({ id }) => !targets.has(id)).map(({ id }) => id);
-        const accepted = acceptIntegration(answer, files, scope, targets);
-        for (const id of added) if (targets.has(id)) integrationTargets.add(id);
-        integrated.push(...accepted.transitions);
-        for (const id of accepted.reviewed) reviewedRelationships.add(id);
-        for (const { id, evidence } of proof) {
-          reviewedRelationships.add(id);
-          relationshipEvidence[id] = evidence;
+        const { results, scope, complete } = response.value;
+        for (const { answer, files, proof } of results) {
+          const added = answer.targets.filter(({ id }) => !targets.has(id)).map(({ id }) => id);
+          const accepted = acceptIntegration(answer, files, scope, targets);
+          for (const id of added) if (targets.has(id)) integrationTargets.add(id);
+          integrated.push(...accepted.transitions);
+          if (complete) for (const id of accepted.reviewed) reviewedRelationships.add(id);
+          for (const { id, evidence } of proof) {
+            reviewedRelationships.add(id);
+            relationshipEvidence[id] = evidence;
+          }
+          const unresolved = accepted.transitions.filter(({ surface, scenario }) => surface === "screen" &&
+            (!scenario || !executableScenario(scenario, targets)));
+          if (!options.sourceOnly && unresolved.length) unresolvedScopes.push({ scope, files, pending: unresolved });
         }
-        const unresolved = accepted.transitions.filter(({ surface, scenario }) => surface === "screen" &&
-          (!scenario || !executableScenario(scenario, targets)));
-        if (!options.sourceOnly && unresolved.length) unresolvedScopes.push({ scope, files, pending: unresolved });
       }
-      submitted += wave.length;
+      if (options.sourceOnly) submitted += wave.length;
       await options.checkpoint(relationshipCheckpoint());
+      reportRelationships();
+      index += wave.length;
     }
   }
   const refinements = options.runtimeFeedback ? [] : unresolvedScopes.slice(0, budget - submitted);
-  for (let index = 0; index < refinements.length; index += options.jobs) {
+  for (let index = 0; index < refinements.length && !stop; index += options.jobs) {
     const group = refinements.slice(index, index + options.jobs);
-    console.error(`Planning replay for unresolved source transitions in ${index + group.length}/${refinements.length} entry groups.`);
+    analysisLog(`Planning replay for unresolved source transitions in ${index + group.length}/${refinements.length} entry groups.`);
     const answers = await Promise.allSettled(group.map(({ scope, files, pending: unresolved }) =>
       askCodex("integrate", skill, integrationInput(scope, files, unresolved)).then((value) => integrationDraftSchema.parse(value))));
     for (const [offset, answer] of answers.entries()) {
-      if (answer.status !== "fulfilled") continue;
+      if (answer.status !== "fulfilled") { stoppedByLimit(answer.reason); continue; }
       const { scope, files, pending: unresolved } = group[offset];
       const edges = acceptIntegration({ ...answer.value, targets: [] }, files, scope, targets).transitions;
       for (const edge of edges) {
@@ -666,10 +980,10 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
         verifyEvidence(evidence, available.get(evidence.file) ?? [])) }))));
     }
     if (!journeys.length) {
-      console.error("Assembling source-backed user journeys.");
+      analysisLog("Assembling source-backed user journeys.");
       submitted++;
       try { accept(await proposeJourney("Cross-feature journeys", focus)); }
-      catch { diagnostics.push("The agent did not provide a valid cross-feature journey graph."); }
+      catch (error) { if (!stoppedByLimit(error)) diagnostics.push("The agent did not provide a valid cross-feature journey graph."); }
     }
     const covered = new Set(journeys.flatMap(({ steps }) => steps.filter(({ role }) => role === "primary").flatMap(({ from, to }) => [from, to])));
     const groups = new Map<string, PlannedTarget[]>();
@@ -680,13 +994,13 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
     const gaps = [...groups].map(([name, members]) => ({ name, members,
       missing: members.filter(({ id, kind }) => kind !== "route" && !covered.has(id)).length }))
       .filter(({ missing }) => missing >= 3).sort((a, b) => b.missing - a.missing).slice(0, budget - submitted);
-    for (let index = 0; index < gaps.length; index += options.jobs) {
+    for (let index = 0; index < gaps.length && !stop; index += options.jobs) {
       const wave = gaps.slice(index, index + options.jobs);
-      console.error(`Composing journeys for ${index + wave.length}/${gaps.length} feature groups with uncovered states.`);
+      analysisLog(`Composing journeys for ${index + wave.length}/${gaps.length} feature groups with uncovered states.`);
       const answers = await Promise.allSettled(wave.map(({ name, members }) => proposeJourney(name, members)));
       for (const [offset, answer] of answers.entries()) {
         if (answer.status === "fulfilled") accept(answer.value);
-        else diagnostics.push(`Some journeys for ${wave[offset].name} remain unresolved.`);
+        else if (!stoppedByLimit(answer.reason)) diagnostics.push(`Some journeys for ${wave[offset].name} remain unresolved.`);
       }
     }
   }
@@ -695,9 +1009,13 @@ export async function discoverProject(projectPath: string, outputDirectory: stri
   if (choices && (choices.features.length || choices.milestones?.length) && resumingJourneys) result.structure!.overview = choices;
   else if (!options.sourceOnly && result.journeys?.length && !stop && submitted < budget) {
     try { result.structure!.overview = await selectOverview(result, skill); }
-    catch { result.diagnostics.push("The feature overview could not be summarized. Product pages remain available."); }
+    catch (error) { if (!stoppedByLimit(error, result.diagnostics)) result.diagnostics.push("The feature overview could not be summarized. Product pages remain available."); }
   }
   await options.checkpoint(result);
+  reportRelationships();
+  const relationshipStatus = result.structure?.relationshipAnalysis?.status;
+  reportStage("relationships", relationshipStatus === "complete" ? needsIntegration.length ? "done" : "reused" : "partial");
+  if (stop && !aiLimitError()) analysisLog(diagnostics.find((message) => /: Codex (executable|rejected|authentication)/.test(message)) ?? "Source analysis stopped.", true);
   return result;
 }
 

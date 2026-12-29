@@ -35,7 +35,7 @@ createRoot(document.getElementById("root")!).render(location.pathname === "/deta
   const secondHotspot = page.getByRole("button", { name: "Select on image: Inspect 2" });
   await page.getByRole("button", { name: "Elements", exact: true }).click();
   await secondHotspot.click();
-  await page.getByRole("button", { name: "로직 보기" }).click();
+  await page.getByRole("button", { name: "Show logic" }).click();
   await page.getByText("main.tsx:3", { exact: true }).waitFor();
   const slider = page.getByRole("slider", { name: "Zoom" });
   await slider.press("End");

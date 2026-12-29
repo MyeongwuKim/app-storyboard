@@ -45,7 +45,7 @@ function visualTag(tag: string, role?: string, classes = ""): Visual {
 }
 
 /** 타입 분석 결과와 JSX 사용 위치로 읽기 전용 요소 트리와 이벤트 근거를 구성한다. */
-export function createWireframeReader(root: string, checker: ts.TypeChecker, sources: readonly ts.SourceFile[]) {
+export function createWireframeReader(root: string, checker: ts.TypeChecker, sources: readonly ts.SourceFile[], dynamicLinks = false) {
   const resolveCallback = createJsxCallbacks(checker, sources);
   const local = new Set(sources);
   const graphs = new Map<string, WireframeEvent["callGraph"]>();
@@ -58,7 +58,9 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
     const { file, line, column } = at(node);
     return `${file}:${line}:${column}`;
   };
+  const sourceFiles = new Map<string, ts.SourceFile>();
   for (const source of sources) {
+    sourceFiles.set(at(source).file, source);
     const names = new Map<string, string>();
     function visit(node: ts.Node) {
       if (ts.isVariableDeclaration(node) && ts.isArrayBindingPattern(node.name) && node.initializer && ts.isCallExpression(node.initializer) &&
@@ -75,10 +77,12 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
     if (names.size) states.set(at(source).file, names);
   }
 
-  function read(entries: RenderEntry[], targetId: string) {
+  function read(entries: RenderEntry[], targetId: string, goalMode = false, separateEntries?: ReadonlyMap<ts.Node, unknown>) {
     const unresolved: Wireframe["unresolved"] = [];
     const overlays: Overlay[] = [];
     const paths = new Map<string, string>();
+    // 같은 파일에서 같은 이름으로 선언한 상태도 선언 위치별로 연결한다.
+    const writesByEvent = new Map<string, string[]>();
     const conditionNodes = new Map<string, ts.Expression[]>();
     const occurrence = new Map<string, number>();
     let work = 0;
@@ -88,11 +92,14 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
       if (unresolved.some(({ source }) => `${source.file}:${source.line}:${source.column}` === id)) return;
       unresolved.push({ source: at(node), reason });
     }
+    // 시각화가 투명 컴포넌트를 펼치기 전에 원래 JSX 호출 위치를 보존한다.
+    const sites = new Map<string, SourceLocation[]>();
     function element(node: ts.Node, ctx: Context, tag: string, visual: Visual, children: WireframeElement[] = []): WireframeElement {
       const path = [...ctx.mounts.map(key), key(node)].join("/");
       const next = (occurrence.get(path) ?? 0) + 1;
       occurrence.set(path, next);
       const id = `${targetId}:${path}:${next}`;
+      if (dynamicLinks) sites.set(id, ctx.mounts.map(node => at(node)));
       if (ctx.guards?.length) conditionNodes.set(id, ctx.guards);
       return { id, tag, ...visual, source: at(node), children, events: [], condition: ctx.condition };
     }
@@ -197,6 +204,25 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
       if (!graphs.has(graphKey)) graphs.set(graphKey, analyzeCalls(root, checker, fn, hook, { resolve,
         binding: (expression) => resolveCallback.binding(expression, mounts), inspect: () => {} }));
       result.callGraph = graphs.get(graphKey);
+      if (goalMode) {
+        const targets = result.callGraph?.nodes.flatMap(({kind, source}) => {
+          if (kind !== "state-update" || !source || /\(\s*(?:false|null|undefined)\s*\)$/.test(source.snippet)) return [];
+          const file = sourceFiles.get(source.file);
+          if (!file) return [];
+          const offset = file.getPositionOfLineAndCharacter(source.line - 1, source.column - 1);
+          let binding: ts.Node | undefined;
+          function find(node: ts.Node) {
+            if (node.pos > offset || node.end <= offset) return;
+            if (ts.isIdentifier(node) && node.getStart(file) === offset) binding = resolveDeclaration(checker, node);
+            else ts.forEachChild(node, find);
+          }
+          find(file);
+          if (!binding || !ts.isBindingElement(binding) || !ts.isArrayBindingPattern(binding.parent)) return [];
+          const [state, setter] = binding.parent.elements;
+          return setter === binding && state ? [key(state)] : [];
+        });
+        if (targets?.length) writesByEvent.set(result.id, targets);
+      }
       const writes = result.callGraph?.nodes.flatMap(({ kind, name, source }) => {
         const state = kind === "state-update" && source && !/\(\s*(?:false|null|undefined)\s*\)$/.test(source.snippet) && states.get(source.file)?.get(name);
         return state && source ? [{ name: state, file: source.file }] : [];
@@ -229,8 +255,11 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
     }
     function repeated(node: ts.CallExpression, ctx: Context) {
       const access = node.expression;
-      if (!ts.isPropertyAccessExpression(access) || !["map", "flatMap"].includes(access.name.text)) return;
-      const callback = node.arguments[0] && callbackFunction(checker, node.arguments[0]);
+      if (!ts.isPropertyAccessExpression(access)) return;
+      const generated = goalMode && access.expression.getText() === "Array" && access.name.text === "from";
+      if (!generated && !["map", "flatMap"].includes(access.name.text)) return;
+      const mapper = node.arguments[generated ? 1 : 0];
+      const callback = mapper && callbackFunction(checker, mapper);
       if (!callback) return;
       const declaration = resolveDeclaration(checker, access.expression);
       const array = ts.isArrayLiteralExpression(access.expression) ? access.expression : declaration && ts.isVariableDeclaration(declaration) &&
@@ -333,6 +362,7 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
       return returned(fn, { ...ctx, mounts: [...ctx.mounts, tag], props, flags, children: slots });
     }
     function markup(node: Markup, ctx: Context): WireframeElement[] {
+      if (separateEntries?.has(node) && node !== entries[0]?.node) return [];
       const tag = opening(node);
       const name = tag.tagName.getText();
       const router = importedName(checker, tag.tagName, routerPackages);
@@ -348,6 +378,8 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
       const visual = router === "Link" || router === "NavLink" ? { kind: "link" as const } : rendered !== undefined ?
         { kind: "component" as const } : visualTag(name, role, classes);
       const item = element(tag, ctx, name, visual, rendered ?? slots);
+      const disabled = goalMode && (jsxValue(tag, "disabled") ?? jsxValue(tag, "aria-disabled"));
+      if (disabled) conditionNodes.set(item.id, [...(ctx.guards ?? []), disabled]);
       if (item.kind === "nav" && classes?.split(/\s+/).includes("bottom-0")) item.region = "footer";
       const label = jsxValue(tag, "aria-label") ?? jsxValue(tag, "alt") ?? jsxValue(tag, "placeholder") ?? jsxValue(tag, "label");
       const labelText = literal(label, ctx);
@@ -358,6 +390,11 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
       }
       const href = jsxAttribute(tag, router ? "to" : "href");
       const path = href && literal(jsxValue(tag, href.name.getText()), ctx);
+      // 동적 링크도 선언은 알 수 있다. 목적지는 런타임에서 실제 href와 클릭을 대조한다.
+      if (dynamicLinks && href && !path && !item.events.some(event => event.name === "onClick") &&
+          (router === "Link" || router === "NavLink" || name === "a")) {
+        item.events.push({ id: `${item.id}:link`, name: "Link", source: at(href), navigation: ctx.navigation, transitions: [] });
+      }
       if (href && path && /^\/(?![/\\])[^\\\s]*$/.test(path)) {
         item.events.push({ id: `${item.id}:link`, name: "Link", source: at(href), path, navigation: ctx.navigation, transitions: [] });
         if (ctx.navigation) paths.set(path, item.label ?? item.children.find(({ label }) => label)?.label ?? path);
@@ -389,6 +426,7 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
     function guardDependencies(id: string) {
       const references = new Map<string, SourceLocation>();
       const queries = new Map<string, SourceLocation>();
+      const urlReads = new Map<string, SourceLocation>();
       const uses = new Set<ts.Node>();
       let visited = 0;
       function visit(node: ts.Node, depth: number) {
@@ -398,12 +436,16 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
           if (declaration && local.has(declaration.getSourceFile()) && !uses.has(declaration)) {
             uses.add(declaration);
             const location = at(node);
-            references.set(`${at(declaration).file}:${node.text}`, location);
+            references.set(goalMode ? key(declaration) : `${at(declaration).file}:${node.text}`, location);
             if (ts.isVariableDeclaration(declaration) && declaration.initializer) visit(declaration.initializer, depth + 1);
             if (ts.isBindingElement(declaration) && ts.isVariableDeclaration(declaration.parent.parent) && declaration.parent.parent.initializer) {
               visit(declaration.parent.parent.initializer, depth + 1);
             }
           }
+        }
+        if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && /^(useSearchParams|URLSearchParams)$/.test(node.expression.getText()) ||
+            ts.isPropertyAccessExpression(node) && node.name.text === "search" && /location$/i.test(node.expression.getText())) {
+          urlReads.set(key(node), at(node));
         }
         if (ts.isCallExpression(node) && ["useQuery", "useInfiniteQuery", "useSuspenseQuery"].includes(
           importedName(checker, node.expression, ["@tanstack/react-query"]) ?? "")) {
@@ -433,9 +475,9 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
       }
       const conditions = conditionNodes.get(id) ?? [];
       for (const condition of conditions) visit(condition, 0);
-      return { references, queries: [...queries.values()], conditions: conditions.map(at) };
+      return { references, urlReads: [...urlReads.values()], queries: [...queries.values()], conditions: conditions.map(at) };
     }
-    return { elements: route(0), unresolved, overlays, paths, guardDependencies };
+    return { elements: route(0), sites, unresolved, overlays, paths, guardDependencies, writesByEvent };
   }
   return { read, at };
 }

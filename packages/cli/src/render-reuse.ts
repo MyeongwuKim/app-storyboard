@@ -1,14 +1,17 @@
+import { routeLocation } from "@app-storyboard/core/router-location";
 import { indexSourceRelations } from "@app-storyboard/core/source-relations";
 import type { ProjectPlan } from "@app-storyboard/core/plan";
 import type { AnalysisRun } from "@app-storyboard/core/result";
 import { compileStructure } from "./application-structure.js";
 import type { SavedRun } from "./analysis-cache.js";
 import { affectedTargets, sourceImpact } from "./source-impact.js";
-import { dataProfileId, expectationKey, profileExecutionKey } from "./runtime-work.js";
+import { dataProfileId, entryOperations, expectationKey, operationKeys, profileExecutionKey } from "./runtime-work.js";
+import { legacyImageOrigins } from "./image-approvals.js";
+import { failedTestReads } from "./read-recovery.js";
 
 type Endpoint = AnalysisRun["transitions"][number]["from"];
 const endpointKey = ({ screenId, instanceId, stateId }: Endpoint) => JSON.stringify([screenId, instanceId, stateId]);
-export const pathname = (value: string) => new URL(value, "http://localhost").pathname.replace(/\/+$/, "") || "/";
+export const pathname = (value: string) => routeLocation(new URL(value, "http://localhost")).pathname.replace(/\/+$/, "") || "/";
 
 /** 코드 위치, 데이터 계약 및 프리뷰 입력이 실제로 변경된 파일을 참조하는지 검사한다. */
 function refersToChange(value: unknown, paths: ReadonlySet<string>): boolean {
@@ -17,7 +20,7 @@ function refersToChange(value: unknown, paths: ReadonlySet<string>): boolean {
 }
 
 /** 같은 화면의 정의와 참조 파일이 유효한 경우에만 이전 렌더의 화면과 재생 계획을 보존한다. */
-export function reuseRendering(plan: ProjectPlan, prior: SavedRun, sameRun = false) {
+export function reuseRendering(plan: ProjectPlan, prior: SavedRun, sameRun = false, recoveredReads: ReadonlySet<string> = new Set()) {
   const index = indexSourceRelations(plan.projectPath,
     plan.inventory.files.filter(({ status, hash }) => status !== "excluded" || hash).map(({ path }) => path));
   const impact = sourceImpact(prior.plan.inventory.files, plan.inventory.files, prior.plan.structure?.files,
@@ -35,10 +38,26 @@ export function reuseRendering(plan: ProjectPlan, prior: SavedRun, sameRun = fal
   }
   const priorProfiles = new Map(prior.plan.dataProfiles?.map((profile) => [dataProfileId(profile), profile]));
   const changedProfiles = new Set<string>();
+  const affectedOperations = new Set<string>();
+  const affectedAddresses = new Set<string>();
   for (const profile of plan.dataProfiles ?? []) {
     const id = dataProfileId(profile);
     const old = priorProfiles.get(id);
     if (old && profileExecutionKey(old) === profileExecutionKey(profile)) continue;
+    // 진입 데이터와 검증 조건이 그대로라면 후속 조회에 의존하는 프레임만 폐기한다.
+    if (profile.variant === "populated" && old &&
+        profileExecutionKey(old, entryOperations(old)) === profileExecutionKey(profile, entryOperations(profile))) {
+      const before = operationKeys(old);
+      const after = operationKeys(profile);
+      for (const operation of new Set([...before.keys(), ...after.keys()])) {
+        if (before.get(operation) === after.get(operation)) continue;
+        affectedOperations.add(operation);
+        for (const contract of [...old.contracts, ...profile.contracts]) if (contract.operation === operation) {
+          affectedAddresses.add(contract.get ?? contract.endpoint ?? profile.endpoint);
+        }
+      }
+      continue;
+    }
     changedProfiles.add(id);
     if (profile.variant === "populated") dirty.add(profile.targetId);
   }
@@ -87,6 +106,35 @@ export function reuseRendering(plan: ProjectPlan, prior: SavedRun, sameRun = fal
     const key = endpointKey(endpoint);
     knownEndpoints.set(key, [...knownEndpoints.get(key) ?? [], id]);
   }
+  const invalid = new Set<string>();
+  // 응답 기록이 없거나 조회명이 불명확하면 기존 프레임을 안전하다고 가정하지 않는다.
+  const affected = (state: AnalysisRun["screens"][number]["instances"][number]["states"][number]) => {
+    if (failedTestReads(state.network).some(({ url }) => recoveredReads.has(url))) return true;
+    if (!affectedOperations.size) return false;
+    if (!state.network || !state.network.responses) return true;
+    const addressMatches = (url: string) => [...affectedAddresses].some((address) => {
+      const path = pathname(address);
+      return /[:*]/.test(path) || pathname(url) === path;
+    });
+    return [...state.network.responses, ...state.network.blocked].some(({ operation, url }) =>
+      operation ? affectedOperations.has(operation) : addressMatches(url)) ||
+      state.network.missingRequired.some(addressMatches);
+  };
+  for (const screen of prior.run.screens) for (const instance of screen.instances) for (const state of instance.states) {
+    if (affected(state)) invalid.add(endpointKey({ screenId: screen.id, instanceId: instance.id, stateId: state.id }));
+  }
+  // 변경된 선행 상태에서 파생된 후속 프레임도 검증 근거가 사라지므로 함께 무효화한다.
+  for (let size = -1; size !== invalid.size;) {
+    size = invalid.size;
+    for (const screen of prior.run.screens) for (const instance of screen.instances) {
+      if (invalid.has(endpointKey({ screenId: screen.id, instanceId: instance.id, stateId: instance.initialStateId }))) {
+        for (const state of instance.states) invalid.add(endpointKey({ screenId: screen.id, instanceId: instance.id, stateId: state.id }));
+      }
+    }
+    for (const { trigger, from, to } of prior.run.transitions) if (trigger !== "direct-url" && invalid.has(endpointKey(from))) {
+      invalid.add(endpointKey(to));
+    }
+  }
   const screens = prior.run.screens.flatMap((screen) => {
     const instances = screen.instances.flatMap((instance) => {
       const path = pathname(instance.url);
@@ -98,24 +146,31 @@ export function reuseRendering(plan: ProjectPlan, prior: SavedRun, sameRun = fal
         (!sameRun || instance.states.some(({ access, readiness }) => !access && (!readiness || readiness.status === "ready"))) &&
         (paths.has(path) || paths.has(screen.pathname) || owners.length > 0);
       if (!reusable) return [];
-      const states = instance.states.filter(({ id }) => id === instance.initialStateId || !replacedStates.has(endpointKey({
-        screenId: screen.id, instanceId: instance.id, stateId: id,
-      })));
-      return [{ ...instance, states }];
+      const states = instance.states.filter(({ id }) => {
+        const endpoint = endpointKey({ screenId: screen.id, instanceId: instance.id, stateId: id });
+        return !invalid.has(endpoint) && (id === instance.initialStateId || !replacedStates.has(endpoint));
+      });
+      return states.some(({ id }) => id === instance.initialStateId) ? [{ ...instance, states }] : [];
     });
     return instances.length ? [{ ...screen, instances }] : [];
   });
+  const invalidatedTargets = new Set([...invalid].flatMap((key) => knownEndpoints.get(key) ?? []));
+  const invalidatedEdges = new Set(prior.run.transitions.flatMap(({ transitionId, from, to }) =>
+    transitionId && (invalid.has(endpointKey(from)) || invalid.has(endpointKey(to))) ? [transitionId] : []));
   const retainedPaths = new Set(screens.flatMap(({ instances }) => instances.map(({ url }) => pathname(url))));
   const previews = new Map(prior.plan.previews?.filter((item) => keep(item.targetId) && !refersToChange(item, impact.changed))
     .map((item) => [item.targetId, item]));
   const reports = (prior.run.discovery?.previews ?? []).filter(({ targetId, status, frame }) =>
     status === "rendered" && previews.has(targetId) && !refersToChange(frame?.elements, impact.changed));
   const run = { ...prior.run, screens,
+    exploration: prior.run.exploration && { ...prior.run.exploration, events: prior.run.exploration.events?.map((row) =>
+      row.to && invalid.has(endpointKey(row.to)) && row.traversal && !invalid.has(endpointKey(row.from)) ?
+        { ...row, to: undefined, status: "deferred" as const, cause: "data" as const, reason: "A dependent fixture changed." } : row) },
     diagnostics: prior.run.diagnostics?.filter(({ url }) => URL.canParse(url) && retainedPaths.has(pathname(url))),
     navigation: prior.run.navigation && { ...prior.run.navigation,
       roots: prior.run.navigation.roots.filter(({ url }) => paths.has(pathname(url)) || retainedPaths.has(pathname(url))) },
   };
-  return { plan: current, app: { directory: prior.directory, run }, reports, previews, dirty, retainedPaths, changedProfiles };
+  return { plan: current, app: { directory: prior.directory, run }, reports, previews, dirty, retainedPaths, changedProfiles, invalidatedTargets, invalidatedEdges };
 }
 
 /** 관리형 개발 서버가 새 포트를 받으면 저장된 URL을 현재 실행의 같은 경로에 연결한다. */
@@ -130,4 +185,14 @@ export function rebaseCapture(run: AnalysisRun, origin: string): AnalysisRun {
     return value;
   }
   return visit(copy) as AnalysisRun;
+}
+
+/** 시각적 재검증만 선택하고 클릭·소스 관계의 캐시 무효화와 분리한다. */
+export function needsVisualRefresh(state:AnalysisRun["screens"][number]["instances"][number]["states"][number],approved:ReadonlySet<string>,
+  fixtureRevision?:string,retryFailed=false){
+  if(state.access||state.readiness?.status&&state.readiness.status!=="ready"||state.dataVariant&&state.dataVariant!=="populated")return false;
+  if(fixtureRevision&&state.visual?.fixtureRevision!==fixtureRevision)return true;
+  if(!state.visual)return legacyImageOrigins(state,new URL(state.url).origin).some(x=>approved.has(x));
+  return state.visual.retry&&state.visual.resources.some(r=>r.visible&&r.status!=="loaded"&&
+    (r.status==="blocked"&&r.reason==="Image origin approval required."?approved.has(r.origin):retryFailed));
 }

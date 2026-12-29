@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -11,6 +13,9 @@ import { indexDataContracts, observedReadContract, validateResponseTypes } from 
 import { networkSettingsSchema } from "@app-storyboard/core/result";
 import { graphqlReads } from "../packages/core/dist/graphql-reads.js";
 import { compileDataProfiles } from "../packages/cli/dist/data-profiles.js";
+import { planDataFixtures } from "../packages/cli/dist/data-discovery.js";
+import { reuseRendering } from "../packages/cli/dist/render-reuse.js";
+import { openAnalysisCache } from "../packages/cli/dist/analysis-cache.js";
 import { analyzeProject, html, startProject } from "./support/project.mjs";
 
 const exec = promisify(execFile);
@@ -40,12 +45,25 @@ test("typed GraphQL reads follow re-exported request wrappers and imported templ
 });
 
 test("agent data profiles replay a coherent list/detail and distinguish real UI data states", async (t) => {
+  let liveReads = 0;
+  const api = createServer((request, response) => {
+    response.setHeader("Access-Control-Allow-Origin", "*");
+    response.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    if (request.method === "OPTIONS") return response.writeHead(204).end();
+    if (request.method !== "POST" || request.url !== "/api/query") return response.writeHead(404).end();
+    liveReads++;
+    response.writeHead(200, { "content-type": "application/json" }).end('{"data":{"books":[]}}');
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => new Promise((resolve) => api.close(resolve)));
+  const endpoint = "http://127.0.0.1:" + api.address().port + "/api/query";
   const app = `
     import { LibraryDocument, VolumeDocument } from "./reads";
     const root = document.querySelector("#root")!;
     root.innerHTML = '<main><h1>Library</h1><p role="progressbar">Loading collection</p></main>';
     async function read(query: string, variables = {}) {
-      const response = await fetch("/api/query", { method: "POST", headers: { "content-type": "application/json" },
+      const response = await fetch(${JSON.stringify(endpoint)}, { method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ query, variables }) });
       const json = await response.json();
       if (json.errors) throw new Error("bad read");
@@ -70,8 +88,7 @@ test("agent data profiles replay a coherent list/detail and distinguish real UI 
   `;
   const { project, url } = await startProject(t, { "index.html": html, "main.tsx": app, "reads.ts": reads,
     "app-storyboard.config.json": JSON.stringify({ startUrls: ["/"], maxNodes: 12, maxStateDepth: 0,
-      network: { graphqlMocks: [{ url: "/api/query", operationName: "Library", document: "query Library { books { id title } }",
-        json: { data: { books: [] } } }] } }) });
+      network: { allowGraphqlReads: [{ url: endpoint, operationName: "Library", document: "query Library { books { id title } }" }] } }) });
   const base = { visible: [], hidden: [], text: [] };
   const source = { file: "main.tsx", line: 2, quote: "LibraryDocument" };
   const screen = { id: "library", title: "Library", kind: "route", group: null, parentId: null, path: "/", requiresAuth: false,
@@ -101,6 +118,7 @@ test("agent data profiles replay a coherent list/detail and distinguish real UI 
     inventory: { skillHash: "", fingerprint: "", files: [] }, targets: [screen, detail], scenarios: [], fixtures: [], diagnostics: [] }));
   const agent = join(project, "agent.mjs");
   await writeFile(agent, "#!/usr/bin/env node\n" + `import fs from "node:fs"; process.stdin.resume();
+    if (process.env.STORYBOARD_FIXTURE_CALLS) fs.appendFileSync(process.env.STORYBOARD_FIXTURE_CALLS, "data\\n");
     process.stdin.on("end", () => fs.writeFileSync(process.argv[process.argv.indexOf("--output-last-message") + 1], ${JSON.stringify(JSON.stringify(answer))}));`);
   await chmod(agent, 0o700);
   const baseline = await analyzeProject({ project, url }, "--plan", input);
@@ -109,6 +127,25 @@ test("agent data profiles replay a coherent list/detail and distinguish real UI 
     { cwd: project, env: { ...process.env, APP_STORYBOARD_CODEX: agent } });
   const prepared = JSON.parse(await readFile(data.stdout.trim(), "utf8"));
   assert.equal(prepared.dataProfiles.length, 4, data.stderr);
+  assert.equal(prepared.dataProfiles[0].contracts.find(({ operation }) => operation === "Library").endpoint, endpoint);
+  const output = join(project, ".app-storyboard");
+  const calls = join(output, "data-calls");
+  const cache = await openAnalysisCache(output, project, { data: true }, false, "fixture-test");
+  const unchanged = JSON.parse(await readFile(input, "utf8"));
+  const savedAgent = process.env.APP_STORYBOARD_CODEX;
+  process.env.APP_STORYBOARD_CODEX = agent;
+  process.env.STORYBOARD_FIXTURE_CALLS = calls;
+  try {
+    const first = await planDataFixtures(unchanged, output, ["library"], "/api/query", undefined, { cache });
+    const reused = await planDataFixtures(unchanged, output, ["library"], "/api/query", undefined, { cache });
+    assert.equal(first.dataProfiles.length, 4, first.diagnostics.join("\n"));
+    assert.deepEqual(reused.dataProfiles, first.dataProfiles);
+    assert.equal(await readFile(calls, "utf8"), "data\n");
+  } finally {
+    if (savedAgent === undefined) delete process.env.APP_STORYBOARD_CODEX;
+    else process.env.APP_STORYBOARD_CODEX = savedAgent;
+    delete process.env.STORYBOARD_FIXTURE_CALLS;
+  }
   const graphEdge = prepared.structure.transitions.find(({ from, to, surface }) => from === "library" && to === "chapter" && surface === "screen");
   assert.deepEqual(graphEdge.operations, ["Library", "Volume"]);
   assert.equal(graphEdge.replay[0].steps[0].transitionId, graphEdge.id);
@@ -121,7 +158,9 @@ test("agent data profiles replay a coherent list/detail and distinguish real UI 
   bad.fixtures[1].json = '{"data":{"book":{"id":314,"chapter":"Tracing the Coast"}}}';
   assert.match(compileDataProfiles(project, [bad]).diagnostics[0], /not assignable/);
 
-  const { manifest } = await analyzeProject({ project, url }, "--plan", data.stdout.trim(), "--plan-only");
+  const beforeRender = liveReads;
+  const { manifest, directory } = await analyzeProject({ project, url }, "--plan", data.stdout.trim(), "--plan-only");
+  assert.equal(liveReads, beforeRender);
   const states = manifest.screens[0].instances[0].states;
   assert.equal(states[0].dataVariant, "populated");
   assert.equal(manifest.discovery.dataProfiles[0].flow[0].name, "LibraryDocument");
@@ -134,6 +173,16 @@ test("agent data profiles replay a coherent list/detail and distinguish real UI 
   const destination = states.find(({ id }) => id === observed.to.stateId);
   assert.equal(destination.heading, "Tracing the Coast");
   assert.ok(destination.network.responses.some(({ operation, source }) => operation === "Volume" && source === "generated-mock"));
+  const previousPlan = JSON.parse(await readFile(join(directory, "plan.json"), "utf8"));
+  const changed = structuredClone(previousPlan);
+  changed.dataProfiles.find(({ variant }) => variant === "populated").fixtures.find(({ operation }) => operation === "Volume").json =
+    '{"data":{"book":{"id":"demo-volume","chapter":"Updated chapter"}}}';
+  const reuse = reuseRendering(changed, { directory, plan: previousPlan, run: manifest }, true);
+  const retained = reuse.app.run.screens[0].instances[0].states;
+  assert(retained.some(({ id }) => id === states[0].id));
+  assert(!retained.some(({ id }) => id === destination.id));
+  assert(reuse.invalidatedEdges.has(graphEdge.id));
+
 });
 
 test("indexes typed static fetch and Axios reads without treating writes as contracts", () => {

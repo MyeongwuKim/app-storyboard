@@ -6,6 +6,8 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { chromium } from "playwright";
+import { openPreviewBrowser } from "@app-storyboard/core/preview-capture";
+import { networkSettingsSchema, readinessSettingsSchema } from "@app-storyboard/core/result";
 import { html, openViewer, startProject } from "./support/project.mjs";
 
 const exec = promisify(execFile);
@@ -154,4 +156,81 @@ fs.writeFileSync(process.argv[process.argv.indexOf("--output-last-message") + 1]
   await page.getByRole("navigation", { name: "Capture source" }).getByRole("button", { name: "App capture" }).click();
   assert.equal(await page.getByRole("navigation", { name: "Capture source" }).getByRole("button", { name: "App capture" }).getAttribute("aria-pressed"), "true");
   assert.equal((await page.request.get(viewer + "/" + preview.get(curator.id).frame.capture.file)).status(), 200);
+});
+
+test("preview-for opens standalone components without creating app actions or merging different props", { timeout: 60_000 }, async (t) => {
+  const source = `import React from "react";
+export default function Badge({label}: {label: string}) { return <><h1>{label}</h1><p>{stamp}</p></>; }
+const stamp = crypto.randomUUID();`;
+  const app = await startProject(t, { "index.html": html, "Badge.tsx": source });
+  const work = join(app.project, ".app-storyboard");
+  await mkdir(work);
+  const targets = ["front", "copy", "back", "unselected"].map((id) => ({
+    id, title: "Badge " + id, kind: "component", path: null, parentId: null, group: null, requiresAuth: false,
+    preconditions: [], expect: { visible: ["h1"], hidden: [], text: [id === "back" ? "Back" : "Front"] },
+    evidence: [{ file: "Badge.tsx", line: 2, quote: "export default function Badge" }],
+  }));
+  const file = join(work, "plan.json");
+  await writeFile(file, JSON.stringify({ schemaVersion: 1, projectPath: app.project,
+    app: { summary: "Badges", stack: ["React"], devScript: null }, inventory: { skillHash: "", fingerprint: "", files: [] },
+    targets, scenarios: [], diagnostics: [], structure: { nodes: [], relations: [], screens: {}, features: [], transitions: [] } }));
+  const agent = join(work, "agent.cjs");
+  await writeFile(agent, `#!/usr/bin/env node
+const fs = require("node:fs");
+const input = JSON.parse(fs.readFileSync(0, "utf8").split("Input data:\\n").at(-1));
+const previews = input.targets.map(({target}) => ({
+  targetId: target.id, component: {file: "Badge.tsx", exportName: "default"},
+  propsJson: JSON.stringify({label: target.expect.text[0]}), callbacks: [], providers: [], stores: [],
+  queryClient: null, router: null, styles: [], document: {lang:null, htmlClass:null, bodyClass:null},
+  fixtures: [], steps: [], expect: target.expect, evidence: target.evidence
+}));
+fs.writeFileSync(process.argv[process.argv.indexOf("--output-last-message") + 1], JSON.stringify({previews, unavailable:[]}));
+`, { mode: 0o700 });
+  const { stdout } = await exec(process.execPath, [cli, "analyze", "--plan", file, "--server-url", app.url,
+    "--preview-only", "--preview-for", "front", "--preview-for", "copy", "--preview-for", "back",
+    "--jobs", "1", "--preview-attempts", "1", "--no-view"], {
+    cwd: app.project, env: { ...process.env, APP_STORYBOARD_CODEX: agent },
+  });
+  const output = stdout.trim();
+  const run = JSON.parse(await readFile(join(output, "result.json")));
+  assert.deepEqual(run.discovery.previews.map(({ targetId, status, frame }) => [targetId, status, frame?.heading]),
+    [["front", "rendered", "Front"], ["copy", "rendered", "Front"], ["back", "rendered", "Back"]]);
+  const [front, copy] = run.discovery.previews.map(({ frame }) => frame.capture);
+  assert.notEqual(front.file, copy.file);
+  assert((await readFile(join(output, front.file))).equals(await readFile(join(output, copy.file))));
+  assert.equal(run.screens.length, 0);
+  assert.equal(run.transitions.length, 0);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(await openViewer(t, output));
+  for (const id of ["front", "copy", "back"]) {
+    await page.getByRole("button", { name: "Open screen Badge " + id, exact: true }).waitFor();
+  }
+});
+
+test("preview captures respect one slot, isolate assertions and release failed inputs for retry", async (t) => {
+  let total = 0, concurrent = 0, peak = 0;
+  const app = await startProject(t, {}, { plugins: [{ name: "delay-first-preview", configureServer(server) {
+    server.middlewares.use((request, response, next) => {
+      if (request.url !== "/component.html") return next();
+      peak = Math.max(peak, ++concurrent);
+      response.on("finish", () => { concurrent--; });
+      if (++total === 1) setTimeout(() => response.writeHead(503).end(), 150);
+      else response.writeHead(200, { "content-type": "text/html" }).end("<h1>Badge</h1>");
+    });
+  } }] });
+  await mkdir(join(app.project, "captures"));
+  const browser = await openPreviewBrowser(app.project, { width: 390, height: 844 }, readinessSettingsSchema.parse({}),
+    { mask: [] }, app.project, 1);
+  t.after(() => browser.close());
+  const capture = (id, selector) => browser.capture(new URL("/component.html", app.url), "/component.js",
+    { steps: [], expect: { visible: [selector], text: [], hidden: [] } }, networkSettingsSchema.parse({}), app.project, id);
+  const [failed, same, other] = await Promise.all([capture("a", "h1"), capture("b", "h1"), capture("c", "body h1")]);
+  assert.match(failed.reason, /503/);
+  assert.equal(same.reason, failed.reason);
+  assert.equal(other.frame?.heading, "Badge");
+  assert.equal((await capture("retry", "h1")).frame?.heading, "Badge");
+  assert.equal(total, 3);
+  assert.equal(peak, 1);
 });

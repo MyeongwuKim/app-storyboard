@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { sourceEngineModules } from "../packages/cli/dist/analysis-cache.js";
 
 const workspace = fileURLToPath(new URL("../", import.meta.url));
 const destination = resolve(process.argv[2] ?? ".app-storyboard/package");
@@ -22,15 +23,19 @@ try {
   await build({ entryPoints: [join(workspace, "packages/cli/dist/cli.js")], outfile: join(stage, "dist/cli.js"),
     alias, bundle: true, packages: "external", platform: "node", format: "esm", target: "node22" });
   await Promise.all([
+    writeFile(join(stage, "dist/source-engine.json"), JSON.stringify(await sourceEngineModules())),
+    writeFile(join(stage, "dist/relationships-engine.json"), JSON.stringify(await sourceEngineModules("relationships"))),
+    writeFile(join(stage, "dist/fixtures-engine.json"), JSON.stringify(await sourceEngineModules("fixtures"))),
     cp(join(workspace, "packages/cli/bin"), join(stage, "bin"), { recursive: true }),
     cp(join(workspace, "packages/viewer/dist/web"), join(stage, "web"), { recursive: true }),
     cp(join(workspace, "packages/cli/skills"), join(stage, "skills"), { recursive: true }),
     mkdir(destination, { recursive: true }),
   ]);
   const { "@app-storyboard/core": internalCore, ...pluginDependencies } = plugin.dependencies;
+  const { ink, react } = cli.dependencies;
   await writeFile(join(stage, "package.json"), JSON.stringify({ name: cli.name, version: cli.version, type: cli.type,
     bin: cli.bin, engines: root.engines, files: ["bin", "dist", "web", "skills"],
-    dependencies: { ...core.dependencies, ...pluginDependencies } }, null, 2) + "\n");
+    dependencies: { ...core.dependencies, ...pluginDependencies, ink, react } }, null, 2) + "\n");
   const npm = process.env.npm_execpath;
   const args = ["pack", stage, "--ignore-scripts", "--pack-destination", destination];
   execFileSync(npm ? process.execPath : "npm", npm ? [npm, ...args] : args, { stdio: "inherit" });

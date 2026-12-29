@@ -81,8 +81,12 @@ export function createProjectCode(root: string, files?: readonly string[], confi
     }
     const tag = byOffset.get(offset);
     if (!tag) return;
+    const inputType = tag.tagName.getText() === "input" && tag.attributes.properties.find((value): value is ts.JsxAttribute =>
+      ts.isJsxAttribute(value) && value.name.getText() === "type");
+    const inputChange = inputType && inputType.initializer && ts.isStringLiteral(inputType.initializer) &&
+      ["search", "file"].includes(inputType.initializer.text);
     const attribute = tag.attributes.properties.find((value): value is ts.JsxAttribute =>
-      ts.isJsxAttribute(value) && value.name.getText() === "onClick");
+      ts.isJsxAttribute(value) && value.name.getText() === (inputChange ? "onChange" : "onClick"));
     const expression = attribute?.initializer && ts.isJsxExpression(attribute.initializer) ? attribute.initializer.expression : undefined;
     const handlerDeclaration = expression && resolveDeclaration(checker, expression);
     const declaration = expression && (functionNode(expression) ?? functionNode(handlerDeclaration));

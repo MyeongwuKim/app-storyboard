@@ -42,3 +42,27 @@ export default function App() { return <Routes><Route element={<Layout />}><Rout
   assert.deepEqual(reloaded.navigation, navigation);
   assert.equal(reloaded.transitions.find(({ id }) => id === savedTransition.id)?.navigationKind, "entry");
 });
+
+test("resolves actual lazy named-export route body before suspense fallback and shared layouts", async (t) => {
+  const base = join(process.cwd(), ".app-storyboard");
+  await mkdir(base, { recursive: true });
+  const project = await realpath(await mkdtemp(join(base, "lazy-source-")));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const files = {
+    "app.tsx": `import { Suspense } from "react"; import { Route, Routes } from "react-router";
+import { Gallery, Account } from "./lazy";
+const Fallback = () => <p>Loading</p>;
+export function App() { return <Routes><Route path="/gallery" element={<Suspense fallback={<Fallback/>}><Gallery/></Suspense>}/>
+<Route path="/account" element={<Suspense fallback={<Fallback/>}><Account/></Suspense>}/></Routes>; }`,
+    "lazy.tsx": `import { lazy } from "react";
+export const Gallery = lazy(() => import("./gallery").then(({ GalleryView }) => ({ default: GalleryView })));
+export const Account = lazy(() => import("./account").then(module => ({ default: module.AccountView })));`,
+    "gallery.tsx": "export function GalleryView() { return <main>Gallery</main>; }",
+    "account.tsx": "export const AccountView = () => <main>Account</main>;",
+  };
+  await Promise.all(Object.entries(files).map(([path, source]) => writeFile(join(project, path), source)));
+  const index = indexSourceRelations(project, Object.keys(files));
+  assert.deepEqual(index.routeSources.get("/gallery").entryComponents, ["gallery.tsx"]);
+  assert.deepEqual(index.routeSources.get("/account").entryComponents, ["account.tsx"]);
+  assert(!index.routeSources.get("/gallery").components.includes("account.tsx"));
+});

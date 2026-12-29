@@ -7,6 +7,7 @@ import { callbackFunction } from "./jsx-callbacks.js";
 import { createProjectCode, functionNode, projectFile, resolveDeclaration, sourceLocation } from "./project-code.js";
 import { importedName, isStateUpdate, isStoreDeclaration, resolveStoreAction } from "./state-calls.js";
 import { indexWireframeRoutes, renderFunction } from "./wireframe-routes.js";
+import type { RenderEntry } from "./wireframe-routes.js";
 import { indexSourceNavigation } from "./source-navigation.js";
 import type { CodeNode, CodeRelation } from "./structure.js";
 import type { PlannedTarget } from "./plan.js";
@@ -314,6 +315,8 @@ export function indexSourceRelations(root: string, files: readonly string[],
         } else if (queryId) {
           add(queryId, "uses", "Configures query", node);
           if (ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name)) bind(node.parent.name, queryId);
+        } else if (boundary?.kind === "state-update") {
+          add(nodeFor(node, "state", expression.getText()), "writes", "Updates query state", node);
         } else if (boundary) {
           const id = nodeFor(node, boundary.kind === "router" ? "route" : boundary.kind, expression.getText());
           add(id, boundary.kind === "api" ? "request" : "calls", boundary.kind === "api" ? "Requests data" : "Calls", node);
@@ -450,15 +453,32 @@ export function indexSourceRelations(root: string, files: readonly string[],
   }
   const wireframeRoutes = options.wireframes ? Array.from(indexedRoutes.values(),
     ({ path, source: { file, line, snippet } }) => ({ path, evidence: { file, line, quote: snippet.slice(0, 240) } })) : undefined;
-  const routeSources = new Map<string, { declaration: string; components: string[] }>(
-    [...indexedRoutes].map(([path, { entries, source }]) => [path, {
-    declaration: source.file,
-    components: [...new Set(entries.flatMap(({ node }) => {
-      const tag = ts.isJsxElement(node) ? node.openingElement.tagName : ts.isJsxSelfClosingElement(node) ? node.tagName : node;
-      const fn = renderFunction(checker, tag);
+  /** 라우트의 실제 JSX 자식부터 읽는다. Suspense의 fallback 속성은 본문 진입점과 구분한다. */
+  function renderedFiles({ node, component }: RenderEntry) {
+    const files = new Set<string>();
+    function resolveComponent(expression: ts.Node) {
+      const fn = renderFunction(checker, expression);
       const file = fn && relative(root, fn.getSourceFile().fileName).replaceAll("\\", "/");
-      return file && localPaths.has(file) ? [file] : [];
-    }))],
+      if (file && localPaths.has(file)) files.add(file);
+    }
+    function rendered(expression: ts.Node) {
+      if (ts.isJsxElement(expression)) {
+        resolveComponent(expression.openingElement.tagName);
+        for (const child of expression.children) rendered(child);
+      } else if (ts.isJsxSelfClosingElement(expression)) resolveComponent(expression.tagName);
+      else if (ts.isJsxFragment(expression)) for (const child of expression.children) rendered(child);
+      else if (ts.isJsxExpression(expression) && expression.expression) rendered(expression.expression);
+      else if (ts.isParenthesizedExpression(expression)) rendered(expression.expression);
+      else if (ts.isConditionalExpression(expression)) { rendered(expression.whenTrue); rendered(expression.whenFalse); }
+      else if (ts.isBinaryExpression(expression)) rendered(expression.right);
+    }
+    if (component) resolveComponent(node);
+    else rendered(node);
+    return [...files];
+  }
+  const routeSources = new Map([...indexedRoutes].map(([path, { entries, source }]) => [path, {
+    declaration: source.file, entryComponents: entries.length ? renderedFiles(entries.at(-1)!) : [],
+    components: [...new Set([...entries].reverse().flatMap(renderedFiles))],
   }]));
   const routeComponents = new Map<string, Set<string>>();
   for (const { declaration, components } of routeSources.values()) {

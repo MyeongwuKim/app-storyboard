@@ -1,3 +1,4 @@
+import { localEntryPath, routeLocation } from "@app-storyboard/core/router-location";
 import type { DataProfile, PlannedScenario, PlannedTarget, ProjectPlan } from "@app-storyboard/core/plan";
 import type { AnalysisRun } from "@app-storyboard/core/result";
 import { isRouteInstance } from "@app-storyboard/core/route-instance";
@@ -24,13 +25,30 @@ function jsonValue(text: string | null) {
   } catch { return text; }
 }
 
+/** 후속 화면에서만 소비하는 데이터는 진입 화면의 재검증 입력에서 제외한다. */
+export function entryOperations(profile: DataProfile) {
+  const deferred = new Set([...profile.deferredOperations ?? [], ...profile.links.filter(({ fromOperation, toOperation }) =>
+    fromOperation !== toOperation).map(({ toOperation }) => toOperation)]);
+  return new Set(profile.fixtures.map(({ operation }) => operation).filter((operation) => !deferred.has(operation)));
+}
+
+/** 실제 계약·응답·참조 값의 변경만 해당 조회의 실행 지문에 포함한다. */
+export function operationKeys(profile: DataProfile) {
+  return new Map(profile.contracts.map(({ operation, endpoint, document, get, documentHash }) => [operation, JSON.stringify([
+    endpoint ?? profile.endpoint, document, get, documentHash,
+    profile.fixtures.filter((fixture) => fixture.operation === operation).map(({ status, json, variables }) => [status, jsonValue(json), jsonValue(variables)]),
+    profile.links.filter(({ fromOperation, toOperation }) => fromOperation === operation || toOperation === operation)
+      .map(({ fromOperation, fromPointer, toOperation, toPointer, valueIn }) =>
+        JSON.stringify([fromOperation, fromPointer, toOperation, toPointer, valueIn])).sort(),
+  ])]));
+}
+
 /** 브라우저 입력에 영향을 주는 Mock 조건만 비교한다. 설명과 코드 근거는 별도로 보존한다. */
-export function profileExecutionKey({ expect, endpoint, fixtures, links, deferredOperations }: DataProfile) {
-  return JSON.stringify([expectationKey(expect), endpoint,
-    fixtures.map(({ operation, status, json, variables }) => [operation, status, jsonValue(json), jsonValue(variables)]),
-    links.map(({ fromOperation, fromPointer, toOperation, toPointer, valueIn }) =>
-      JSON.stringify([fromOperation, fromPointer, toOperation, toPointer, valueIn])).sort(),
-    [...deferredOperations ?? []].sort()]);
+export function profileExecutionKey(profile: DataProfile, operations?: ReadonlySet<string>) {
+  const keys = operationKeys(profile);
+  return JSON.stringify([expectationKey(profile.expect), profile.endpoint,
+    [...keys].filter(([operation]) => !operations || operations.has(operation)).sort(([a], [b]) => a.localeCompare(b)),
+    [...profile.deferredOperations ?? []].filter((operation) => !operations || operations.has(operation)).sort()]);
 }
 
 type WorkKind = "entries" | "scenarios" | "profiles";
@@ -48,16 +66,16 @@ export function observedEntries(plan: ProjectPlan, run?: AnalysisRun) {
     const instance = screen.instances.find(({ states, initialStateId }) => states.some(({ id, access, readiness }) =>
       id === initialStateId && !access && readiness?.status === "ready"));
     const url = instance && new URL(instance.url);
-    if (url?.origin === origin && isRouteInstance(screen.pathname, url.pathname) && !concrete.has(screen.pathname)) {
-      concrete.set(screen.pathname, url.pathname + url.search);
+    if (url?.origin === origin && isRouteInstance(screen.pathname, routeLocation(url).pathname) && !concrete.has(screen.pathname)) {
+      concrete.set(screen.pathname, localEntryPath(url));
     }
   }
   for (const { url, links } of run.candidates ?? []) {
     const address = new URL(url);
-    if (address.origin !== origin || !links.length || templates.has(address.pathname)) continue;
-    const match = [...templates].filter((path) => isRouteInstance(path, address.pathname));
+    if (address.origin !== origin || !links.length || templates.has(routeLocation(address).pathname)) continue;
+    const match = [...templates].filter((path) => isRouteInstance(path, routeLocation(address).pathname));
     if (match.length === 1 && !concrete.has(match[0]) && !captured.has(match[0])) {
-      concrete.set(match[0], address.pathname + address.search);
+      concrete.set(match[0], localEntryPath(address));
     }
   }
   return concrete;
@@ -76,11 +94,11 @@ export function runtimeWork(plan: ProjectPlan, authenticated: boolean, observed?
     .map(({ path }) => path));
   const profiles = (plan.dataProfiles ?? []).filter(({ targetId }) => paths.has(targets.get(targetId)?.path ?? null));
   const populated = new Map(profiles.filter(({ variant }) => variant === "populated").map((profile) =>
-    [targets.get(profile.targetId)?.path, profileExecutionKey(profile)]));
+    [targets.get(profile.targetId)?.path, profile]));
   const operations = new Map(plan.structure?.transitions.map(({ id, operations }) => [id, operations]));
   const work: { kind: WorkKind; id: string; signature: string }[] = [];
   for (const { id, path, expect } of entries) work.push({ kind: "entries", id,
-    signature: JSON.stringify(["entry", concrete.get(path!) ?? path, expectationKey(expect), populated.get(path)]) });
+    signature: JSON.stringify(["entry", concrete.get(path!) ?? path, expectationKey(expect), populated.has(path) ? profileExecutionKey(populated.get(path)!, entryOperations(populated.get(path)!)) : undefined]) });
   for (const profile of profiles) {
     const id = dataProfileId(profile);
     work.push({ kind: "profiles", id, signature: JSON.stringify(["profile", id, profileExecutionKey(profile)]) });
@@ -89,7 +107,13 @@ export function runtimeWork(plan: ProjectPlan, authenticated: boolean, observed?
     if (!allowed(replay) || blockedPaths.has(replay.startUrl) || !executableScenario(replay, targets) ||
         replay.steps.some(({ targetId }) => !allowed(targets.get(targetId)!))) continue;
     work.push({ kind: "scenarios", id: replay.id, signature: JSON.stringify(["scenario", scenarioExecutionKey(replay),
-      replay.dataTargetId, populated.get(replay.startUrl),
+      replay.dataTargetId, (() => {
+        const profile = populated.get(replay.startUrl);
+        if (!profile) return;
+        const needed = replay.steps.map(({ transitionId }) => operations.get(transitionId ?? ""));
+        if (needed.some((names) => !names?.length)) return profileExecutionKey(profile);
+        return profileExecutionKey(profile, new Set([...entryOperations(profile), ...needed.flatMap((names) => names ?? [])]));
+      })(),
       replay.steps.map(({ transitionId }) => [...operations.get(transitionId ?? "") ?? []].sort())]) });
   }
   return work;

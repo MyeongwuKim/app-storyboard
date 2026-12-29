@@ -37,7 +37,7 @@ createRoot(document.getElementById("root")).render(location.pathname === "/accou
   await page.getByRole("button", { name: "Information", exact: true }).click();
   await page.getByRole("button", { name: "Elements", exact: true }).click();
   await page.getByRole("button", { name: "Inspect berth", exact: true }).click();
-  await page.getByRole("button", { name: "로직 보기" }).click();
+  await page.getByRole("button", { name: "Show logic" }).click();
   await page.getByText("recordInspection → inspectBerth", { exact: true }).click();
   await page.getByText(/Call site · inspection.ts:10:/).waitFor();
   const evidence = fileURLToPath(new URL("../.app-storyboard/evidence/", import.meta.url));
@@ -49,7 +49,7 @@ createRoot(document.getElementById("root")).render(location.pathname === "/accou
   await page.getByRole("button", { name: "Information", exact: true }).click();
   await page.getByRole("button", { name: "Elements", exact: true }).click();
   await page.getByRole("button", { name: "Offline source", exact: true }).click();
-  await page.getByRole("button", { name: "로직 보기" }).click();
+  await page.getByRole("button", { name: "Show logic" }).click();
   await page.getByText("Element is not instrumented.", { exact: true }).waitFor();
   await page.getByRole("img", { name: "Full capture of /", exact: true }).evaluate((element) => element.decode());
 });

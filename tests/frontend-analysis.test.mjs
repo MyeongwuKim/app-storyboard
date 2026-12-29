@@ -4,12 +4,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import test from "node:test";
 import { indexSourceRelations } from "../packages/core/dist/source-relations.js";
 import { resolveFrontend } from "../packages/cli/dist/frontend.js";
 import { legacyDiscoverySkill } from "../packages/cli/dist/discovery.js";
 import { fingerprint } from "../packages/cli/dist/inventory.js";
+import { canRunTerminal, withTerminal } from "./support/terminal.mjs";
 
 const exec = promisify(execFile);
 const workspace = fileURLToPath(new URL("../", import.meta.url));
@@ -49,6 +50,14 @@ async function fixture(t, files) {
   return { root, put, packageJson, env, analyze: () => exec(process.execPath, [bin, "analyze"], { cwd: root, env }) };
 }
 
+async function availablePort() {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
 test("bare analyze selects a workspace web app, reuses its saved workspace review and captures a configured test session", { timeout: 55_000 }, async (t) => {
   const files = {
     [app + "/factory.ts"]: 'export {createBrowserRouter as startBrowser, createHashRouter as startMobile} from "react-router";',
@@ -75,10 +84,7 @@ export function App() { return <RouterProvider router={useRealRouter(definitions
   const { root, put } = fixtureApp;
   const index = indexSourceRelations(root, Object.keys(files), { appDirectory: join(root, app) });
   assert.deepEqual([...index.declaredRoutes.keys()], ["/", "/detail/:id"]);
-  const server = createServer();
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
+  const port = await availablePort();
   const origin = "http://127.0.0.1:" + port;
   await put(".app-storyboard/storage.json", JSON.stringify({ cookies: [], origins: [{ origin, localStorage: [{ name: "fixture-session", value: "local-only" }] }] }));
   const skill = await readFile(join(workspace, "packages/cli/skills/storyboard-discovery/SKILL.md"), "utf8");
@@ -119,7 +125,8 @@ test("workspace app ambiguity requires an explicit frontend", async (t) => {
 
 test("a rendered error cannot complete bare analyze or open an empty viewer", { timeout: 35_000 }, async (t) => {
   const testApp = await fixture(t, { [app + "/main.tsx"]: 'throw new Error("browser fixture crashed");' });
-  await testApp.put("app-storyboard.config.json", JSON.stringify({ maxDurationMs: 5500, readiness: { maxWaitMs: 1200 },
+  const serverPort = await availablePort();
+  await testApp.put("app-storyboard.config.json", JSON.stringify({ serverPort, maxDurationMs: 5500, readiness: { maxWaitMs: 1200 },
     analysis: { maxPasses: 1 } }));
   await assert.rejects(testApp.analyze(), (error) => {
     assert.match(error.stderr, /No verified UI screens were rendered/);
@@ -128,3 +135,21 @@ test("a rendered error cannot complete bare analyze or open an empty viewer", { 
     return true;
   });
 });
+
+test("the interactive dashboard leaves a failed-stage diagnosis and a saved checkpoint",
+  { timeout: 35_000, skip: !canRunTerminal }, async (t) => {
+    const appFixture = await fixture(t, { [app + "/main.tsx"]: 'throw new Error("browser fixture crashed");' });
+    await appFixture.put("app-storyboard.config.json", JSON.stringify({ serverPort: await availablePort(), maxDurationMs: 5500, readiness: { maxWaitMs: 1200 },
+      analysis: { maxPasses: 1 } }));
+    const env = { ...appFixture.env };
+    delete env.CI;
+    const terminal = await withTerminal(appFixture.root, env);
+    const output = stripVTControlCharacters(terminal.output);
+    assert.equal(terminal.code, 1, output);
+    assert.match(output, /Analysis failed · Render original screens/);
+    assert.match(output, /No verified UI screens were rendered/);
+    assert.doesNotMatch(output, /Viewer:/);
+    const checkpoint = output.match(/Checkpoint saved: ([^\r\n]+)/)?.[1];
+    assert(checkpoint, output);
+    assert(JSON.parse(await readFile(checkpoint, "utf8")));
+  });

@@ -3,6 +3,7 @@ import { materializeHttpRead } from "@app-storyboard/core/http-read";
 import type { DataProfile } from "@app-storyboard/core/plan";
 import { networkSettingsSchema } from "@app-storyboard/core/result";
 import type { NetworkSettings } from "@app-storyboard/core/result";
+import { loopbackReadUrl } from "@app-storyboard/core/structure";
 
 type CompiledProfile = { profile: DataProfile; mocks: NetworkSettings["graphqlMocks"]; getMocks: NetworkSettings["mocks"] };
 
@@ -67,7 +68,8 @@ export function compileDataProfiles(projectPath: string, profiles: DataProfile[]
       if (profile.variant === "empty" && !typed.length) throw new Error("Empty states need valid successful responses.");
       const network = networkSettingsSchema.parse({
         mocks: fixtures.filter(({ address }) => address).map(({ contract, fixture, json, address }) => ({
-          url: address, operation: contract.operation, status: fixture.status, json, generated: true, hold: profile.variant === "loading",
+          url: contract.endpoint && loopbackReadUrl(contract.endpoint) ? new URL(address!, contract.endpoint).href : address,
+          operation: contract.operation, status: fixture.status, json, generated: true, hold: profile.variant === "loading",
         })),
         graphqlMocks: fixtures.filter(({ contract }) => !contract.get).map(({ contract, fixture, json, variables }) => ({
           url: contract.endpoint ?? profile.endpoint, operationName: contract.operation, document: contract.document, status: fixture.status,

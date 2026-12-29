@@ -8,96 +8,102 @@ type GroupLayout = Pick<BoardSection, "width" | "height"> & { group: Group; posi
 const leftPadding = 28;
 const headerHeight = 64;
 const bottomPadding = 24;
-const columnGap = 112;
-const rowGap = 52;
+const columnGap = 208;
+const variantGap = 48;
+const rowGap = 76;
 const groupGap = 40;
 
-/** 그룹 내부에서만 경로를 비교한다. 가장 긴 후속 경로를 같은 줄에 두고 분기는 부모 아래의 빈 줄부터 채운다. */
-export function arrangeGroup(group: Group, links: readonly Link[], width: number, heightOf: (id: string) => number): GroupLayout {
-  const parents = new Map(group.ids.map((id) => [id, new Set<string>()]));
-  const children = new Map(group.ids.map((id) => [id, new Set<string>()]));
-  for (const { from, to } of links) {
-    children.get(from)?.add(to);
-    parents.get(to)?.add(from);
-  }
-
-  // 순환 관계에서도 그룹을 진입 화면부터 펼칠 수 있도록 배치 순서에서만 역방향을 제외한다.
-  const remaining = new Set(group.ids);
-  const order: string[] = [];
-  if (group.root && remaining.delete(group.root)) order.push(group.root);
-  while (remaining.size) {
-    const next = [...remaining].find((id) => [...parents.get(id)!].every((parent) => !remaining.has(parent))) ?? remaining.values().next().value!;
-    order.push(next);
-    remaining.delete(next);
-  }
-  const rank = new Map(order.map((id, index) => [id, index]));
-  const length = new Map<string, number>();
-  const forward = new Map<string, string[]>();
-  for (const id of order.slice().reverse()) {
-    const next = [...children.get(id)!].filter((child) => rank.get(child)! > rank.get(id)!)
-      .sort((a, b) => length.get(b)! - length.get(a)! || rank.get(a)! - rank.get(b)!);
-    forward.set(id, next);
-    length.set(id, next.length ? 1 + length.get(next[0])! : 1);
-  }
-
-  const placements = new Map<string, { column: number; row: number }>();
-  const lanes: Set<number>[] = [];
-  let columnCount = links.length || group.root ? 0 : Math.min(4, group.ids.length);
-  const [entry, ...branches] = order;
-  // 긴 분기에 먼저 연속된 칸을 주면 짧은 분기는 같은 행의 남은 칸에 들어간다.
-  branches.sort((a, b) => length.get(b)! - length.get(a)! || rank.get(a)! - rank.get(b)!);
-  for (const id of [entry, ...branches]) {
-    if (placements.has(id)) continue;
-    const chain = [id];
-    for (const current of chain) {
-      const next = forward.get(current)!.find((child) => !placements.has(child));
-      if (next) chain.push(next);
-    }
-    const parent = [...parents.get(id)!].filter((item) => rank.get(item)! < rank.get(id)!)
-      .flatMap((item) => placements.get(item) ?? []).sort((a, b) => a.row - b.row || b.column - a.column)[0];
-    const lastColumn = Math.max(0, columnCount - chain.length);
-    const preferred = Math.min(lastColumn, parent ? parent.column + 1 : 0);
-    const columns = Array.from({ length: lastColumn - preferred + 1 }, (_, index) => preferred + index);
-    if (preferred) columns.push(preferred - 1);
-    let row = parent ? parent.row + 1 : lanes.length ? 1 : 0;
-    let column = columns.find((start) => chain.every((_, index) => !lanes[row]?.has(start + index)));
-    while (column === undefined) {
-      row++;
-      column = columns.find((start) => chain.every((_, index) => !lanes[row]?.has(start + index)));
-    }
-    const lane = lanes[row] ?? new Set<number>();
-    lanes[row] = lane;
-    chain.forEach((screen, index) => {
-      placements.set(screen, { column: column + index, row });
-      lane.add(column + index);
+/** 진입 순서는 유지하고, 각 행의 위쪽과 첫 열을 맞춰 빈 공간과 세로 길이가 작은 배치를 고른다. */
+function packRows(items: readonly Pick<BoardSection, "width" | "height">[], gap: number, verticalGap = gap, oneColumn = false) {
+  const area = items.reduce((sum, item) => sum + (item.width + gap) * (item.height + verticalGap), 0);
+  const widest = Math.max(0, ...items.map(item => item.width));
+  const ideal = Math.max(widest, Math.sqrt(area * 1.6));
+  function arrange(limit: number) {
+    let x = 0, y = 0, width = 0, height = 0;
+    const origins = items.map(item => {
+      if (x && x + item.width > limit) {
+        x = 0;
+        y = height + verticalGap;
+      }
+      const point = { x, y };
+      width = Math.max(width, x + item.width);
+      height = Math.max(height, y + item.height);
+      x += item.width + gap;
+      return point;
     });
-    columnCount = Math.max(columnCount, column + chain.length);
+    return { origins, width, height, score: Math.max(width / 1.6, height) + Math.min(width / 1.6, height) * 0.3 };
   }
-
-  const rowHeights = lanes.map(() => 0);
-  for (const [id, { row }] of placements) rowHeights[row] = Math.max(rowHeights[row], heightOf(id));
-  let y = headerHeight;
-  const rowTops = rowHeights.map((height) => {
-    const top = y;
-    y += height + rowGap;
-    return top;
-  });
-  const positions = new Map([...placements].map(([id, { column, row }]) =>
-    [id, { x: leftPadding + column * (width + columnGap), y: rowTops[row] }]));
-  return {
-    group, positions, width: Math.max(...[...positions.values()].map(({ x }) => x)) + width + leftPadding,
-    height: y - rowGap + bottomPadding,
-  };
+  if (oneColumn) return arrange(0);
+  return [0.8, 1, 1.2, 1.5, 2].map(scale => arrange(Math.max(widest, ideal * scale)))
+    .reduce((best, next) => next.score < best.score ? next : best);
 }
 
-/** 연결선과 독립적으로 각 그룹의 왼쪽을 맞추고, 바로 위 그룹의 경계에서 같은 간격만큼 띄운다. */
+/** 실제 진입 관계에서 하나의 배치용 부모만 고른다. 원래 그래프와 순환 전이는 변경하지 않는다. */
+export function arrangeGroup(group: Group, links: readonly Link[], width: number, heightOf: (id: string) => number,
+  variants: ReadonlyMap<string, string> = new Map()): GroupLayout {
+  const ids = new Set(group.ids);
+  const outgoing = new Map(group.ids.map((id) => [id, [] as string[]]));
+  const incoming = new Set<string>();
+  for (const { from, to } of links) if (from !== to && ids.has(from) && ids.has(to)) {
+    outgoing.get(from)!.push(to);
+    incoming.add(to);
+  }
+  const visits = new Set<string>();
+  const children = new Map<string, string[]>();
+  const roots: string[] = [];
+  // 다중 진입이나 순환은 배치 관계로만 제외한다.
+  for (const root of [...new Set([...(group.root ? [group.root] : []), ...group.ids.filter((id) => !incoming.has(id)), ...group.ids])]) {
+    if (!ids.has(root) || visits.has(root)) continue;
+    roots.push(root);
+    visits.add(root);
+    const queue = [root];
+    for (const parent of queue) {
+      const next = [...new Set(outgoing.get(parent) ?? [])].filter((id) => !visits.has(id));
+      children.set(parent, next);
+      for (const id of next) { visits.add(id); queue.push(id); }
+    }
+  }
+  // 실제 동작이 없는 데이터 상태는 기본 화면과 한 줄로 비교한다. 클릭으로 연 분기는 기존 트리에 남긴다.
+  const comparisons = new Map<string, string[]>();
+  for (const [parent, next] of children) {
+    const adjacent = next.filter(id => variants.get(id) === parent && !children.get(id)?.length);
+    if (!adjacent.length) continue;
+    comparisons.set(parent, adjacent);
+    children.set(parent, next.filter(id => !adjacent.includes(id)));
+  }
+  const positions = new Map<string, XYPosition>();
+  const rowWidth = (id: string) => width + (comparisons.get(id)?.length ?? 0) * (width + variantGap);
+  const branches = new Map<string, { height: number; children: ReturnType<typeof packRows> }>();
+  function measure(id: string): { height: number; width: number } {
+    const next = children.get(id) ?? [];
+    // 비교 카드가 포함된 넓은 분기는 행을 나눠 세로로 빈 공간이 길어지지 않게 한다.
+    const packed = packRows(next.map(measure), columnGap, rowGap, next.length < 4 && !next.some(child => comparisons.has(child)));
+    const height = Math.max(heightOf(id), packed.height, ...(comparisons.get(id) ?? []).map(heightOf));
+    branches.set(id, { height, children: packed });
+    return { height, width: rowWidth(id) + (next.length ? columnGap + packed.width : 0) };
+  }
+  function place(id: string, left: number, top: number) {
+    const { height, children: packed } = branches.get(id)!;
+    const next = children.get(id) ?? [];
+    const row = [id, ...(comparisons.get(id) ?? [])];
+    const rowTop = top + (height - Math.max(...row.map(heightOf))) / 2;
+    row.forEach((member, index) => positions.set(member, { x: left + index * (width + variantGap), y: rowTop }));
+    const childTop = top + (height - packed.height) / 2;
+    packed.origins.forEach(({ x, y }, index) => place(next[index], left + rowWidth(id) + columnGap + x, childTop + y));
+  }
+  // 연결된 화면은 한 덩어리로 이동해야 독립 진입점이 부모와 자식 사이에 끼어들지 않는다.
+  const packed = packRows(roots.map(measure), rowGap);
+  packed.origins.forEach(({ x, y }, index) => place(roots[index], leftPadding + x, headerHeight + y));
+  return { group, positions, width: packed.width + leftPadding * 2, height: headerHeight + packed.height + bottomPadding };
+}
+
+/** 탭과 기능별 영역을 가로로 배치하고 화면·연결선이 같은 좌표를 참조하도록 섹션 원점을 더한다. */
 export function stackGroups(groups: readonly GroupLayout[]) {
   const positions = new Map<string, XYPosition>();
-  let y = 0;
-  const sections = groups.map(({ group, positions: local, width, height }): BoardSection => {
-    const section = { ...group, x: 0, y, width, height };
-    for (const [id, point] of local) positions.set(id, { x: point.x, y: point.y + section.y });
-    y += height + groupGap;
+  const { origins } = packRows(groups, groupGap);
+  const sections = groups.map(({ group, positions: local, width, height }, index): BoardSection => {
+    const section = { ...group, ...origins[index], width, height };
+    for (const [id, point] of local) positions.set(id, { x: point.x + section.x, y: point.y + section.y });
     return section;
   });
   return { sections, positions };

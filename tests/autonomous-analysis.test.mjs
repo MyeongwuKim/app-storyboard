@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +11,7 @@ import { storyboard } from "@app-storyboard/vite-plugin";
 import { html, startProject } from "./support/project.mjs";
 import { observeRun } from "../packages/cli/dist/observations.js";
 import { graphReplays, prepareTransitionGraph } from "../packages/cli/dist/transition-plan.js";
+import { hasFailedTestReads, recoveredTestReads } from "../packages/cli/dist/read-recovery.js";
 import { focusWork, runtimeWork } from "../packages/cli/dist/runtime-work.js";
 
 const exec = promisify(execFile);
@@ -233,4 +236,61 @@ fs.writeFileSync(process.argv[process.argv.indexOf("--output-last-message") + 1]
   const warm = await analyze();
   assert.equal(warm.stdout.trim(), directory);
   assert.match(warm.stderr, /No source batches or rendering were needed/);
+});
+
+test("changing a deferred fixture retries its dependent branch without invalidating the entry or sibling", () => {
+  const expect = { visible: ["main"], hidden: [], text: [] };
+  const targets = ["root", "first", "second"].map((id) => ({
+    id, kind: id === "root" ? "route" : "overlay", path: id === "root" ? "/" : null,
+    parentId: id === "root" ? null : "root", requiresAuth: false, expect,
+  }));
+  const profile = { targetId: "root", variant: "populated", expect, endpoint: "/graphql", links: [],
+    deferredOperations: ["First", "Second"], contracts: ["Entry", "First", "Second"].map((operation) =>
+      ({ operation, document: "query " + operation + " { value }" })),
+    fixtures: ["Entry", "First", "Second"].map((operation) =>
+      ({ operation, status: 200, json: '{"data":{"value":1}}', variables: null })) };
+  const transitions = ["first", "second"].map((id, index) => ({
+    id, from: "root", to: id, role: "primary", operations: [index ? "Second" : "First"],
+    replay: [{ id, startUrl: "/", requiresAuth: false,
+      steps: [{ targetId: id, transitionId: id, selector: "#" + id, label: id, expect }] }],
+  }));
+  const plan = { targets, dataProfiles: [profile], structure: { screens: {}, transitions } };
+  const attempted = new Set(runtimeWork(plan, false).map(({ signature }) => signature));
+  const revised = structuredClone(plan);
+  revised.dataProfiles[0].fixtures[1].json = '{"data":{"value":2}}';
+  const focus = focusWork(runtimeWork(revised, false), attempted);
+  assert.deepEqual([...focus.entries], []);
+  assert.deepEqual([...focus.scenarios], ["first"]);
+  assert.equal(focus.profiles.size, 1);
+});
+
+test("an approved failed read is only eligible for fresh capture when the local API recovers", async (t) => {
+  let requests = 0;
+  const api = createServer((req, res) => {
+    requests++;
+    res.writeHead(204, { "Access-Control-Allow-Origin": "http://localhost:5000",
+      "Access-Control-Allow-Methods": "POST", "Access-Control-Allow-Headers": "content-type" });
+    res.end();
+  });
+  api.listen(0, "127.0.0.1");
+  await once(api, "listening");
+  const port = api.address().port;
+  await new Promise((done) => api.close(done));
+  const url = "http://127.0.0.1:" + port + "/query";
+  const failed = { url, method: "POST", approvedRead: true, read: "graphql", operation: "Read",
+    reason: "The test read could not be completed." };
+  const state = { network: { blocked: [failed, { ...failed, approvedRead: undefined, operation: "Write" }], missingRequired: [] } };
+  const run = { startUrl: "http://localhost:5000/", screens: [{ instances: [{ states: [state] }] }] };
+  const options = { server: new URL(run.startUrl), network: { allowReads: [], allowGraphqlReads: [
+    { url, operationName: "Read", document: "query Read { value }" },
+  ] } };
+  assert(hasFailedTestReads(run));
+  assert.equal((await recoveredTestReads(run, options)).size, 0);
+  api.listen(port, "127.0.0.1");
+  await once(api, "listening");
+  t.after(() => new Promise((done) => api.close(done)));
+  assert.deepEqual([...await recoveredTestReads(run, options)], [url]);
+  assert.equal(requests, 1);
+  assert.equal((await recoveredTestReads(run, { ...options, network: { ...options.network, allowGraphqlReads: [] } })).size, 0);
+  assert.equal(requests, 1);
 });

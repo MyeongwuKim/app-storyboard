@@ -6,6 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
+import { coverageReport } from "@app-storyboard/core/exploration-stats";
 import { coversDeclaredRoute } from "@app-storyboard/core/source-relations";
 import { storyboard } from "@app-storyboard/vite-plugin";
 import { analyzeProject, html, openViewer, startProject } from "./support/project.mjs";
@@ -78,6 +79,7 @@ createRoot(document.querySelector('#root')).render(<BrowserRouter><Routes><Route
   assert(structure.nodes.some(({ name, kind }) => name === "usePlace" && kind === "hook"));
   assert(structure.relations.some(({ kind, provenance }) => kind === "passes" && provenance === "source"));
   assert.equal(structure.screens["open-alias"].duplicateOf, "open");
+  assert.deepEqual(coverageReport(run.manifest).primary, { label: "App targets", done: 2, total: 3 });
   assert.equal(run.manifest.discovery.targets.find(({ id }) => id === "restricted").status, "unattempted");
   assert.equal(run.manifest.discovery.targets.find(({ id }) => id === "home").status, "captured");
   assert(run.manifest.transitions.some(({ label, trigger }) => label === "Open exhibit" && trigger === "scenario-click"));
@@ -90,14 +92,16 @@ createRoot(document.querySelector('#root')).render(<BrowserRouter><Routes><Route
     .getByRole("button", { name: /^Open screen/ });
   await root.waitFor();
   const flowNode = root.locator("xpath=ancestor::*[contains(@class,'react-flow__node')][1]");
-  const position = await flowNode.getAttribute("style");
+  // React Flow가 측정한 크기를 나중에 넣어도 드래그 전후의 캔버스 위치는 같아야 한다.
+  const position = await flowNode.evaluate(node => node.style.transform);
+  assert.match(position, /^translate/);
   const box = await root.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + 20);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + 90, box.y + 85, { steps: 6 });
   await page.mouse.up();
   await page.keyboard.press("Delete");
-  assert.equal(await flowNode.getAttribute("style"), position);
+  assert.equal(await flowNode.evaluate(node => node.style.transform), position);
   await root.click();
   const details = page.locator("aside.capture-detail");
   await details.getByRole("heading", { name: "Screen code flow" }).waitFor();
@@ -107,6 +111,7 @@ createRoot(document.querySelector('#root')).render(<BrowserRouter><Routes><Route
   await details.getByRole("heading", { name: "Element code flow" }).waitFor();
   await details.getByRole("button", { name: /setOpen.*state/ }).waitFor();
   assert.equal(await page.locator(".candidate-frame").count(), 0);
+  await page.getByRole("button", { name: "Open screen Exhibit", exact: true }).click();
   await details.getByRole("button", { name: /^States/ }).click();
   await details.getByRole("button", { name: /Restricted detail.*unattempted/ }).click();
   await details.getByRole("heading", { name: "Restricted detail" }).waitFor();

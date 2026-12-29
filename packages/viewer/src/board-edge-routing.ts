@@ -145,7 +145,7 @@ export function edgeGeometry(points: readonly XYPosition[], obstacles: readonly 
 /** 라벨의 클릭 영역을 다른 라벨·연결선·카드와 겹치지 않는 위치에 예약한다. */
 export function placeEdgeLabel(points: readonly XYPosition[], preferred: EdgeLabel, text: string, obstacles: readonly Box[],
   taken: Box[], otherPaths: readonly Segment[], keepVisible: boolean) {
-  const width = Math.min(180, 18 + Math.min(24, Array.from(text.trim()).length) * 15);
+  const width = Math.min(208, 18 + Array.from(text.trim()).reduce((sum, letter) => sum + (letter.codePointAt(0)! > 255 ? 14 : 8), 0));
   const labels: EdgeLabel[] = [preferred];
   for (const { from, to } of segments(points).sort((a, b) => distance(b.from, b.to) - distance(a.from, a.to))) {
     const length = distance(from, to);

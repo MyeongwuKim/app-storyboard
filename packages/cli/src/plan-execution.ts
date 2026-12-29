@@ -1,22 +1,27 @@
+import { routeLocation } from "@app-storyboard/core/router-location";
 import { mkdir, mkdtemp, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captureStoryboard } from "@app-storyboard/core/capture";
 import type { DataCaptureProfile } from "@app-storyboard/core/capture";
-import { indexDataContracts } from "@app-storyboard/core/data-contracts";
 import { planSchema } from "@app-storyboard/core/plan";
 import type { PlannedTarget, ProjectPlan } from "@app-storyboard/core/plan";
 import { networkSettingsSchema, scenariosSchema } from "@app-storyboard/core/result";
 import type { AnalysisRun, CaptureScenario } from "@app-storyboard/core/result";
 import type { ApplicationStructure } from "@app-storyboard/core/structure";
 import type { resolveCaptureOptions } from "./config.js";
+import { plannedReads } from "./planned-reads.js";
 import { repairScenarios } from "./discovery.js";
 import { executableScenario, graphReplays, prepareTransitionGraph } from "./transition-plan.js";
+import { augmentPlanImages } from "./mock-images.js";
 import { compileDataProfiles } from "./data-profiles.js";
-import { inventoryProject } from "./inventory.js";
+import { inventoryProject, reviewInventory } from "./inventory.js";
 import { pathname, rebaseCapture } from "./render-reuse.js";
 import type { reuseRendering } from "./render-reuse.js";
 import { dataProfileId, observedEntries } from "./runtime-work.js";
 import type { CaptureFocus } from "./runtime-work.js";
+import { analysisLog, hasAnalysisProgress, reportProgress, reportStage } from "./progress.js";
+import { openContractIndex } from "./analysis-contracts.js";
+import type { ContractIndex } from "./analysis-contracts.js";
 
 export async function createPlanPath(output: string) {
   await mkdir(output, { recursive: true });
@@ -52,23 +57,27 @@ function rebaseObservedTransitions(run: AnalysisRun, structure: ApplicationStruc
 
 /** 소스 그래프의 재생 절차를 실행기에 전달하고 같은 전환 ID에 검증 결과를 연결한다. */
 export async function capturePlan(options: ReturnType<typeof resolveCaptureOptions>, plan: ProjectPlan, enableRepair = false, explore = true,
-  probeRoutes = false, reuse?: ReturnType<typeof reuseRendering>, focus?: CaptureFocus) {
+  probeRoutes = false, reuse?: ReturnType<typeof reuseRendering>, focus?: CaptureFocus, contractIndex?: ContractIndex) {
   if (await realpath(options.projectPath) !== plan.projectPath) throw new Error("The plan belongs to a different project.");
-  plan = prepareTransitionGraph(plan);
+  reportStage("data", "running", "Validate API contracts and prepare planned mock responses");
+  const visualFixtures=await augmentPlanImages(plan);
+  plan = prepareTransitionGraph(visualFixtures.plan);
   const structure = plan.structure!;
   const targetMap = new Map(plan.targets.map((target) => [target.id, target]));
   const routes = new Map(plan.targets.filter(({ kind, path }) => kind === "route" && path).map(({ id, path }) => [id, path!]));
   const edges = new Map(structure.transitions.map((edge) => [edge.id, edge]));
+  const reads = plannedReads(plan, options.network);
+  const requiredReads = new Map(structure.transitions.map(edge => [edge.id, reads(edge)]));
   const scenarioMap = new Map(graphReplays(plan).map((scenario) => [scenario.id, scenario]));
   if (targetMap.size !== plan.targets.length) throw new Error("The plan contains duplicate target IDs.");
 
   function toScenarios(list: ReturnType<typeof graphReplays>): CaptureScenario[] {
     return scenariosSchema.parse(list.map(({ id, startUrl, steps }) => ({ id, name: id, startUrl,
-      steps: steps.map((step) => ({ ...step, requiredOperations: edges.get(step.transitionId ?? "")?.operations,
+      steps: steps.map((step) => ({ ...step, requiredOperations: requiredReads.get(step.transitionId ?? ""),
         expect: { ...step.expect, url: step.expect.url ?? undefined } })) })));
   }
   const discovery: NonNullable<AnalysisRun["discovery"]> = {
-    diagnostics: [...plan.diagnostics], inventory: { analyzed: 0, unanalyzed: 0, excluded: 0 }, targets: [], structure,
+    diagnostics: [...plan.diagnostics,...[...visualFixtures.missing].map(([id,count])=>id+": "+count+" source-backed mock images could not be supplemented without changing the contract.")], inventory: reviewInventory(plan.inventory), targets: [], structure,
   };
   const reused = reuse?.app.run.screens.length ?
     { ...reuse.app, run: rebaseObservedTransitions(rebaseCapture(reuse.app.run, options.server.origin), structure) } : undefined;
@@ -77,11 +86,10 @@ export async function capturePlan(options: ReturnType<typeof resolveCaptureOptio
     states.map(({ id: stateId }) => endpointKey({ screenId, instanceId, stateId })))));
   const observed = observedEntries(plan, reuse?.app.run);
   const savedTargets = new Map(reuse?.app.run.discovery?.targets.map((target) => [target.id, target]));
-  for (const { status } of plan.inventory.files) discovery.inventory[status]++;
   const directTargets = new Map<string, { address: URL; expect: PlannedTarget["expect"] }>();
   const directPaths = new Set<string>();
   const previewPaths = new Set(plan.targets.filter(({ id, path }) => path && structure.screens[id]?.preview).map(({ path }) => path));
-  const explicitPaths = new Set(options.defaultStart ? [] : options.startUrls.map(({ pathname }) => pathname));
+  const explicitPaths = new Set(options.defaultStart ? [] : options.startUrls.map(url => routeLocation(url).pathname));
   const protectedPaths = new Set(plan.targets.filter(({ kind, requiresAuth }) => kind === "route" && requiresAuth).map(({ path }) => path));
   const blocked = new Map<string, string>();
   const runnable = [...scenarioMap.values()].filter((scenario) => {
@@ -100,14 +108,14 @@ export async function capturePlan(options: ReturnType<typeof resolveCaptureOptio
       continue;
     }
     const address = target.path && URL.parse(observed.get(target.path) ?? target.path, options.server);
-    if (address && structure.screens[target.id]?.preview && !explicitPaths.has(address.pathname)) {
+    if (address && structure.screens[target.id]?.preview && !explicitPaths.has(routeLocation(address).pathname)) {
       discovery.targets.push({ ...target, status: "unattempted", reason: "Test preview. Open it explicitly to capture it." });
       continue;
     }
     const hasExpectation = target.expect.visible.some((item) => item.trim()) || target.expect.text.some((item) => item.trim());
-    const configured = address && options.readiness.screens.find((rule) => rule.path === address.pathname && rule.useConfiguredEntry &&
+    const configured = address && options.readiness.screens.find((rule) => rule.path === routeLocation(address).pathname && rule.useConfiguredEntry &&
       (rule.content || rule.visible?.some((item) => item.trim()) || rule.text?.some((item) => item.trim())));
-    const concrete = address && !/[:*]/.test(address.pathname);
+    const concrete = address && !/[:*]/.test(routeLocation(address).pathname);
     if (target.kind === "route" && concrete && address.origin === options.server.origin &&
         (hasExpectation || configured || probeRoutes) && !directPaths.has(address.href) && (!focus || focus.entries.has(target.id))) {
       // A checked local entry can supersede an inferred predicate, while replay steps still assert their own destinations.
@@ -121,9 +129,10 @@ export async function capturePlan(options: ReturnType<typeof resolveCaptureOptio
   const captures: DataCaptureProfile[] = [];
   if (plan.dataProfiles?.length) {
     discovery.dataProfiles = [];
-    const { sources } = await inventoryProject(plan.projectPath, options.outputDirectory);
     const observedDocuments = new Set(plan.dataProfiles.flatMap(({ contracts }) => contracts.flatMap(({ documentHash }) => documentHash ?? [])));
-    const current = indexDataContracts(sources.map(({ file, content }) => ({ path: file.path, content })), plan.projectPath, observedDocuments);
+    const index = contractIndex ?? await openContractIndex(plan.projectPath,
+      (await inventoryProject(plan.projectPath, options.outputDirectory)).sources, options.outputDirectory);
+    const current = index(observedDocuments);
     const profiles = plan.dataProfiles.filter((profile) => {
       const matches = profile.contracts.every((contract) => {
         const source = current.get(contract.operation);
@@ -153,8 +162,8 @@ export async function capturePlan(options: ReturnType<typeof resolveCaptureOptio
           endpoint: previous.endpoint && retained.has(endpointKey(previous.endpoint)) ? previous.endpoint : undefined });
       }
       discovery.dataProfiles.push(report);
-      if (!address || address.origin !== options.server.origin || /[:*]/.test(address.pathname) ||
-          target?.kind !== "route" || previewPaths.has(address.pathname) && !explicitPaths.has(address.pathname) ||
+      if (!address || address.origin !== options.server.origin || /[:*]/.test(routeLocation(address).pathname) ||
+          target?.kind !== "route" || previewPaths.has(routeLocation(address).pathname) && !explicitPaths.has(routeLocation(address).pathname) ||
           target.requiresAuth && !options.storageStatePath) {
         report.failure = "A permitted local entry and any required test session must be available.";
         continue;
@@ -169,7 +178,7 @@ export async function capturePlan(options: ReturnType<typeof resolveCaptureOptio
       const scenarioIds = new Map<string, { detailStep: number; detailOperations: string[] }>();
       if (variant === "populated") for (const replay of runnable) {
         if (replay.startUrl !== target.path || replay.dataTargetId && replay.dataTargetId !== targetId) continue;
-        const operations = new Set(replay.steps.flatMap(({ transitionId }) => edges.get(transitionId ?? "")?.operations ?? []));
+        const operations = new Set(replay.steps.flatMap(({ transitionId }) => requiredReads.get(transitionId ?? "") ?? []));
         const needed = detailOperations.filter((operation) => operations.has(operation));
         // 개별 단계는 그래프의 조회를 확인한다. 프로필의 전체 후속 조회는 마지막 단계에서 검증한다.
         if (needed.length || replay.dataTargetId) scenarioIds.set(replay.id, {
@@ -177,7 +186,7 @@ export async function capturePlan(options: ReturnType<typeof resolveCaptureOptio
         });
       }
       captures.push({ address, report, expect, mocks, getMocks, scenarioIds,
-        required: { variant, operations: report.operations.filter((name) => !detailOperations.includes(name)), detailOperations } });
+        required: { variant, operations: report.operations.filter((name) => !detailOperations.includes(name)), detailOperations, missingImages:visualFixtures.missing.get(targetId) } });
     }
   }
   const populated = new Set(captures.filter(({ report }) => report.variant === "populated").map(({ report }) => report.targetId));
@@ -192,7 +201,9 @@ export async function capturePlan(options: ReturnType<typeof resolveCaptureOptio
     status === "captured" && endpoint && retained.has(endpointKey(endpoint))).map(({ id }) => id));
   const savedTransitions = new Set(reused?.run.transitions.filter(({ from, to }) => retained.has(endpointKey(from)) && retained.has(endpointKey(to)))
     .flatMap(({ transitionId }) => transitionId ?? []));
-  const active = selected.filter(({ id, startUrl, steps }) => (!focus || focus.scenarios.has(id)) &&
+  const active = selected.filter(({ id, startUrl, steps }) => (!focus || focus.scenarios.has(id) ||
+    steps.some(({ targetId, transitionId }) => reuse?.invalidatedTargets.has(targetId) ||
+      transitionId && reuse?.invalidatedEdges.has(transitionId))) &&
     (!reuse?.retainedPaths.has(pathname(startUrl)) ||
       steps.some(({ targetId, transitionId }) => !savedScenarioTargets.has(targetId) || transitionId && !savedTransitions.has(transitionId))));
   const selectedEdges = new Set(selected.flatMap(({ steps }) => steps.flatMap(({ transitionId }) => transitionId ?? [])));
@@ -239,7 +250,21 @@ export async function capturePlan(options: ReturnType<typeof resolveCaptureOptio
   const focusUrls = focus && [...directTargets.values()].map(({ address }) => address).concat(
     active.map(({ startUrl }) => new URL(startUrl, options.server)),
     captures.filter(({ report }) => focus.profiles.has(dataProfileId(report))).map(({ address }) => address));
+  reportProgress({ type: "metrics", values: {
+    reusedTransitions: reused?.run.transitions.filter(({ trigger, from, to }) =>
+      trigger !== "direct-url" && retained.has(endpointKey(from)) && retained.has(endpointKey(to))).length ?? 0,
+    reusedProfiles: captures.filter(({ report }) => report.status === "verified").length,
+  } });
+  reportStage("data", "done");
+  reportStage("render", "running", "Capture original screens and replay user flows");
+  let carriedFrames = 0;
   const result = await captureStoryboard({ ...options, discovery, directTargets, dataProfiles: captures, explore,
+    onProgress: ({ reusedCaptures, captureMetrics, ...screens }) => {
+      if (reusedCaptures && !carriedFrames && !hasAnalysisProgress()) analysisLog(`Reused ${reusedCaptures} app capture frame(s).`);
+      carriedFrames = reusedCaptures;
+      reportProgress({ type: "metrics", values: { screens, reusedCaptures, captureMetrics } });
+    },
+    configuredNetwork: options.network,
     network: { ...options.network, mocks: [...mocks.values()] },
     startUrls: focusUrls?.length ? focusUrls : startUrls,
     focused: focus && { roots: startUrls, profiles: focus.profiles },

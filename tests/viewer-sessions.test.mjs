@@ -36,7 +36,7 @@ test("switches saved sessions on one URL without mixing capture files or screen 
   const authenticated = await saveRun("storage-state", "Your test account", "thistle");
   const viewerUrl = await openViewer(t, guest.directory, authenticated.directory);
   await page.goto(viewerUrl);
-  const picker = page.getByRole("combobox", { name: "캡처 세션" });
+  const picker = page.getByRole("combobox", { name: "Capture session" });
   const guestCard = page.getByRole("button", { name: "Open screen Sign in to continue" });
   const signedInCard = page.getByRole("button", { name: "Open screen Your test account" });
   const details = page.getByRole("complementary", { name: "Screen details" });
@@ -44,18 +44,18 @@ test("switches saved sessions on one URL without mixing capture files or screen 
   await page.getByRole("button", { name: "Information", exact: true }).click();
   await details.getByText("Login required").waitFor();
   assert.equal(await picker.inputValue(), "1");
-  assert.equal(await picker.locator("option:checked").textContent(), "비로그인");
+  assert.equal(await picker.locator("option:checked").textContent(), "Guest");
   assert.equal(await guestCard.locator("img").getAttribute("src"), `/runs/1/${file}`);
 
   await page.route("**/runs/2/result.json", (route) => route.fulfill({ status: 503 }));
-  await picker.selectOption({ label: "로그인 (테스트)" });
+  await picker.selectOption({ label: "Test session" });
   await page.getByRole("alert").filter({ hasText: "HTTP 503" }).waitFor();
   assert.equal(await picker.inputValue(), "1");
   assert.ok(await details.isVisible());
   await page.unroute("**/runs/2/result.json");
 
   await picker.focus();
-  await picker.selectOption({ label: "로그인 (테스트)" });
+  await picker.selectOption({ label: "Test session" });
   await signedInCard.waitFor();
   assert.equal(await guestCard.count(), 0);
   assert.equal(await details.count(), 0);
@@ -74,7 +74,7 @@ test("switches saved sessions on one URL without mixing capture files or screen 
   }
   const missing = await page.request.get(new URL(`/runs/3/${file}`, viewerUrl).href);
   assert.equal(missing.status(), 404);
-  await picker.selectOption({ label: "비로그인" });
+  await picker.selectOption({ label: "Guest" });
   await guestCard.waitFor();
   assert.equal(page.url(), `${viewerUrl}/`);
 });

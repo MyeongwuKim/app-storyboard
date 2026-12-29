@@ -1,0 +1,21 @@
+.flow-view { order: 3; display:flex; align-items:center; gap:10px; flex:1 0 100%; min-width:0; max-width:100%; border-top:1px solid var(--line); padding-top:8px; }
+.flow-modes { display:flex; gap:2px; padding:3px; border-radius:9px; background:#f0eff8; }
+.flow-view button, .flow-view select { font:inherit; font-size:.85rem; color:var(--muted); cursor:pointer; background:transparent; border:none; border-radius:6px; padding:7px 12px; }
+.flow-view button { font-weight:600; white-space:nowrap; }
+.flow-view button[aria-pressed=true] { color:var(--accent); background:var(--paper); box-shadow:0 1px 4px #25184c1a; }
+.flow-view select { max-width:min(40%, 340px); border:1px solid var(--line); color:inherit; background:var(--paper); }
+.flow-view .leave-focus { color:var(--accent); background:var(--accent-wash); }
+.flow-actions { margin:auto; width:min(510px,92vw); max-height:72dvh; padding:0 16px 12px; border:1px solid var(--line); border-radius:14px; color:inherit; }
+.flow-actions::backdrop { background:#211b4855; }
+.flow-actions header { display:flex; align-items:center; justify-content:space-between; position:sticky; top:0; background:white; padding-block:8px; }
+.flow-actions button { border:0; background:transparent; color:inherit; text-align:left; }
+.flow-actions button:hover { background:var(--accent-wash); }
+.flow-actions header button { padding:4px 10px; font-size:20px; }
+.flow-actions > button { display:grid; gap:6px; width:100%; border-top:1px solid var(--line); padding:12px 6px; overflow-wrap:anywhere; }
+.flow-actions button span { font-size:12px; color:var(--muted); }
+.edge-legend i.legend-back { border-top:2px dotted #a04421; }
+@media (max-width:700px) {
+  .flow-view { gap:5px; flex-wrap:wrap; }
+  .flow-view button, .flow-view select { font-size:.78rem; min-height:34px; padding-inline:6px; }
+  .flow-view select { flex:1; min-width:90px; }
+}

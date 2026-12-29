@@ -1,0 +1,30 @@
+.capture-detail .detail-tabs { overflow-x: auto; white-space: nowrap; gap: clamp(10px, 3vw, 16px); flex-shrink: 0; }
+.component-props { font-size: .9rem; overflow-wrap: anywhere; }
+.component-props p, .component-props small { color: var(--muted); font-size: .84rem; line-height: 1.5; }
+.component-props p { margin-block: 6px 10px; }
+.component-props input, .component-props select {
+  width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 6px; color: inherit;
+  font: inherit; background: white; padding: 8px 10px; margin: 10px 0 2px;
+}
+.component-props button { background: none; border: 0; text-align: left; padding: 6px; color: var(--accent); overflow-wrap: anywhere; }
+.component-props nav { display: flex; flex-wrap: wrap; margin-top: 6px; }
+.component-props nav button:disabled { color: inherit; opacity: 1; font-weight: bold; }
+.component-props .prop-modes { display: flex; background: var(--canvas); border-radius: 8px; padding: 3px; }
+.component-props .prop-modes button { flex: 1; color: var(--muted); text-align: center; border-radius: 6px; }
+.component-props button[aria-pressed=true] { background: var(--paper); color: var(--accent); box-shadow: 0 1px 3px #211f3520; font-weight: 650; }
+.prop-tree { padding: 0; list-style: none; margin: 10px 0 0; }
+.prop-tree li { border-left: 1px solid var(--line); padding: 0 0 0 8px; }
+.prop-tree li:has(> details[open]) { border-color: var(--accent); }
+.prop-tree li > details > summary, .prop-inputs summary { padding: 9px 5px; }
+.prop-tree summary:hover, .prop-inputs summary:hover { background: var(--canvas); }
+.prop-tree summary::marker { color: var(--muted); font-size: .8em; }
+.prop-tree summary span { margin-inline-start: 8px; color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.prop-tree li > details[open] > summary { color: var(--accent); background: var(--accent-wash); }
+.prop-binding { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 4px 10px; padding: 8px 5px; border-bottom: 1px solid var(--line); }
+.prop-binding > :first-child { font-weight: bold; }
+.prop-binding small, .prop-uses { grid-column: 1 / -1; }
+.prop-binding[data-status=overridden] > code { text-decoration: line-through; color: var(--muted); }
+.prop-binding[data-status=unknown] small { color: #934914; }
+.prop-uses summary { color: var(--accent); padding: 4px 0; }
+.component-props .prop-jump { margin-block: 4px; font-weight: 600; max-width: 100%; }
+.prop-jump:hover, .component-props nav button:enabled:hover { text-decoration: underline; }

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { analysisRunSchema, viewportSettingsSchema } from "@app-storyboard/core/result";
@@ -7,8 +7,9 @@ import { compileWireframes } from "@app-storyboard/core/wireframes";
 import type { WireframeExpansion } from "@app-storyboard/core/wireframes";
 import { indexSourceRelations } from "@app-storyboard/core/source-relations";
 import { compileStructure } from "./application-structure.js";
+import { reviewInventory } from "./inventory.js";
 import { writePlan } from "./plan-execution.js";
-import { writeCache } from "./analysis-cache.js";
+import { writeAnalysisResult, writeCache } from "./analysis-cache.js";
 import type { SavedRun } from "./analysis-cache.js";
 import { affectedTargets, sourceImpact } from "./source-impact.js";
 
@@ -43,8 +44,7 @@ export async function writeWireframeRun(plan: ProjectPlan, output: string, viewp
   for (const [alias, destination] of aliases) structure.screens[alias].duplicateOf = destination;
   structure.transitions = [...structure.transitions.filter(({ role }) => role === "hierarchy"), ...transitions];
   structure.overview = plan.structure?.overview;
-  const inventory = { analyzed: 0, unanalyzed: 0, excluded: 0 };
-  for (const { status } of plan.inventory.files) inventory[status]++;
+  const inventory = reviewInventory(plan.inventory);
   const diagnostics = [...plan.diagnostics];
   if (!wireframes.length) diagnostics.push("A supported React Router declaration with JSX could not be resolved.");
   for (const target of unresolvedTargets) diagnostics.push(`${target.title} (${target.id}): no matching JSX screen boundary was resolved.`);
@@ -60,6 +60,6 @@ export async function writeWireframeRun(plan: ProjectPlan, output: string, viewp
   const directory = await mkdtemp(join(output, "run-"));
   await writePlan(join(directory, "plan.json"), plan);
   if (cache) await writeCache(join(directory, "wireframe-cache.json"), [...result.expansions]);
-  await writeFile(join(directory, "result.json"), JSON.stringify(run) + "\n");
+  await writeAnalysisResult(directory, run, 0);
   return directory;
 }

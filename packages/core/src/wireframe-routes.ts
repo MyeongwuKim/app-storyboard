@@ -130,11 +130,46 @@ export function renderFunction(checker: ts.TypeChecker, expression: ts.Node) {
     return;
   }
   if (!ts.isCallExpression(loader.body)) return;
-  const target = loader.body;
+  let target = loader.body;
+  let exportName = "default";
+  // React.lazy(() => import(...).then(({ Named }) => ({ default: Named })))도 실제 원본으로 연결한다.
+  if (ts.isPropertyAccessExpression(target.expression) && target.expression.name.text === "then") {
+    const transform = target.arguments[0];
+    if (!transform || !(ts.isArrowFunction(transform) || ts.isFunctionExpression(transform)) || transform.parameters.length !== 1) return;
+    const returned = returnedExpressions(transform.body);
+    if (returned.length !== 1) return;
+    let object = returned[0];
+    while (ts.isParenthesizedExpression(object)) object = object.expression;
+    if (!ts.isObjectLiteralExpression(object)) return;
+    const member = object.properties.find((property): property is ts.PropertyAssignment =>
+      ts.isPropertyAssignment(property) && property.name.getText().replace(/^['"]|['"]$/g, "") === "default");
+    if (!member) return;
+    const parameter = transform.parameters[0].name;
+    const value = member.initializer;
+    if (ts.isObjectBindingPattern(parameter) && ts.isIdentifier(value)) {
+      const binding = parameter.elements.find(({ name }) => ts.isIdentifier(name) && name.text === value.text);
+      if (!binding) return;
+      exportName = (binding.propertyName ?? binding.name).getText().replace(/^['"]|['"]$/g, "");
+    } else if (ts.isIdentifier(parameter) && ts.isPropertyAccessExpression(value) &&
+        ts.isIdentifier(value.expression) && value.expression.text === parameter.text) exportName = value.name.text;
+    else return;
+    const imported = target.expression.expression;
+    if (!ts.isCallExpression(imported)) return;
+    target = imported;
+  }
+  // lazy(() => load().then(...))의 load가 같은 모듈의 상수이며 바로 import만 반환할 때만 추적한다.
+  if (target.expression.kind !== ts.SyntaxKind.ImportKeyword && !target.arguments.length && ts.isIdentifier(target.expression)) {
+    const binding = resolveDeclaration(checker, target.expression);
+    const loader = binding && ts.isVariableDeclaration(binding) && binding.getSourceFile() === target.getSourceFile() &&
+      (binding.parent.flags & ts.NodeFlags.Const) ? binding.initializer : undefined;
+    if (loader && ts.isArrowFunction(loader) && !loader.parameters.length && ts.isCallExpression(loader.body))
+      target = loader.body;
+  }
+  if (target.expression.kind !== ts.SyntaxKind.ImportKeyword) return;
   const path = target.arguments[0];
-  if (target.expression.kind !== ts.SyntaxKind.ImportKeyword || !path || !ts.isStringLiteralLike(path)) return;
+  if (!path || !ts.isStringLiteralLike(path)) return;
   const module = checker.getSymbolAtLocation(path);
-  const member = module && checker.getExportsOfModule(module).find(({ name }) => name === "default");
+  const member = module && checker.getExportsOfModule(module).find(({ name }) => name === exportName);
   const value = member && (member.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(member) : member);
   const node = value?.valueDeclaration ?? value?.declarations?.[0];
   return node && callbackFunction(checker, node, node);

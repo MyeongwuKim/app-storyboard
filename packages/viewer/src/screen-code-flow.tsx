@@ -1,14 +1,16 @@
+import { routeLocation } from "@app-storyboard/core/router-location";
+import { useText } from "./language.js";
 import { useMemo, useState } from "react";
 import type { ApplicationStructure, CodeNode, CodeRelation } from "@app-storyboard/core/structure";
 import type { AnalysisRun, ScreenElement } from "@app-storyboard/core/result";
 import type { BoardFrame, BoardTarget, BoardTransition } from "./flow-graph.js";
 import { isSupportingTransition } from "./flow-graph.js";
-import { CodeFlowDiagram, visibleCodeRelations, type FlowFocus } from "./code-flow-diagram.js";
+import { CodeFlowDiagram, relationText, visibleCodeRelations, type FlowFocus } from "./code-flow-diagram.js";
 import { playbackRoutes, playbackSteps } from "./code-flow-playback.js";
 import type { FlowStep } from "./code-flow-playback.js";
 import { CodeFlowPlayer, useCodeFlowPlayer } from "./code-flow-player.js";
 
-const originLabel = { source: "Source", inferred: "Inferred", observed: "Observed" };
+const viewLabels = { Overview: "개요", Lifecycle: "생명주기", "Data and rendering": "데이터와 렌더링", Interactions: "상호작용" };
 const codeKinds = { function: "function", boundary: "function", hook: "hook", "store-action": "store", "state-update": "state", router: "route", api: "api", bridge: "bridge" } as const;
 const flowRelations = { api: "request", hook: "uses", function: "calls", store: "reads", state: "writes",
   component: "renders", event: "handles", condition: "guards", prop: "passes", route: "enters" } as const;
@@ -27,7 +29,7 @@ export type CodeFlowInput = {
 };
 
 /** 화면의 정적 구조와 실행 근거를 같은 화면에 연결한다. 요소를 고르면 확인된 핸들러의 하위 그래프만 사용한다. */
-export function buildCodeFlow({ title, structure, target, frame, element, outgoing, incoming, dataProfile, sourceTransitions }: CodeFlowInput) {
+export function buildCodeFlow({ title, structure, target, frame, element, outgoing, incoming, dataProfile, sourceTransitions }: CodeFlowInput, t: ReturnType<typeof useText> = (en) => en) {
   const nodes = new Map<string, CodeNode>();
   const relations: CodeRelation[] = [];
   const sourceScreen = !element && target && structure?.screens[target.id];
@@ -117,14 +119,14 @@ export function buildCodeFlow({ title, structure, target, frame, element, outgoi
   if (element?.callGraph) {
     addCapturedGraph(element, root);
   } else if (element?.handler) {
-    link(root, { id: "handler", name: "Event handler", kind: "function", source: element.handler }, "handles", "Defines handler", "source");
+    link(root, { id: "handler", name: t("Event handler", "이벤트 핸들러"), kind: "function", source: element.handler }, "handles", "Defines handler", "source");
   } else if (!element && !sourceScreen) {
     for (const item of (frame?.state.elements ?? []).filter(({ source }) => source).slice(0, 16)) {
       link(root, { id: `element:${item.id}`, name: item.name, kind: "event", source: item.source }, "handles", "Source-linked element", "source");
     }
   }
   if (element?.href && !element.directBlocked) {
-    const path = new URL(element.href).pathname;
+    const path = routeLocation(new URL(element.href)).pathname;
     link(root, { id: `link:${path}`, name: path, kind: "route", source: element.source }, "transition",
       "Link destination", element.source ? "source" : "observed");
   }
@@ -139,7 +141,7 @@ export function buildCodeFlow({ title, structure, target, frame, element, outgoi
   }
   for (const edge of outgoing ?? []) {
     if ((!edge.observed && !edge.inferred) || !matchesElement(edge) || isSupportingTransition(edge)) continue;
-    const destination = { id: `destination:${edge.id}`, kind: "screen" as const, name: edge.destinationTitle ?? "Next screen" };
+    const destination = { id: `destination:${edge.id}`, kind: "screen" as const, name: edge.destinationTitle ?? t("Next screen", "다음 화면") };
     const action = eventAnchors.get(edge.id) ?? root;
     link(action, destination,
       "transition", edge.label, edge.observed ? "observed" : edge.graph?.provenance ?? "inferred");
@@ -158,6 +160,8 @@ export function ScreenCodeFlow({ graph, selected, select, focused }: {
   select: (id: string | undefined) => void;
   focused: boolean;
 }) {
+  const t = useText();
+  const originLabel = { source: t("Source", "소스"), inferred: t("Inferred", "추론"), observed: t("Observed", "실행 기록") };
   const [view, setView] = useState<FlowFocus>(focused ? "Interactions" : "Overview");
   const [routeId, setRouteId] = useState<string>();
   const [allRelations, setAllRelations] = useState(false);
@@ -167,46 +171,46 @@ export function ScreenCodeFlow({ graph, selected, select, focused }: {
   const steps = useMemo(() => playbackSteps(graph, visible, route), [graph, visible, route]);
   const active = selected && graph.nodes.get(selected);
   const connected = useMemo(() => graph.relations.filter(({ from, to }) => from === selected || to === selected), [graph, selected]);
-  return <section className="screen-code-flow" aria-label="Screen code flow">
+  return <section className="screen-code-flow" aria-label={t("Screen code flow", "화면 코드 흐름")}>
     <div className="code-flow-heading">
-      <h3>{focused ? "Element code flow" : "Screen code flow"}</h3>
+      <h3>{focused ? t("Element code flow", "요소 코드 흐름") : t("Screen code flow", "화면 코드 흐름")}</h3>
       {graph.relations.length > visible.length && <button type="button" className="code-relations-toggle"
-        aria-pressed={allRelations} onClick={() => setAllRelations(!allRelations)}>All relationships</button>}
+        aria-pressed={allRelations} onClick={() => setAllRelations(!allRelations)}>{t("All relationships", "모든 관계")}</button>}
     </div>
-    <nav className="code-flow-views" aria-label="Code flow focus">
+    <nav className="code-flow-views" aria-label={t("Code flow focus", "코드 흐름 보기 방식")}>
       {(focused ? ["Interactions"] as const : views).map((name) => <button type="button" key={name}
-        aria-pressed={view === name} onClick={() => { setView(name); setRouteId(undefined); }}>{name}</button>)}
+        aria-pressed={view === name} onClick={() => { setView(name); setRouteId(undefined); }}>{t(name, viewLabels[name])}</button>)}
     </nav>
     <div className="code-flow-meta">
-      <div className="code-graph-legend" aria-label="Evidence legend">
+      <div className="code-graph-legend" aria-label={t("Evidence legend", "근거 유형")}>
       {Object.entries(originLabel).map(([origin, label]) => <span key={origin} data-origin={origin}>{label}</span>)}
       </div>
       {routes.length > 1 && <label className="code-flow-route">
-        <span>Path</span>
-        <select aria-label="Playback path" value={route?.id} onChange={(event) => setRouteId(event.currentTarget.value)}>
-          {routes.map(({ id, name, action }) => <option key={id} value={id}>{action ? "Action · " + name : name}</option>)}
+        <span>{t("Path", "경로")}</span>
+        <select aria-label={t("Playback path", "재생 경로")} value={route?.id} onChange={(event) => setRouteId(event.currentTarget.value)}>
+          {routes.map(({ id, name, action }) => <option key={id} value={id}>{action ? t("Action · ", "동작 · ") + name : t(name, "화면 진입")}</option>)}
         </select>
       </label>}
     </div>
     <CodeFlowPlayback key={`${view}:${route?.id ?? ""}`} graph={graph} relations={visible} steps={steps}
       selected={selected} select={select} focused={focused} />
-    {active && !allRelations && <div className="code-inspection" aria-label="Code node details">
-      <button type="button" className="close-code-inspection" aria-label="Close code node details" onClick={() => select(undefined)}>×</button>
+    {active && !allRelations && <div className="code-inspection" aria-label={t("Code node details", "코드 노드 상세")}>
+      <button type="button" className="close-code-inspection" aria-label={t("Close code node details", "코드 노드 상세 닫기")} onClick={() => select(undefined)}>×</button>
       <SourceExcerpt node={active} />
-      {!!connected.length && <details open><summary>Calls and dependencies ({connected.length})</summary>
-        <ul>{connected.map(({ id, from, to, label, provenance, source }) => <li key={id}>
-          <span data-origin={provenance}>{originLabel[provenance]}</span> {from === selected ? "→" : "←"} {label}{" "}
-          <button type="button" onClick={() => select(from === selected ? to : from)}>{graph.nodes.get(from === selected ? to : from)?.name}</button>
-          {source && <small>{source.file}:{source.line}</small>}
+      {!!connected.length && <details open><summary>{t("Calls and dependencies", "호출 및 의존 관계")} ({connected.length})</summary>
+        <ul>{connected.map((edge) => <li key={edge.id}>
+          <span data-origin={edge.provenance}>{originLabel[edge.provenance]}</span> {edge.from === selected ? "→" : "←"} {relationText(t, edge)}{" "}
+          <button type="button" onClick={() => select(edge.from === selected ? edge.to : edge.from)}>{graph.nodes.get(edge.from === selected ? edge.to : edge.from)?.name}</button>
+          {edge.source && <small>{edge.source.file}:{edge.source.line}</small>}
         </li>)}</ul>
       </details>}
     </div>}
-    {allRelations && <div className="code-inspection code-all-relations" aria-label="All code relationships">
-      <strong>All relationships ({graph.relations.length})</strong>
-      <ul>{graph.relations.map(({ id, from, to, label, provenance }) => <li key={id}>
-        <button type="button" onClick={() => { select(from); setAllRelations(false); }}>{graph.nodes.get(from)?.name}</button>
-        <span data-origin={provenance}> → {label} → </span>
-        <button type="button" onClick={() => { select(to); setAllRelations(false); }}>{graph.nodes.get(to)?.name}</button>
+    {allRelations && <div className="code-inspection code-all-relations" aria-label={t("All code relationships", "모든 코드 관계")}>
+      <strong>{t("All relationships", "모든 관계")} ({graph.relations.length})</strong>
+      <ul>{graph.relations.map((edge) => <li key={edge.id}>
+        <button type="button" onClick={() => { select(edge.from); setAllRelations(false); }}>{graph.nodes.get(edge.from)?.name}</button>
+        <span data-origin={edge.provenance}> → {relationText(t, edge)} → </span>
+        <button type="button" onClick={() => { select(edge.to); setAllRelations(false); }}>{graph.nodes.get(edge.to)?.name}</button>
       </li>)}</ul>
     </div>}
   </section>;
@@ -226,7 +230,8 @@ function CodeFlowPlayback({ graph, relations, steps, selected, select, focused }
 }
 
 export function SourceExcerpt({ node }: { node?: CodeNode }) {
-  return node?.source ? <section className="code-excerpt" aria-label="Selected source location">
+  const t = useText();
+  return node?.source ? <section className="code-excerpt" aria-label={t("Selected source location", "선택한 소스 위치")}>
     <h3>{node.name}</h3><p className="capture-url">{node.source.file}:{node.source.line}:{node.source.column}</p><pre>{node.source.snippet}</pre>
-  </section> : <p className="code-empty">Select a source-backed node to view its file and line.</p>;
+  </section> : <p className="code-empty">{t("Select a source-backed node to view its file and line.", "소스에 연결된 노드를 선택하면 파일과 줄 번호를 볼 수 있습니다.")}</p>;
 }

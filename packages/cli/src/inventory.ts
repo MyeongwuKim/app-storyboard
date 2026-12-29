@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import type { FileInventory } from "@app-storyboard/core/plan";
+import type { FileInventory, ProjectPlan } from "@app-storyboard/core/plan";
 import { privateFileContents } from "./private-input.js";
 
 const exec = promisify(execFile);
@@ -17,13 +17,48 @@ export function fingerprint(value: string | Buffer) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-async function filesIn(root: string, output: string, folder = ""): Promise<string[]> {
-  const entries = await readdir(resolve(root, folder), { withFileTypes: true });
-  return (await Promise.all(entries.map((entry) => {
-    const name = folder + entry.name;
-    if (name === output) return [];
-    return entry.isDirectory() && !skippedDirectories.has(entry.name) ? filesIn(root, output, name + "/") : [name];
-  }))).flat();
+/** 동시에 여는 파일 수를 제한하고 처리 속도와 관계없이 입력 순서로 결과를 돌려준다. */
+async function readInOrder<T>(paths: string[], inspect: (path: string) => Promise<T>) {
+  const results = new Array<T>(paths.length);
+  let next = 0;
+  async function worker() {
+    while (next < paths.length) {
+      const index = next++;
+      results[index] = await inspect(paths[index]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(8, paths.length) }, worker));
+  return results;
+}
+
+/** Git 목록이 없을 때 한 깊이씩 디렉터리를 읽고 기존의 깊이 우선 순서로 파일을 수집한다. */
+async function filesIn(root: string, output: string) {
+  const children = new Map<string, string[]>();
+  let folders = [""];
+  while (folders.length) {
+    const level = await readInOrder(folders, async (folder) => {
+      const names: string[] = [];
+      const nested: string[] = [];
+      for (const entry of await readdir(resolve(root, folder), { withFileTypes: true })) {
+        const name = folder + entry.name;
+        if (name === output) continue;
+        if (entry.isDirectory() && !skippedDirectories.has(entry.name)) nested.push(name + "/");
+        names.push(name);
+      }
+      children.set(folder, names);
+      return nested;
+    });
+    folders = level.flat();
+  }
+  const paths: string[] = [];
+  function collect(folder: string) {
+    for (const path of children.get(folder) ?? []) {
+      if (children.has(path + "/")) collect(path + "/");
+      else paths.push(path);
+    }
+  }
+  collect("");
+  return paths;
 }
 
 function defaultExclusion(path: string) {
@@ -56,42 +91,47 @@ function rank(path: string) {
   return 4;
 }
 
+/** 선택한 탭의 검토 대상 밖에 있는 파일은 미완료로 집계하지 않는다. */
+export function reviewInventory({ files, scopedFiles }: ProjectPlan["inventory"]) {
+  const scope = scopedFiles && new Set(scopedFiles);
+  const counts = { analyzed: 0, unanalyzed: 0, excluded: 0 };
+  for (const { path, status } of files) counts[scope && !scope.has(path) ? "excluded" : status]++;
+  return counts;
+}
+
 /** 파일 목록과 현재 내용의 해시를 작성한다. 읽을 수 있는 소스만 제한된 분석 입력으로 제공한다. */
 export async function inventoryProject(projectPath: string, outputDirectory: string) {
   const root = await realpath(projectPath);
-  const output = relative(root, outputDirectory).split(sep).join("/");
+  const output = relative(root, await realpath(outputDirectory).catch(() => outputDirectory)).split(sep).join("/");
   const tracked = await exec("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
     { maxBuffer: 16 * 1024 * 1024 }).then(({ stdout }) => stdout.split("\0").filter(Boolean), () => []);
   const paths = tracked.length ? tracked : await filesIn(root, output);
-  const files: FileInventory[] = [];
-  const sources: Source[] = [];
-  for (const path of [...new Set(paths)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))) {
-    if (output && (path === output || path.startsWith(output + "/"))) continue;
+  const sorted = [...new Set(paths)].filter((path) => !output || path !== output && !path.startsWith(output + "/"))
+    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  const entries = await readInOrder(sorted, async (path) => {
     const reason = defaultExclusion(path);
     const runtimeInput = reason === "Dependency lock or package configuration" && basename(path) !== ".npmrc" ||
       reason === "Unsupported source format" && /\.(?:avif|gif|ico|jpe?g|png|webp|svg|woff2?|[ot]tf|wasm|sass|less)$/i.test(path);
     const file: FileInventory = { path, status: reason ? "excluded" : "unanalyzed", bytes: 0, reason };
+    if (reason && !runtimeInput) return { file };
     const absolute = resolve(root, path);
+    let inspected = false;
     try {
-      if (reason && !runtimeInput) {
-        files.push(file);
-        continue;
-      }
       const inside = relative(root, absolute);
       const stats = await lstat(absolute);
-      files.push(file);
+      inspected = true;
       if (!inside || isAbsolute(inside) || inside === ".." || inside.startsWith(".." + sep) ||
           !stats.isFile() || await realpath(absolute) !== absolute) {
         file.status = "excluded";
         file.reason = "Non-regular file or path outside the project";
-        continue;
+        return { file };
       }
       file.bytes = stats.size;
       if (runtimeInput) {
         const hash = createHash("sha256");
         for await (const chunk of createReadStream(absolute)) hash.update(chunk);
         file.hash = hash.digest("hex");
-        continue;
+        return { file };
       }
       const bytes = await readFile(absolute);
       file.hash = fingerprint(bytes);
@@ -100,26 +140,34 @@ export async function inventoryProject(projectPath: string, outputDirectory: str
         file.status = "excluded";
         file.reason = "Private credentials or browser state";
         delete file.hash;
-        continue;
+        return { file };
       }
       if (content.includes("\0") || !content.trim()) {
         file.status = "excluded";
         file.reason = "Empty or binary file";
-        continue;
+        return { file };
       }
       const staticData = indexedStaticData(path, stats.size, content);
       if (staticData) {
         file.status = "excluded";
         file.reason = staticData;
-        continue;
+        return { file };
       }
       file.reason = "Waiting for a reviewed source reference";
-      sources.push({ file, content });
+      return { file, content };
     } catch (error) {
-      if (!files.includes(file) && (error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      if (!files.includes(file)) files.push(file);
+      // Git 목록에서 사라진 파일만 생략하고, 속성을 확인한 뒤 읽기에 실패한 파일은 진단에 남긴다.
+      if (!inspected && (error as NodeJS.ErrnoException).code === "ENOENT") return;
       file.reason = "File could not be read";
+      return { file };
     }
+  });
+  const files: FileInventory[] = [];
+  const sources: Source[] = [];
+  for (const entry of entries) {
+    if (!entry) continue;
+    files.push(entry.file);
+    if (entry.content !== undefined) sources.push({ file: entry.file, content: entry.content });
   }
   return { files, sources, fingerprint: fingerprint(JSON.stringify(files.filter(({ status, hash }) => status !== "excluded" || hash)
     .map(({ path, hash }) => [path, hash ?? null]).sort())) };

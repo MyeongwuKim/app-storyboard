@@ -45,7 +45,7 @@ declare const go: (href: string) => void;`,
   await page.getByRole("button", { name: "Information", exact: true }).click();
   await page.getByRole("button", { name: "Elements", exact: true }).click();
   await page.getByRole("button", { name: "Inspect", exact: true }).click();
-  await page.getByRole("button", { name: "로직 보기" }).click();
+  await page.getByRole("button", { name: "Show logic" }).click();
   await page.getByText("inspect → next", { exact: true }).click();
   await page.getByText("Call site · first.ts:2:29", { exact: true }).waitFor();
   await page.getByText("next()", { exact: true }).first().waitFor();

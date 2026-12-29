@@ -1,9 +1,46 @@
 import { z } from "zod";
 
 const source = z.object({ file: z.string(), line: z.number().int().positive(), column: z.number().int().positive(), snippet: z.string() });
+// props에는 원본 문자열이 들어 있는 코드 조각을 복제하지 않고 위치만 보관한다.
+const position = source.omit({ snippet: true });
+const componentInput = z.object({
+  name: z.string(), local: z.string().optional(), type: z.string().optional(), optional: z.boolean().optional(),
+  defaultValue: z.string().optional(), source: position.optional(),
+  uses: z.array(z.object({ kind: z.enum(["read", "call", "forward"]), source: position, target: z.string().optional() })),
+});
+const jsxCall = z.object({
+  name: z.string(), source: position, childId: z.string().optional(), guards: z.array(z.string()),
+  screenIds: z.array(z.string()).optional(),
+  props: z.array(z.object({
+    name: z.string(), expression: z.string(), source: position, fromProp: z.string().optional(),
+    kind: z.enum(["attribute", "spread", "children"]), status: z.enum(["supplied", "overridden", "unknown"]),
+  })),
+});
+/** JSX 선언은 한 번만 저장하고 동일한 자식을 부르는 여러 위치는 별도의 전달 기록으로 남긴다. */
+export const componentGraphSchema = z.object({
+  roots: z.record(z.string(), z.array(z.string())),
+  sourceTokens: z.record(z.string(), z.array(z.string().max(8192).regex(/^[\w-]+$/))).optional(),
+  components: z.array(z.object({
+    id: z.string(), name: z.string(), source: position,
+    calls: z.array(jsxCall), inputs: z.array(componentInput),
+  })),
+  truncated: z.boolean(),
+}).refine(({ roots, components }) => {
+  const ids = new Set(components.map(item => item.id));
+  return ids.size === components.length && Object.values(roots).every(list => list.every(id => ids.has(id))) &&
+    components.every(item => item.calls.every(call => call.childId === undefined || ids.has(call.childId)));
+}, { message: "Component references must resolve to known declarations." });
+export type ComponentGraph = z.infer<typeof componentGraphSchema>;
 export const evidenceSchema = z.strictObject({ file: z.string(), line: z.number().int(), quote: z.string() });
 export const conditions = { visible: z.array(z.string()), hidden: z.array(z.string()), text: z.array(z.string()) };
 export const localPath = z.string().regex(/^\/(?:[^/\\\s#][^\\\s#]*)?$/);
+/** 로컬 주소는 관찰된 원래 포트를 유지하며 사용자 정보와 요청 매개변수를 포함하지 않는다. */
+export function loopbackReadUrl(value: string) {
+  const url = URL.parse(value);
+  return url && ["http:", "https:"].includes(url.protocol) && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
+    !url.username && !url.password && !url.search && !url.hash ? url : undefined;
+}
+export const fixtureEndpoint = z.union([localPath, z.string().refine((value) => Boolean(loopbackReadUrl(value)))]);
 const scenarioStepSchema = z.strictObject({
   targetId: z.string(), selector: z.string(), label: z.string(),
   expect: z.strictObject({ url: localPath.nullable(), ...conditions }),

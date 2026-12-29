@@ -1,0 +1,29 @@
+.board-tools .add-analysis { color: var(--accent); background: var(--accent-wash); }
+.analysis-picker {
+  width: min(680px,94vw); height: min(780px,92dvh); border:1px solid var(--line); border-radius:16px;
+  color:inherit; background:var(--paper); padding:18px; box-shadow:0 20px 90px #1f184033; font-size:.86rem;
+}
+.analysis-picker[open] { display:flex; flex-direction:column; gap:12px; }
+.analysis-picker::backdrop { background: #17133566; }
+.analysis-picker :is(header,nav,footer) { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; }
+.analysis-picker nav { justify-content:flex-start; }
+.analysis-picker h2 { font-size:1.1rem; }
+.analysis-picker :is(button,select,input[type=search]) { background:var(--paper); color:inherit; font:inherit; border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+.analysis-picker :is(select,input[type=search]) { width:100%; }
+.analysis-picker button[aria-pressed=true] { color:var(--accent); background:var(--accent-wash); }
+.analysis-picker button.run-selection { color:white; background:var(--accent); }
+.analysis-picker :is(p,small,code) { overflow-wrap:anywhere; color:var(--muted); line-height:1.55; }
+.analysis-picker :is(small,code) { display:block; font-size:.79rem; }
+.selection-scroll { min-height:0; overflow:auto; flex:1; overscroll-behavior:contain; }
+.selection-scroll label { display:flex; padding:11px 6px; gap:10px; align-items:center; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.selection-scroll label:has(input:checked) { background:var(--accent-wash); }
+.selection-scroll input { accent-color:var(--accent); width:17px; height:17px; flex-shrink:0; }
+.analysis-picker [role=status] { max-height:18dvh; overflow:auto; overflow-wrap:anywhere; }
+.record-surface { position:relative; width:min(100%,390px); margin:12px auto; }
+.record-surface img { display:block; width:100%; }
+.analysis-picker .record-surface button { position:absolute; padding:0; border:1px solid var(--accent); background:#5843db18; }
+.analysis-picker .record-surface button:hover { background:#5843db38; }
+@media(max-width:600px) {
+  .analysis-picker { padding:12px; gap:8px; }
+  .analysis-picker nav button { padding:7px; font-size:.8rem; }
+}

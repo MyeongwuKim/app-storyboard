@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { storyboard } from "@app-storyboard/vite-plugin";
+import { captureStoryboard } from "@app-storyboard/core/capture";
 import { analyzeProject, html, openViewer, startProject } from "./support/project.mjs";
 import { dataTargetsFromRun } from "../packages/cli/dist/data-discovery.js";
+import { resolveCaptureOptions, resolveProjectSettings } from "../packages/cli/dist/config.js";
 
 test("follows representative data cards through their real callbacks, detail reads and subsequent navigation", async (t) => {
   const app = await startProject(t, {
@@ -84,6 +86,16 @@ createRoot(document.getElementById("root")).render(<BrowserRouter><Routes>
   assert.ok(!manifest.screens.some(({ instances }) => instances.some(({ url }) => new URL(url).pathname === "/read/second")));
   assert.ok(manifest.diagnostics.some(({ code, message }) => code === "data-dependency" && message === "/api/item/missing"));
   assert.deepEqual(dataTargetsFromRun(manifest), ["library"]);
+  const unresolved = manifest.exploration.events.find(({ name }) => name === "Unconfigured volume");
+  assert.equal(unresolved?.cause, "data");
+
+  const flags = { project: app.project };
+  const options = resolveCaptureOptions(flags, app.project, await resolveProjectSettings(flags, app.project), app.url);
+  options.network.mocks.push({ url: "/api/item/missing", method: "GET", status: 200, json: { id: "missing", title: "Recovered details" } });
+  const continued = await captureStoryboard({ ...options, discovery: manifest.discovery, reuse: { directory, run: manifest } });
+  const resumed = JSON.parse(await readFile(join(continued.directory, "result.json"), "utf8"));
+  assert.equal(resumed.exploration.events.find(({ id }) => id === unresolved.id)?.status, "verified");
+  assert.ok(resumed.screens.some(({ instances }) => instances.some(({ states }) => states.some(({ heading }) => heading === "Recovered details"))));
 
   const browser = await chromium.launch();
   t.after(() => browser.close());

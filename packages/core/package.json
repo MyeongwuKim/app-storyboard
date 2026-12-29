@@ -5,19 +5,27 @@
   "type": "module",
   "exports": {
     "./capture": "./dist/capture.js",
+    "./observation": "./dist/observation.js",
     "./auth-browser": "./dist/auth-browser.js",
     "./preview-capture": "./dist/preview-capture.js",
     "./project-code": "./dist/project-code.js",
     "./plan": "./dist/plan.js",
     "./result": "./dist/result.js",
+    "./exploration-stats": "./dist/exploration-stats.js",
+    "./router-location": "./dist/router-location.js",
     "./route-instance": "./dist/route-instance.js",
+    "./target-entry": "./dist/target-entry.js",
     "./source-relations": "./dist/source-relations.js",
     "./structure": "./dist/structure.js",
     "./transition-mounts": "./dist/transition-mounts.js",
     "./source-id": "./dist/source-id.js",
     "./data-contracts": "./dist/data-contracts.js",
     "./http-read": "./dist/http-read.js",
-    "./wireframes": "./dist/wireframes.js"
+    "./wireframes": "./dist/wireframes.js",
+    "./image-policy": "./dist/image-policy.js",
+    "./capture-page": "./dist/capture-page.js",
+    "./capture-session": "./dist/capture-session.js",
+    "./analyze-elements": "./dist/analyze-elements.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

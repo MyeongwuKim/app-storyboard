@@ -1,3 +1,6 @@
+import { analysisRequests, type AdditionalAnalysis } from "./additional.js";
+export type { AdditionalAnalysis } from "./additional.js";
+import { routeCoverage } from "@app-storyboard/core/exploration-stats";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join } from "node:path";
@@ -21,27 +24,45 @@ async function readRun(directory: string) {
 }
 
 /** 실행별 결과와 캡처 파일을 한 루프백 주소에서 제공한다. 기존 결과 URL은 첫 실행을 사용한다. */
-export async function serveStoryboard(input: string | readonly string[]) {
+export async function serveStoryboard(input: string | readonly string[], onListen?: () => void, analysis?: AdditionalAnalysis) {
   const directories = typeof input === "string" ? [input] : [...new Set(input)];
   if (!directories.length) throw new Error("Provide at least one saved run directory.");
+  async function load(directory: string, index: number) {
+    const run = await readRun(directory);
+    const captureFiles = new Set(run.screens.flatMap((screen) =>
+      screen.instances.flatMap((instance) => instance.states.flatMap((state) =>
+        ["/" + state.capture.file, ...(state.fullCapture ? ["/" + state.fullCapture.file] : [])]))
+    ));
+    for (const { frame } of run.discovery?.previews ?? []) {
+      if (frame) captureFiles.add("/" + frame.capture.file);
+      if (frame?.fullCapture) captureFiles.add("/" + frame.fullCapture.file);
+    }
+    const enriched = await supplementScreenFlow(run);
+    const inventory = run.routeInventory;
+    const scope = inventory?.paths.length && run.session ? {
+      key: JSON.stringify([run.projectPath, run.viewport, inventory.paths, inventory.hash]),
+      routes: routeCoverage(run.screens, inventory),
+    } : undefined;
+    return { id: String(index + 1), session: run.session, sessionRole: run.sessionRole, directory, captureFiles, scope, manifest: JSON.stringify(enriched) };
+  }
   const [index, results] = await Promise.all([
-    readFile(join(webDirectory, "index.html"), "utf8"),
-    Promise.all(directories.map(async (directory, index) => {
-      const run = await readRun(directory);
-      const captureFiles = new Set(run.screens.flatMap((screen) =>
-        screen.instances.flatMap((instance) => instance.states.flatMap((state) =>
-          ["/" + state.capture.file, ...(state.fullCapture ? ["/" + state.fullCapture.file] : [])]))
-      ));
-      for (const { frame } of run.discovery?.previews ?? []) {
-        if (frame) captureFiles.add("/" + frame.capture.file);
-        if (frame?.fullCapture) captureFiles.add("/" + frame.fullCapture.file);
-      }
-      const enriched = await supplementScreenFlow(run);
-      return { id: String(index + 1), session: run.session, directory, captureFiles, manifest: JSON.stringify(enriched) };
-    })),
+    readFile(join(webDirectory, "index.html"), "utf8"), Promise.all(directories.map(load)),
   ]);
   const resultsById = new Map(results.map((result) => [result.id, result]));
-  const runList = JSON.stringify(results.map(({ id, session }) => ({ id, session })));
+  // 세션별 캡처는 분리해 두고, 같은 프로젝트·뷰포트·경로 목록에서 준비된 경로만 한 번씩 센다.
+  const runList = () => JSON.stringify(results.map(({ id, session, sessionRole, scope }) => {
+    const group = scope && results.filter(item => item.scope?.key === scope.key);
+    if (!scope || !group?.some(item => item.session !== session || item.sessionRole !== sessionRole)) return { id, session, sessionRole };
+    const { total } = scope.routes;
+    const remaining = scope.routes.remaining.filter(path => group.every(item => item.scope?.routes.remaining.includes(path)));
+    return { id, session, sessionRole, combined: { total, done: total - remaining.length, remaining } };
+  }));
+  const additional = analysis && analysisRequests(analysis, () => results[0].directory, async (directory, separate) => {
+    const entry = await load(directory, separate ? 1 : 0);
+    results[Number(entry.id) - 1] = entry;
+    resultsById.set(entry.id, entry);
+    return entry.id;
+  });
   const host = "127.0.0.1";
   const server = createServer(async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
@@ -50,6 +71,11 @@ export async function serveStoryboard(input: string | readonly string[]) {
     const address = server.address();
     if (typeof address !== "object" || !address || request.headers.host !== `${host}:${address.port}`) {
       response.writeHead(403).end();
+      return;
+    }
+    if (additional) response.setHeader("Cache-Control", "no-store");
+    if (additional && request.url === "/additional") {
+      await additional.handle(request, response, "http://" + request.headers.host);
       return;
     }
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -66,10 +92,10 @@ export async function serveStoryboard(input: string | readonly string[]) {
     try {
       if (pathname === "/") {
         contentType = "text/html; charset=utf-8";
-        body = index;
+        body = additional ? index.replace("<html ", `<html data-additional="${additional.revision()}" `) : index;
       } else if (pathname === "/runs.json") {
         contentType = "application/json; charset=utf-8";
-        body = runList;
+        body = runList();
       } else if (result && resultPath === "/result.json") {
         contentType = "application/json; charset=utf-8";
         body = result.manifest;
@@ -92,6 +118,7 @@ export async function serveStoryboard(input: string | readonly string[]) {
     response.end(request.method === "HEAD" ? undefined : body);
   });
 
+  onListen?.();
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, host, () => {

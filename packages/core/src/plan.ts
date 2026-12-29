@@ -1,5 +1,6 @@
+import { suggestionSchema } from "./goal-model.js";
 import { z } from "zod";
-import { applicationStructureSchema, conditions, dataFlowStepSchema, evidenceSchema, journeySchema, localPath,
+import { applicationStructureSchema, conditions, dataFlowStepSchema, evidenceSchema, fixtureEndpoint, journeySchema, localPath,
   overviewSchema, plannedScenarioSchema, transitionDraftSchema } from "./structure.js";
 
 export const targetSchema = z.strictObject({
@@ -26,13 +27,13 @@ export const dataDraftSchema = z.strictObject({ profiles: z.array(z.strictObject
   scenario: plannedScenarioSchema.nullable(),
 })), diagnostics: z.array(z.string()) });
 const dataProfileSchema = dataDraftSchema.shape.profiles.element.partial({ flow: true }).extend({
-  endpoint: localPath,
+  endpoint: fixtureEndpoint,
   deferredOperations: z.array(z.string()).optional(),
   contracts: z.array(z.strictObject({ operation: z.string(), document: z.string(), source: evidenceSchema,
     responseFile: z.string(), responseType: z.string(),
     responseAnchor: z.object({ line: z.number().int().positive(), column: z.number().int().positive() }).optional(),
     documentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-    get: localPath.optional(), endpoint: localPath.optional() })),
+    get: localPath.optional(), endpoint: fixtureEndpoint.optional() })),
 });
 export const discoveryDraftSchema = z.strictObject({
   app: appSchema, files: z.array(fileReviewSchema), targets: z.array(targetSchema), scenarios: z.array(plannedScenarioSchema),
@@ -82,7 +83,8 @@ const inventoryFileSchema = z.object({
 export const planSchema = z.strictObject({
   schemaVersion: z.literal(1), projectPath: z.string(), app: appSchema,
   inventory: z.object({ skillHash: z.string(), reviewSkillHash: z.string().optional(), fingerprint: z.string(), files: z.array(inventoryFileSchema),
-    engine: z.string().optional(), integrationTargets: z.array(z.string()).optional(),
+    engine: z.string().optional(), relationshipEngine: z.string().optional(), integrationTargets: z.array(z.string()).optional(),
+    rootReviewFiles: z.record(z.string(), z.array(z.string())).optional(), scopedFiles: z.array(z.string()).optional(),
     analysisMode: z.enum(["runtime", "source"]).optional() }),
   targets: z.array(targetSchema), scenarios: z.array(plannedScenarioSchema), fixtures: z.array(fixtureSchema).default([]), diagnostics: z.array(z.string()),
   structure: applicationStructureSchema.optional(), journeys: z.array(journeySchema).optional(),
@@ -91,9 +93,9 @@ export const planSchema = z.strictObject({
 });
 
 /** Codex의 JSON Schema와 저장 계획의 검증은 동일한 선언을 사용한다. */
-export function agentOutputSchema(mode: "discover" | "repair" | "journey" | "overview" | "data" | "integrate" | "source-integrate" | "preview") {
+export function agentOutputSchema(mode: "goals" | "discover" | "repair" | "journey" | "overview" | "data" | "integrate" | "source-integrate" | "preview") {
   const transition = transitionDraftSchema.required();
-  const { $schema, ...schema } = z.toJSONSchema({ discover: discoveryDraftSchema, repair: repairDraftSchema, journey: journeyDraftSchema,
+  const { $schema, ...schema } = z.toJSONSchema({ goals: suggestionSchema, discover: discoveryDraftSchema, repair: repairDraftSchema, journey: journeyDraftSchema,
     overview: overviewSchema.required(), data: dataDraftSchema,
     integrate: integrationDraftSchema.extend({ transitions: z.array(transition) }),
     "source-integrate": sourceIntegrationDraftSchema.extend({ transitions: z.array(transition.omit({ scenario: true })) }),

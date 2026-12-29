@@ -85,7 +85,8 @@ test("tracks verified files, replays a saved plan and repairs a same-URL state i
   assert.deepEqual(repairedEdge.condition.visible, ["#card h2"]);
   assert.equal(repairedEdge.execution.status, "verified");
 
-  const processHandle = spawn(process.execPath, [cli, "analyze", "--with-capture"], { cwd: app.project, env, stdio: ["ignore", "pipe", "pipe"] });
+  const processHandle = spawn(process.execPath, [cli, "analyze", "--with-capture", "--server-url", app.url],
+    { cwd: app.project, env, stdio: ["ignore", "pipe", "pipe"] });
   t.after(async () => {
     if (processHandle.exitCode === null && processHandle.signalCode === null) {
       const exited = once(processHandle, "exit");
@@ -115,6 +116,13 @@ test("tracks verified files, replays a saved plan and repairs a same-URL state i
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.goto(url);
+  const coverage = page.getByRole("button", { name: /Analysis progress/ });
+  assert.match(await coverage.innerText(), /App targets 2\/3/);
+  await coverage.click();
+  const panel = page.getByRole("dialog", { name: "Analysis progress" });
+  await panel.getByRole("button", { name: /Private profile/ }).click();
+  assert.equal(await panel.isVisible(), false);
+  await page.getByRole("button", { name: "Close screen details" }).click();
   await page.getByText("Source discovery", { exact: true }).click();
   await page.getByText("2 of 3 discovered targets captured", { exact: true }).waitFor();
   await page.getByText("Source discovery", { exact: true }).click();

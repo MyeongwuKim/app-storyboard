@@ -40,7 +40,7 @@ export function graphReplays(plan: ProjectPlan): Replay[] {
  * 소스 동선과 기존 재생 절차를 같은 화면 전환에 연결한다.
  * 이전 형식의 계획은 한 번만 가져오고, 이후 실행과 재저장은 그래프의 재생 절차를 사용한다.
  */
-export function prepareTransitionGraph(plan: ProjectPlan, changes: { integrated?: TransitionDraft[]; profiles?: DataProfile[];
+export function prepareTransitionGraph(plan: ProjectPlan, changes: { integrated?: TransitionDraft[]; profiles?: DataProfile[]; recovered?: PlannedScenario[];
   analysis?: ApplicationStructure["relationshipAnalysis"]; prepared?: boolean } = {}): ProjectPlan & { structure: ApplicationStructure } {
   const previous = plan.structure;
   const recompile = !previous || !changes.prepared && (!previous.files || previous.transitionGraph !== 1 || Boolean(changes.integrated?.length));
@@ -119,6 +119,7 @@ export function prepareTransitionGraph(plan: ProjectPlan, changes: { integrated?
   if (previous?.transitionGraph !== 1) {
     for (const scenario of plan.scenarios) attachReplay(scenario);
   }
+  for (const scenario of changes.recovered ?? []) attachReplay(scenario);
 
   for (const draft of changes.integrated ?? []) {
     const edge = connect(draft.from, draft.to, draft.label, draft.surface === "screen" ? "primary" : "supporting");

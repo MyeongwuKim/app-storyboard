@@ -33,11 +33,17 @@ Represent each distinct destination in the context of its entry. The same compon
 
 Use source-backed click selectors and positive destination assertions. If the route or fixture is unresolved, keep the transition and explain what execution needs. Prefer the exact GraphQL operation names or GET paths from the supplied typed reads. When a profile supplies synthetic data, its scenario must target the real destination ID.
 
+The CLI can supply one selected entry and one independently checkpointed source partition at a time. Review only that partition and the supplied entry context; reuse known destination IDs and cite the exact numbered evidence. An omitted source partition is pending work, not proof that it contains no interactions. Do not infer completeness from a different partition.
+
 For each top-level tab, follow its own entry control and meaningful descendants until the next independent screen or terminal state. Verify the opening event before assigning a parent. Keep distinct opening paths as separate transitions. Keep the parent unresolved when several entry screens are equally plausible. Preserve tab switches and returns as supporting transitions.
 
 ## Render and refine
 
 Use observed headings, controls, source references, named read outcomes and readiness to plan the next step. Revisit a conditional state when its content or controls first render. Extend the verified prefix with the next actual control and a destination assertion. A failed assertion or missing read is evidence for another planning pass. Keep verified evidence and explain the remaining prerequisite when a screen depends on a session, SDK, mutation, or unverified data contract.
+
+Work from the selected navigation roots. Trace each root's own controls as well as nested component controls, following recurring list items through the actual caller's props and callbacks. Keep separate events when they have different effects or preconditions. Cite both the trigger and the revealed component or route. Distinguish an action that opens an edit or confirmation surface from the action that submits the write.
+
+The runtime records observed controls against each root and originating frame, tests only eligible replays, and saves deferred replay prefixes at the capture checkpoint. Use the observed destination and failure reason to revise the next step. Treat a new dialog or substantive in-place step as a destination even when the URL is unchanged. Leave unsupported, blocked, and unattempted events explicit. A route declaration or an empty/loading capture by itself does not verify a populated branch.
 
 ## Source wireframes
 
@@ -54,6 +60,8 @@ The CLI may supply observations from a browser pass and validated, read-only fix
 File reviews, cross-file relationships, and browser feedback have separate checkpoints. Resume unfinished entries against current source evidence. Use the actual control and assertion for each successive step and preserve earlier verified captures when additional routes or scenarios render. Treat a request seen at runtime as a clue to its source and response type. Runtime operation names alone do not authorize mocking an unverified document.
 
 Trace protected routes through router parents, redirects, and auth-related hooks, contexts or stores. Mark an entry as protected when it actually renders a login requirement or rejects a guest request. The CLI handles local interactive login separately. Never request credentials, cookies, session values, or private user data in a model response or analysis plan.
+
+When a protected route depends on a test API, trace the frontend transport through its public environment key, resolved development origin, and any Vite proxy path. Check the project's documented development scripts and identify the exact request URL and response contract. The CLI checks discovered loopback endpoints and CORS before asking for a login method. A connection probe or a source reference does not authorize the login request. Keep writes confined to the user-approved authentication step and use the existing read rules or fixtures for capture. Preserve checkpoints when a local server must be started or a connection retried.
 
 Follow reads from HTTP wrappers, Query hooks and store state to the rendered list, child cards and their detail controls. For a source-backed REST template, bind its path and query arguments to synthetic values and use the same ID for the list item, request and detail response. Return a distinct populated-state assertion. Record a missing typed or observed dependency when no safe fixture can be verified.
 

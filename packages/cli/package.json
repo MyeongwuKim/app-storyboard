@@ -12,7 +12,12 @@
   },
   "dependencies": {
     "@app-storyboard/core": "0.1.0",
+    "@app-storyboard/viewer": "0.1.0",
     "@app-storyboard/vite-plugin": "0.1.0",
-    "@app-storyboard/viewer": "0.1.0"
+    "ink": "7.1.1",
+    "react": "19.2.8"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.18"
   }
 }

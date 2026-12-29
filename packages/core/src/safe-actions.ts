@@ -1,6 +1,6 @@
 import ts from "typescript";
 import { functionNode, resolveDeclaration } from "./project-code.js";
-import { importedName } from "./state-calls.js";
+import { importedName, resolveHookHandler } from "./state-calls.js";
 
 export function reactSetter(checker: ts.TypeChecker, call: ts.CallExpression) {
   const declaration = resolveDeclaration(checker, call.expression);
@@ -11,15 +11,111 @@ export function reactSetter(checker: ts.TypeChecker, call: ts.CallExpression) {
     importedName(checker, variable.initializer.expression, ["react"]) === "useState";
 }
 
+/** 직접 대입 외에 배열·객체 구조 분해로 바뀌는 대상도 검사한다. */
+function written(node: ts.Node) {
+  let value = node;
+  while (ts.isArrayLiteralExpression(value.parent) || ts.isPropertyAssignment(value.parent) ||
+      ts.isObjectLiteralExpression(value.parent) || ts.isSpreadElement(value.parent) ||
+      ts.isSpreadAssignment(value.parent) || ts.isShorthandPropertyAssignment(value.parent) ||
+      ts.isParenthesizedExpression(value.parent) || ts.isNonNullExpression(value.parent) ||
+      ts.isAsExpression(value.parent) || ts.isTypeAssertionExpression(value.parent)) value = value.parent;
+  const parent = value.parent;
+  return ts.isTaggedTemplateExpression(parent) || ts.isDeleteExpression(parent) || ts.isPostfixUnaryExpression(parent) ||
+    ts.isPrefixUnaryExpression(parent) && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(parent.operator) ||
+    ts.isBinaryExpression(parent) && parent.left === value && parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment ||
+    (ts.isForInStatement(parent) || ts.isForOfStatement(parent)) && parent.initializer === value;
+}
+
+/** 훅의 반환 객체가 외부로 전달되거나 덮어써졌다면 최초 멤버를 클릭 근거로 삼지 않는다. */
+export function readOnlyReceiver(checker: ts.TypeChecker, variable: ts.VariableDeclaration, hook: ts.FunctionLikeDeclaration) {
+  const local = variable.name;
+  const scope = ts.findAncestor(variable, ts.isFunctionLike);
+  if (!scope || !ts.isIdentifier(local)) return false;
+  const name = local.text;
+  function usesReceiver(node: ts.Node): boolean {
+    return node.kind === ts.SyntaxKind.ThisKeyword || !!ts.forEachChild(node, usesReceiver);
+  }
+  function escapes(node: ts.Node): boolean {
+    if (ts.isIdentifier(node) && node !== local && node.text === name) {
+      if (ts.isShorthandPropertyAssignment(node.parent)) return true;
+      if (resolveDeclaration(checker, node) !== variable) return false;
+      const property = node.parent;
+      if (!ts.isPropertyAccessExpression(property) || property.expression !== node || written(property)) return true;
+      // 같은 객체의 다른 메서드가 this를 통해 멤버를 바꾸거나 별칭을 만들 수 있다.
+      let value: ts.Node = property;
+      while (ts.isParenthesizedExpression(value.parent) || ts.isNonNullExpression(value.parent) ||
+          ts.isAsExpression(value.parent) || ts.isTypeAssertionExpression(value.parent)) value = value.parent;
+      if (ts.isCallExpression(value.parent) && value.parent.expression === value) {
+        const member = ts.isIdentifier(property.name) && resolveHookHandler(checker, variable, property.name);
+        return !member || usesReceiver(member.handler);
+      }
+    }
+    return !!ts.forEachChild(node, escapes);
+  }
+  function replaced(node: ts.Node): boolean {
+    if (ts.isIdentifier(node) && written(node)) {
+      const declaration = ts.isShorthandPropertyAssignment(node.parent) ?
+        checker.getShorthandAssignmentValueSymbol(node.parent)?.valueDeclaration : resolveDeclaration(checker, node);
+      if (declaration && ts.isFunctionDeclaration(declaration)) return true;
+    }
+    return !!ts.forEachChild(node, replaced);
+  }
+  return !escapes(scope) && !replaced(hook);
+}
+
 function literal(node: ts.Node) {
   return ts.isStringLiteralLike(node) || ts.isNumericLiteral(node) ||
     [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(node.kind);
 }
 
+/** 직접 넘긴 함수나 같은 파일의 const 함수가 인자·원시값 하나만 반환하는 경우에 한정한다. */
+export function simpleReducer(checker: ts.TypeChecker, hook: ts.CallExpression, dispatch: ts.CallExpression | ts.NewExpression,
+  forwardedBy?: ts.FunctionLikeDeclaration) {
+  if (hook.arguments.length !== 2 || hook.arguments.some(ts.isSpreadElement) || !ts.isCallExpression(dispatch) ||
+      dispatch.arguments.length > 1) return false;
+  // 중첩 콜백의 지역 매개변수 읽기는 프로퍼티 접근이나 기본값 계산을 실행하지 않는다.
+  const value = dispatch.arguments[0];
+  if (value && !literal(value)) {
+    if (!forwardedBy || !ts.isIdentifier(value)) return false;
+    const binding = resolveDeclaration(checker, value);
+    if (!forwardedBy.parameters.some(param => param === binding && ts.isIdentifier(param.name) &&
+        !param.initializer && !param.dotDotDotToken)) return false;
+  }
+  let reducer = hook.arguments[0];
+  if (ts.isIdentifier(reducer)) {
+    const declaration = resolveDeclaration(checker, reducer);
+    if (!declaration || !ts.isVariableDeclaration(declaration) || !(declaration.parent.flags & ts.NodeFlags.Const) ||
+        !declaration.initializer || declaration.getSourceFile() !== hook.getSourceFile()) return false;
+    reducer = declaration.initializer;
+  }
+  if (!(ts.isArrowFunction(reducer) || ts.isFunctionExpression(reducer)) || reducer.asteriskToken ||
+      reducer.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) || reducer.parameters.length > 2 ||
+      reducer.parameters.some(param => !ts.isIdentifier(param.name) || param.initializer || param.dotDotDotToken)) return false;
+  let result: ts.Expression;
+  if (ts.isBlock(reducer.body)) {
+    const statements = reducer.body.statements;
+    if (statements.length !== 1 || !ts.isReturnStatement(statements[0]) || !statements[0].expression) return false;
+    result = statements[0].expression;
+  } else result = reducer.body;
+  while (ts.isParenthesizedExpression(result)) result = result.expression;
+  return literal(result) || ts.isIdentifier(result) && reducer.parameters.some(p => resolveDeclaration(checker, result) === p);
+}
+
+/** 본문을 실행하기 전에 평가되는 기본값과 구조 분해의 계산된 키에서 부수 효과를 배제한다. */
+export function staticParameters(fn: ts.FunctionLikeDeclaration) {
+  function safe(param: ts.ParameterDeclaration | ts.BindingElement): boolean {
+    if (param.initializer && !literal(param.initializer) && !ts.isIdentifier(param.initializer)) return false;
+    if (ts.isBindingElement(param) && param.propertyName && ts.isComputedPropertyName(param.propertyName)) return false;
+    return ts.isIdentifier(param.name) || param.name.elements.every(item => ts.isOmittedExpression(item) || safe(item));
+  }
+  return fn.parameters.every(safe);
+}
+
 /** 이벤트의 본문이 단일 호출로 확인될 때만 반환한다. */
 export function singleCall(fn: ts.FunctionLikeDeclaration) {
   const body = fn.body;
-  if (!body) return;
+  if (!body || !staticParameters(fn)) return;
   if (ts.isCallExpression(body)) return body;
   if (!ts.isBlock(body) || body.statements.length !== 1) return;
   const statement = body.statements[0];

@@ -1,17 +1,18 @@
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { analysisRunSchema, previewReportSchema } from "@app-storyboard/core/result";
 import type { AnalysisRun } from "@app-storyboard/core/result";
 import { planSchema, previewPlanSchema } from "@app-storyboard/core/plan";
 import type { ProjectPlan } from "@app-storyboard/core/plan";
+import { captureScope, saveCaptureScope } from "@app-storyboard/core/capture-session";
 import type { captureStoryboard } from "@app-storyboard/core/capture";
 import type { resolveCaptureOptions } from "./config.js";
 import { renderComponentPreviews } from "./component-previews.js";
 import type { SavedPreview } from "./component-previews.js";
 import { readPlan, writePlan } from "./plan-execution.js";
 import type { reuseRendering } from "./render-reuse.js";
-import type { AnalysisCache } from "./analysis-cache.js";
-import { fingerprint } from "./inventory.js";
+import { writeAnalysisResult, type AnalysisCache } from "./analysis-cache.js";
+import { fingerprint, reviewInventory } from "./inventory.js";
 
 type CaptureResult = Awaited<ReturnType<typeof captureStoryboard>>;
 type Options = ReturnType<typeof resolveCaptureOptions>;
@@ -56,24 +57,25 @@ export async function analyzeHybrid(options: Options, initial: ProjectPlan,
     const preview = previewResult.status === "fulfilled" ? previewResult.value : { reports: [], plans: [] };
     const capture = app.status === "fulfilled" ? app.value : undefined;
     const directory = capture && !cache ? capture.directory : await mkdtemp(join(options.outputDirectory, "run-"));
-    const manifest = join(directory, "result.json");
     const planFile = join(directory, "plan.json");
     const run: AnalysisRun = capture ? analysisRunSchema.parse(JSON.parse(await readFile(join(capture.directory, "result.json"), "utf8"))) : {
-      schemaVersion: 1, projectPath: initial.projectPath, viewport: options.viewport,
+      schemaVersion: 1, projectPath: initial.projectPath, viewport: options.viewport, isolatedExploration: options.isolatedExploration || undefined,
       startUrl: options.startUrls[0].href, startedAt, finishedAt: new Date().toISOString(), screens: [], transitions: [],
-      discovery: { structure: initial.structure, inventory: { analyzed: 0, unanalyzed: 0, excluded: 0 },
+      discovery: { structure: initial.structure, inventory: reviewInventory(initial.inventory),
         targets: initial.targets.map((target) => ({ ...target, status: "unattempted", reason: app.status === "rejected" ?
           "The app replay did not start." : "App replay was not requested." })), diagnostics: [...initial.diagnostics] },
     };
     const discovery = run.discovery!;
-    if (!capture) for (const { status } of initial.inventory.files) discovery.inventory[status]++;
     if (app.status === "rejected") discovery.diagnostics.push("App replay unavailable: " +
       (app.reason instanceof Error ? app.reason.message : String(app.reason)));
     if (previewResult.status === "rejected") discovery.diagnostics.push("Component preview unavailable: " +
       (previewResult.reason instanceof Error ? previewResult.reason.message : String(previewResult.reason)));
+    if (!runApp) discovery.previewOnly = true;
     discovery.previews = preview.reports;
     await mkdir(join(directory, "captures"), { recursive: true });
+    if (!capture && options.isolatedExploration) await saveCaptureScope(directory, captureScope(options));
     if (capture && cache) {
+      await copyFile(join(capture.directory, ".capture-scope"), join(directory, ".capture-scope"));
       const images = run.screens.flatMap(({ instances }) => instances.flatMap(({ states }) => states))
         .flatMap(({ capture, fullCapture }) => [capture, fullCapture].flatMap((image) => image?.file ?? []));
       await Promise.all([...new Set(images)].map((file) => copyFile(join(capture.directory, file), join(directory, file))));
@@ -82,8 +84,7 @@ export async function analyzeHybrid(options: Options, initial: ProjectPlan,
       .flatMap((image) => image ? [copyFile(join(scratch, image.file), join(directory, image.file))] : [])));
     const finalPlan = capture ? await readPlan(join(capture.directory, "plan.json")) : initial;
     await writePlan(planFile, { ...finalPlan, previews: preview.plans });
-    await writeFile(manifest + ".tmp", JSON.stringify(analysisRunSchema.parse(run), null, 2) + "\n");
-    await rename(manifest + ".tmp", manifest);
+    await writeAnalysisResult(directory, run);
     return { directory, failures: capture?.failures ?? [] };
   } finally {
     await rm(scratch, { recursive: true, force: true });
