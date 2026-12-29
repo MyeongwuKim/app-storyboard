@@ -1,0 +1,1 @@
+{"name":"direct-storyboard-poc","private":true,"type":"module","scripts":{"test":"node --test runner/*.test.mjs"},"dependencies":{"ajv":"^8.21.0"}}

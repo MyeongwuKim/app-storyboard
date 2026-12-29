@@ -1,0 +1,95 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
+const cli = join(process.cwd(), "packages/cli/bin/app-storyboard.js");
+
+test("direct QA needs the cited component lines at the same version, even after a router read", async () => {
+  const { checkSourceEvidence } = await import("../packages/cli/dist/direct-command.js");
+  const board = {
+    metadata: { sourceHashes: { "App.jsx": "current" } },
+    sources: [{ id: "router", file: "App.jsx", line: 1 }, { id: "jsx", file: "App.jsx", line: 4, end: 5 }],
+    components: [{ id: "app", sourceRefs: ["jsx"] }],
+    screens: [{ id: "page", componentRef: "app", sourceRefs: ["router"] }]
+  };
+  const read = (lines, hash = "current") => JSON.stringify({ visited: [{ file: "App.jsx", hash, lines }] });
+  for (const reads of [read([1]), read([1,4]), read([1,4,5], "old")])
+    assert.throws(() => checkSourceEvidence(board, reads), /QA missing source/);
+  checkSourceEvidence(board, read([1,4]) + "\n" + read([5]));
+});
+
+async function fixture(t, env = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "direct-cli-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = join(root, "web app");
+  await mkdir(project);
+  await writeFile(join(project, "App.jsx"), "export const App = () => <button>Back</button>");
+  const run = async (...args) => {
+    const { stdout } = await exec(process.execPath, [cli, "direct", "--project", project, ...args], {
+      env: { ...process.env, HOME: root, APP_STORYBOARD_CODEX: join(root, "no-provider"), ...env }
+    });
+    return JSON.parse(stdout);
+  };
+  return { root, project, run };
+}
+
+test("zero AI budget stops direct before Codex starts", async t => {
+  const { run } = await fixture(t, { APP_STORYBOARD_MAX_AI_CALLS: "0" });
+  await assert.rejects(run(), /AI call limit reached/);
+});
+
+test("direct keeps the Codex work area separate and refuses an input or redirected destination", async t => {
+  const { root, project, run } = await fixture(t);
+  const started = await run("--prepare");
+  assert.equal(started.draftHit, false);
+  assert.equal(started.hit, false);
+  assert.equal((await run("--status")).work, started.work);
+  assert.ok(!started.work.startsWith(project));
+  await symlink(project, join(root, "link"));
+  await assert.rejects(run("--prepare", "--output", join(project, "results")), /outside/i);
+  await assert.rejects(run("--prepare", "--output", join(root, "link", "redirected")), /outside|symbolic/i);
+  await assert.rejects(run("--export", join(root, "empty.html")), /draft/i);
+  await assert.rejects(run("--verify"), /draft/i);
+});
+
+test("a cold direct run needs Codex and never marks an unavailable provider as a cache hit", async t => {
+  const { run } = await fixture(t);
+  await assert.rejects(run(), /Codex.*unavailable/i);
+  const report = await run("--status");
+  assert.deepEqual([report.hit, report.draftHit, report.html], [false, false, null]);
+});
+
+test("a session draft reopens and exports offline but cannot be exported after an input edit", async t => {
+  const { root, project, run } = await fixture(t, { APP_STORYBOARD_MAX_AI_CALLS: "0" });
+  const { runner, work } = await run("--prepare");
+  await exec(process.execPath, [join(runner, "files.mjs"), work, "read", "App.jsx"]);
+  const ref = { sourceRefs: ["src"] };
+  const unit = {
+    id: "page", files: [], dependsOn: [],
+    project: { id: "example", name: "Test", stack: ["React"], width: 390, height: 844, notes: "Test" },
+    sources: [{ id: "src", file: "App.jsx", line: 1 }],
+    routes: [{ ...ref, id: "route", path: "/", componentRef: "app" }],
+    components: [{ ...ref, id: "app", name: "App" }],
+    screens: [{ ...ref, id: "home", routeRef: "route", componentRef: "app", name: "Home",
+      defaultStateRef: "start", states: ["start"], status: "partial", reason: "No handler" }],
+    states: [{ ...ref, id: "start", name: "Home", screenRef: "home", rootRef: "btn", status: "partial", reason: "No handler" }],
+    elements: [{ ...ref, id: "btn", tag: "button", text: "Back" }]
+  };
+  await writeFile(join(work, "units/page.json"), JSON.stringify(unit));
+  const draft = await run("--assemble");
+  assert.equal(draft.hit, false);
+  assert.equal(draft.pages[0].stage, "blocked");
+  assert.equal((await run()).boardHash, draft.boardHash);
+  const out = join(root, "saved.html");
+  await run("--export", out);
+  assert.deepEqual(await readFile(out), await readFile(draft.html));
+  await assert.rejects(run("--export", out), /EEXIST/);
+  await writeFile(join(project, "App.jsx"), "export const App = () => null");
+  assert.deepEqual((await run("--status")).stale, ["page"]);
+  await assert.rejects(run("--export", join(root, "changed.html")), /draft/i);
+});

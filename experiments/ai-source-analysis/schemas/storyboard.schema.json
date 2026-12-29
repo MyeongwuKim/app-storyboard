@@ -1,0 +1,365 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$defs": {
+    "Project": {
+      "type": "object",
+      "required": ["id", "name", "stack", "notes", "width", "height"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "name": {"type": "string", "minLength": 1},
+        "stack": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+        "notes": {"type": "string", "minLength": 1},
+        "width": {"type": "integer", "minimum": 100, "maximum": 4096},
+        "height": {"type": "integer", "minimum": 100, "maximum": 4096}
+      },
+      "additionalProperties": false
+    },
+    "SourceReference": {
+      "type": "object",
+      "required": ["id", "file", "line"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "file": {"type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.?/)[^\\\\:\\x00-\\x1f]+$"},
+        "line": {"type": "integer", "minimum": 1},
+        "end": {"type": "integer", "minimum": 1},
+        "symbol": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "Route": {
+      "type": "object",
+      "required": ["id", "sourceRefs", "path"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "path": {"type": "string", "minLength": 1},
+        "componentRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "layoutRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "redirect": {"type": "string", "minLength": 1},
+        "condition": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "Layout": {
+      "type": "object",
+      "required": ["id", "sourceRefs", "name", "rootRef"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "name": {"type": "string", "minLength": 1},
+        "rootRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"}
+      },
+      "additionalProperties": false
+    },
+    "Component": {
+      "type": "object",
+      "required": ["id", "sourceRefs", "name"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "name": {"type": "string", "minLength": 1},
+        "children": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"}, "minItems": 0},
+        "props": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 0},
+        "rootRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "DataDependency": {
+      "type": "object",
+      "required": ["id", "sourceRefs", "name", "kind", "fields", "componentRefs"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "name": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "minLength": 1},
+        "fields": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 0},
+        "componentRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "SampleData": {
+      "type": "object",
+      "required": ["id", "sourceRefs", "name", "dependencyRef", "data"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "name": {"type": "string", "minLength": 1},
+        "dependencyRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "data": {
+          "type": "array",
+          "items": {"type": "object", "additionalProperties": {"type": ["string", "boolean", "number"]}},
+          "minItems": 1,
+          "maxItems": 2
+        }
+      },
+      "additionalProperties": false
+    },
+    "Style": {
+      "type": "object",
+      "required": ["id", "sourceRefs", "css"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "css": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}
+      },
+      "additionalProperties": false
+    },
+    "Asset": {
+      "type": "object",
+      "required": ["id", "sourceRefs", "name", "data"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "name": {"type": "string", "minLength": 1},
+        "data": {"type": "string", "maxLength": 3000000, "pattern": "^data:image/(png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$"}
+      },
+      "additionalProperties": false
+    },
+    "Element": {
+      "type": "object",
+      "required": ["id", "sourceRefs", "tag"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "tag": {
+          "type": "string",
+          "enum": ["div", "main", "header", "footer", "nav", "section", "article", "aside", "span", "p", "strong", "small", "b", "h1", "h2", "h3", "h4", "label", "button", "input", "textarea", "select", "option", "img", "ul", "ol", "li", "table", "thead", "tbody", "tr", "td", "th", "time", "hr", "br", "i", "slot"]
+        },
+        "text": {"type": "string"},
+        "children": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"}, "minItems": 0},
+        "componentRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "props": {"type": "object", "additionalProperties": {"type": "string"}},
+        "styleRefs": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"}, "minItems": 0},
+        "style": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+        "actionRefs": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"}, "minItems": 0},
+        "repeatRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "condition": {"type": "string", "minLength": 1},
+        "assetRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "attrs": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "placeholder": {"type": "string"},
+            "alt": {"type": "string"},
+            "title": {"type": "string"},
+            "value": {"type": "string"},
+            "type": {"type": "string"},
+            "aria-label": {"type": "string"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AnalysisStatus": {"type": "string", "enum": ["reconstructed", "sample", "partial", "structure", "unknown", "original"]},
+    "Screen": {
+      "type": "object",
+      "required": ["id", "sourceRefs", "name", "routeRef", "componentRef", "states", "status"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "name": {"type": "string", "minLength": 1},
+        "routeRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "componentRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "states": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"}, "minItems": 0},
+        "status": {"$ref": "#/$defs/AnalysisStatus"},
+        "layoutRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "defaultStateRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "ScreenState": {
+      "type": "object",
+      "required": ["id", "sourceRefs", "name", "screenRef", "rootRef", "status"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "name": {"type": "string", "minLength": 1},
+        "screenRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "rootRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "status": {"$ref": "#/$defs/AnalysisStatus"},
+        "overlayRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "condition": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "Action": {
+      "type": "object",
+      "required": ["id", "sourceRefs", "label", "elementRef", "trigger", "kind", "handler"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "label": {"type": "string", "minLength": 1},
+        "elementRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "trigger": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "minLength": 1},
+        "handler": {"type": "string", "minLength": 1},
+        "condition": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "Transition": {
+      "type": "object",
+      "required": ["id", "sourceRefs", "actionRef", "change", "status", "from"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "actionRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "change": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "enum": ["source", "inferred", "unknown"]},
+        "from": {
+          "oneOf": [{"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"}, {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"}, "minItems": 1, "uniqueItems": true}]
+        },
+        "destinationRouteRef": {"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "params":{"type":"object","additionalProperties":{"type":"string"}},
+        "query":{"type":"object","additionalProperties":{"type":"string"}},
+        "preserveQuery":{"type":"boolean"},
+        "binding":{"type":"object","required":["sampleRef","key","value"],"additionalProperties":false,
+          "properties":{"sampleRef":{"type":"string","minLength":1},"key":{"type":"string","minLength":1},"value":{"type":"string","minLength":1}}},
+        "to": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "condition": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "AnalysisMetadata": {
+      "type": "object",
+      "required": ["model", "mode", "revision", "contractHash", "sourceHashes", "componentHashes", "units", "started", "finished", "usage"],
+      "properties": {
+        "model": {"type": "string", "minLength": 1},
+        "mode": {"type": "string", "minLength": 1},
+        "revision": {"type": "string", "minLength": 1},
+        "contractHash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "sourceHashes": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
+        "componentHashes": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
+        "units": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "key", "files", "dependsOn"],
+            "properties": {
+              "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
+              "key": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+              "files": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 0},
+              "dependsOn": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"}, "minItems": 0}
+            },
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "started": {"type": "string", "minLength": 1},
+        "finished": {"type": "string", "minLength": 1},
+        "progress":{"type":"array","items":{"type":"object","required":["routeRef","stage","issues"],"additionalProperties":false,
+          "properties":{"routeRef":{"type":"string"},"screenRef":{"type":"string"},"stage":{"enum":["pending","source","visualized","blocked"]},"issues":{"type":"array","items":{"type":"string"}}}}},
+        "usage": {
+          "type": "object",
+          "required": ["sessions", "inputTokens", "outputTokens", "readOperations", "sourceBytes", "returnedBytes", "distinctFiles", "retries", "timeouts", "failures"],
+          "properties": {
+            "sessions": {"type": "integer", "minimum": 1},
+            "inputTokens": {"type": ["integer", "null"]},
+            "outputTokens": {"type": ["integer", "null"]},
+            "readOperations": {"type": "integer", "minimum": 0},
+            "sourceBytes": {"type": "integer", "minimum": 0},
+            "returnedBytes": {"type": "integer", "minimum": 0},
+            "distinctFiles": {"type": "integer", "minimum": 0},
+            "retries": {"type": "integer", "minimum": 0},
+            "timeouts": {"type": "integer", "minimum": 0},
+            "failures": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "required": ["schemaVersion", "metadata", "project", "sources", "routes", "layouts", "components", "dependencies", "samples", "styles", "assets", "elements", "screens", "states", "actions", "transitions"],
+  "properties": {
+    "schemaVersion": {"enum": ["1.0", "1.1"]},
+    "metadata": {"$ref": "#/$defs/AnalysisMetadata"},
+    "project": {"$ref": "#/$defs/Project"},
+    "sources": {"type": "array", "items": {"$ref": "#/$defs/SourceReference"}, "minItems": 1},
+    "routes": {"type": "array", "items": {"$ref": "#/$defs/Route"}, "minItems": 1},
+    "layouts": {"type": "array", "items": {"$ref": "#/$defs/Layout"}, "minItems": 0},
+    "components": {"type": "array", "items": {"$ref": "#/$defs/Component"}, "minItems": 1},
+    "dependencies": {"type": "array", "items": {"$ref": "#/$defs/DataDependency"}, "minItems": 0},
+    "samples": {"type": "array", "items": {"$ref": "#/$defs/SampleData"}, "minItems": 0},
+    "styles": {"type": "array", "items": {"$ref": "#/$defs/Style"}, "minItems": 0},
+    "assets": {"type": "array", "items": {"$ref": "#/$defs/Asset"}, "minItems": 0},
+    "elements": {"type": "array", "items": {"$ref": "#/$defs/Element"}, "minItems": 0},
+    "screens": {"type": "array", "items": {"$ref": "#/$defs/Screen"}, "minItems": 1},
+    "states": {"type": "array", "items": {"$ref": "#/$defs/ScreenState"}, "minItems": 0},
+    "actions": {"type": "array", "items": {"$ref": "#/$defs/Action"}, "minItems": 0},
+    "transitions": {"type": "array", "items": {"$ref": "#/$defs/Transition"}, "minItems": 0}
+  },
+  "additionalProperties": false
+}
