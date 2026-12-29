@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { buildSourceBoard } from "@app-storyboard/core/source-board";
@@ -59,36 +59,49 @@ async function attachCapture(board: SourceBoard, input: string, output: string, 
   }
 }
 
-/** 소스 분석은 개발 서버 없이 완료된다. 원본 컴포넌트 실행과 저장된 화면 사용은 명시적으로 선택한다. */
+/** 소스 분석이 끝나면 격리 미리보기를 생성한다. 정적 분석만 필요한 경우 실행을 끌 수 있다. */
 export async function sourceCommand(args: string[], cwd: string) {
   const { values } = parseArgs({ args, options: {
     project: { type: "string" }, app: { type: "string" }, output: { type: "string" }, config: { type: "string" },
     "no-ai": { type: "boolean" }, "no-view": { type: "boolean" }, capture: { type: "string" },
-    preview: { type: "boolean" }, "preview-limit": { type: "string" },
+    preview: { type: "boolean" }, "no-preview": { type: "boolean" }, "preview-limit": { type: "string" },
   } });
-  const limit = Number(values["preview-limit"] ?? 10);
-  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("--preview-limit must be a positive integer.");
+  const limit = values["preview-limit"] === undefined ? Infinity : Number(values["preview-limit"]);
+  if (values["preview-limit"] !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error("--preview-limit must be a positive integer.");
   const project = await resolveProjectSettings(values, cwd);
   const { projectPath: root, outputDirectory: output } = project;
   const app = (await resolveFrontend(root, values.app)).directory;
   const { files, sources } = await inventoryProject(root, output);
-  const snapshot = new Map(sources.filter(s => /\.[cm]?[jt]sx?$/.test(s.file.path)).map(s => [s.file.path, s.content]));
+  const snapshot = new Map(sources.filter(s => !/(^|\/)(?:e2e|__tests__|tests?|fixtures|cypress|playwright)\/|\.(test|spec|stories)\./i.test(s.file.path) && /\.[cm]?[jt]sx?$/.test(s.file.path)).map(s => [s.file.path, s.content]));
   const privacy = privacySettingsSchema.parse(project.settings.privacy ?? {});
   const board = buildSourceBoard(root, app, snapshot);
-  await mkdir(output, { recursive: true });
+  for (const path of [output, join(output, ".source-cache")]) {
+    if ((await lstat(path).catch(() => undefined))?.isSymbolicLink()) throw new Error("Unsafe source output link.");
+  }
+  await mkdir(output, { recursive: true, mode: 0o700 });
   const dir = await mkdtemp(join(output, "source-"));
   if (values.capture) await attachCapture(board, resolve(cwd, values.capture), dir, project, app);
   if (!values["no-ai"]) {
     const hashes = new Map(files.flatMap(f => f.hash ? [[f.path, f.hash] as const] : []));
-    await inferSourceFlows(board, hashes, join(output, ".source-cache"));
+    await inferSourceFlows(board, hashes, join(output, ".source-cache"), undefined, snapshot);
   } else board.notes.push("AI 해석 사용 안 함");
-  if (values.preview) {
+  if (!values["no-preview"]) {
     try { await renderSourcePreviews(board, root, app, dir, limit, privacy, snapshot); }
-    catch { board.notes.push("미리보기 실행 실패 · 로컬 Vite와 Chromium 설치 및 앱 의존성을 확인하세요."); }
+    catch { board.notes.push("미리보기 실행 실패 · Chromium 설치 및 앱 의존성을 확인하세요."); }
   }
-  for (const p of board.pages) if (!p.redirect && !board.images.some(i => i.page === p.id && i.kind === "capture" && i.file)) {
-    p.reason ??= /[:*]/.test(p.path) ? "동적 경로 · 실제 파라미터와 연결된 화면 캡처가 없습니다." :
-      "연결된 화면 캡처가 없어 소스 구조를 표시합니다.";
+  for (const p of board.pages) {
+    if (p.redirect) continue;
+    if (p.path.includes(":")) for (const item of board.images.filter(i => i.page === p.id && i.kind !== "capture")) {
+      item.variant = ["예시 경로", item.variant].filter(Boolean).join(" · ");
+      if (item.status === "original") item.status = "example";
+    }
+    if (!board.images.some(i => i.page === p.id)) board.images.push({
+      page: p.id, title: p.name, kind: "preview", status: values["no-preview"] ? "unattempted" : "failed",
+      reason: values["no-preview"] ? "미리보기 실행 안 함" : "격리 렌더링을 완료하지 못했습니다.",
+    });
+    if (!board.images.some(i => i.page === p.id && i.file)) {
+      p.reason ??= board.images.find(i => i.page === p.id)?.reason ?? "소스 구조만 확인했습니다.";
+    }
   }
   await writeFile(join(dir, "result.json"), JSON.stringify(sourceBoardSchema.parse(board), null, 2), { flag: "wx", mode: 0o600 });
   console.log(dir);

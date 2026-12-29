@@ -35,7 +35,7 @@ try {
   const { ink, react } = cli.dependencies;
   await writeFile(join(stage, "package.json"), JSON.stringify({ name: cli.name, version: cli.version, type: cli.type,
     bin: cli.bin, engines: root.engines, files: ["bin", "dist", "web", "skills"],
-    dependencies: { ...core.dependencies, ...pluginDependencies, ink, react } }, null, 2) + "\n");
+    dependencies: { ...core.dependencies, ...pluginDependencies, ink, react, vite: cli.dependencies.vite, tailwindcss: cli.dependencies.tailwindcss } }, null, 2) + "\n");
   const npm = process.env.npm_execpath;
   const args = ["pack", stage, "--ignore-scripts", "--pack-destination", destination];
   execFileSync(npm ? process.execPath : "npm", npm ? [npm, ...args] : args, { stdio: "inherit" });

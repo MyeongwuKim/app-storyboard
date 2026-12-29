@@ -33,7 +33,7 @@ export function previewPackages(root: string) {
 
 /** 검증한 선언형 입력을 React 진입 모듈로 변환한다. props, 저장소, 라우터는 프리뷰 컨텍스트에 한정된다. */
 export function renderPreviewModule(plan: PreviewPlan, packages: readonly string[], sourceRoot?: string, appDirectory = sourceRoot,
-  secondItemJson?: string) {
+  secondItemJson?: string, sample?: { layouts: ImportRef[]; values: Record<string, unknown> }) {
   const imports = ['import { createElement as h } from "react";', 'import { createRoot } from "react-dom/client";'];
   const bindings = new Map<string, string>();
   const statements: string[] = [];
@@ -51,6 +51,10 @@ export function renderPreviewModule(plan: PreviewPlan, packages: readonly string
       imports.push("import * as " + name + " from " + literal(importPath(ref.file)) + ";");
     }
     return name + "[" + literal(ref.exportName) + "]";
+  }
+  // 예시 값은 새 브라우저 컨텍스트의 React 렌더 직전에만 설정한다.
+  if (sample && Object.keys(sample.values).length) {
+    statements.push("globalThis.__storyboardRead = " + literal(previewObject(literal(sample.values))) + ";");
   }
   const component = binding(plan.component);
   const props = previewObject(plan.propsJson);
@@ -90,16 +94,22 @@ export function renderPreviewModule(plan: PreviewPlan, packages: readonly string
     if (plan.router.mode === "data") {
       imports.push("import { createMemoryRouter, RouterProvider } from " + literal(router) + ";");
       const loader = plan.router.loaderDataJson === null ? "" : ", loader: () => (" + literal(json(plan.router.loaderDataJson)) + ")";
-      statements.push("const router = createMemoryRouter([{path: " + literal(plan.router.pattern) + ", element: " + element +
-        loader + "}], {initialEntries: [" + literal(plan.router.entry) + "]});");
+      let route = "{path: " + literal(plan.router.pattern) + ", element: " + element + loader + "}";
+      for (const layout of [...sample?.layouts ?? []].reverse()) {
+        route = "{element:h(" + binding(layout) + "), children:[" + route + "]}";
+      }
+      statements.push("const router = createMemoryRouter([" + route + "], {initialEntries: [" + literal(plan.router.entry) + "]});");
       element = "h(RouterProvider, { router })";
     } else if (plan.router.mode === "tree") {
       imports.push("import { MemoryRouter } from " + literal(router) + ";");
       element = "h(MemoryRouter, {initialEntries: [" + literal(plan.router.entry) + "]}, " + element + ")";
     } else {
       imports.push("import { MemoryRouter, Routes, Route } from " + literal(router) + ";");
-      element = "h(MemoryRouter, {initialEntries: [" + literal(plan.router.entry) + "]}, h(Routes, null, h(Route, {path: " +
-        literal(plan.router.pattern) + ", element: " + element + "})))";
+      let nested = "h(Route, {path: " + literal(plan.router.pattern) + ", element: " + element + "})";
+      for (const layout of [...sample?.layouts ?? []].reverse()) {
+        nested = "h(Route, {element:h(" + binding(layout) + ")}, " + nested + ")";
+      }
+      element = "h(MemoryRouter, {initialEntries: [" + literal(plan.router.entry) + "]}, h(Routes, null, " + nested + "))";
     }
   }
   if (plan.queryClient) {

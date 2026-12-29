@@ -60,3 +60,13 @@ export function pageIndex(board: SourceBoard, page: BoardPage) {
 }
 
 export type PageIndex = ReturnType<typeof pageIndex>;
+
+/** 같은 이름의 JSX 호출이 여러 곳이면 출발점에서 확인한 호출 위치만 묶고 모호한 동작은 따로 둔다. */
+export function surfaceKey(group: PageIndex, action: BoardAction) {
+  if (!action.target) return action.id;
+  const sites = new Set(group.components.flatMap(c => c.calls.filter(call => call.name === action.target &&
+    (!call.screenIds || call.screenIds.includes(group.page.id))).map(call => at(call.source))));
+  if (sites.size === 1) return action.target;
+  const refs = new Set([action.source, ...action.via ?? []].map(at).filter(key => sites.has(key)));
+  return JSON.stringify([action.target, refs.size === 1 ? [...refs][0] : action.id]);
+}

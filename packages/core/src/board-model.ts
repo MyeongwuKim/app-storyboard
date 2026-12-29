@@ -18,6 +18,7 @@ const fact = z.object({
   name: z.string(), source: point, fields: ids.optional(), definition: point.optional(),
 });
 const image = z.object({
+  status: z.enum(["original","example","partial","structure","prerequisite","external","failed","unattempted"]).optional(),
   page: z.string().optional(), component: z.string().optional(), kind: z.enum(["example", "preview", "capture"]),
   title: z.string(), file: z.string().regex(/^captures\/[a-zA-Z0-9_-]+\.png$/).optional(),
   reason: z.string().optional(), props: ids.optional(), variant: z.string().optional(),

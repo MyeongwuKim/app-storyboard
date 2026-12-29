@@ -8,6 +8,7 @@ import { resolveDeclaration, type createProjectCode } from "./project-code.js";
 import { importedName } from "./state-calls.js";
 import { jsxValue, routerPackages } from "./wireframe-routes.js";
 import type { BoardAction, BoardFact, BoardPoint, SourceBoard } from "./board-model.js";
+import { direction, surfaceMount, type Mount, type Surfaces } from "./board-surfaces.js";
 import type { Goal } from "./goal-model.js";
 
 type Project = ReturnType<typeof createProjectCode>;
@@ -15,15 +16,13 @@ type Fn = ts.FunctionLikeDeclaration;
 type Tag = ts.JsxOpeningLikeElement;
 type Position = (node: ts.Node) => BoardPoint;
 type Component = SourceBoard["graph"]["components"][number];
-type Effect = Pick<BoardAction, "kind" | "target">;
-type Surfaces = Map<ts.Declaration, Map<string, string>>;
+type Effect = Pick<BoardAction, "kind" | "target" | "condition">;
 const key = (p: BoardPoint) => [p.file, p.line, p.column].join(":");
 const tag = (n: ts.Node): n is Tag => ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n);
 const fn = (n: ts.Node): n is Fn => ts.isFunctionLike(n) && "body" in n && !!n.body;
 const localPath = /^\/(?!\/)[\w./:-]*$/;
 const sensitive = /token|secret|cookie|password|api.?key|authorization|credential|passcode|sessionid/i;
 const label = (s?: string) => s && !sensitive.test(s) && !/@|https?:|[\w-]{48,}/.test(s) ? s.slice(0, 100) : undefined;
-const surface = /Modal|Dialog|Sheet|Drawer|Popup|Popover|Picker|Overlay|Menu|Lightbox|Focus|Panel/;
 
 /** 종속 컴포넌트마다 진입 가능한 페이지와 실제 호출 위치를 연결한다. 순환 호출은 페이지별 한 번만 방문한다. */
 function memberships(board: SourceBoard, checker: ts.TypeChecker, node: ReturnType<typeof nodeIndex>) {
@@ -110,7 +109,20 @@ function visiblePaths(checker: ts.TypeChecker, call: Component["calls"][number],
 /** 중첩 map의 변수와 구조 분해한 경로 키를 대조해 실제 Link에 들어가는 배열 항목만 복원한다. */
 function mappedLinks(checker: ts.TypeChecker, el: Tag) {
   if (!["Link", "NavLink"].includes(importedName(checker, el.tagName, routerPackages) ?? "")) return [];
-  const to = jsxValue(el, "to");
+  // 쿼리만 추가되는 분기는 두 경로 식이 동일할 때만 같은 페이지 이동으로 연결한다.
+  const input = jsxValue(el, "to");
+  function pathname(node: ts.Expression) {
+    if (!ts.isObjectLiteralExpression(node)) return node;
+    if (node.properties.some(p => !p.name || ts.isComputedPropertyName(p.name))) return;
+    const fields = node.properties.filter(p => p.name?.getText() === "pathname");
+    return fields.length === 1 && ts.isPropertyAssignment(fields[0]) ? fields[0].initializer : undefined;
+  }
+  let to = input && pathname(input);
+  if (to && ts.isConditionalExpression(to)) {
+    const a = pathname(to.whenTrue), b = pathname(to.whenFalse);
+    if (!a || !b || a.getText() !== b.getText()) return [];
+    to = a;
+  }
   if (!to) return [];
   const reference = resolveDeclaration(checker, ts.isPropertyAccessExpression(to) ? to.expression : to);
   const key = ts.isPropertyAccessExpression(to) ? to.name.text : reference && ts.isBindingElement(reference) ?
@@ -166,34 +178,17 @@ function inspectComponent(component: Component, owner: Fn, project: Project, pos
         controls.set(key(position(node)), component);
         const name = node.tagName.getText();
         const conditions = guards(node, owner);
-        if (surface.test(name) || jsxValue(node, "onClose") || jsxValue(node, "onDismiss")) {
-          const active = jsxValue(node, "open") ?? jsxValue(node, "isOpen") ?? jsxValue(node, "visible");
-          const gate = active ?? ts.findAncestor(node, n => ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken);
-          let value = gate && ts.isBinaryExpression(gate) ? gate.left : gate;
-          while (value && (ts.isBinaryExpression(value) || ts.isPropertyAccessExpression(value) || ts.isParenthesizedExpression(value)))
-            value = ts.isBinaryExpression(value) ? value.left : value.expression;
-          if (value && ts.isIdentifier(value)) {
-            const state = resolveDeclaration(checker, value);
-            if (state && ts.isBindingElement(state) && ts.isArrayBindingPattern(state.parent)) {
-              const setter = state.parent.elements[1];
-              if (setter && ts.isBindingElement(setter)) {
-                const mounts = overlays.get(setter) ?? new Map<string, string>();
-                mounts.set(key(position(node)), name);
-                overlays.set(setter, mounts);
-                // 확인창 등에서 콜백을 나중에 호출하더라도 닫기 속성에 직접 연결된 해제 조건은 남긴다.
-                const close = jsxValue(node, "onClose") ?? jsxValue(node, "onDismiss");
-                const handler = close && callbackFunction(checker, close);
-                if (handler?.body && ts.isCallExpression(handler.body) &&
-                  resolveDeclaration(checker, handler.body.expression) === setter &&
-                  [ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(handler.body.arguments[0]?.kind)) {
-                  add({
-                    pages: paths, component: component.id, label: name + " · 닫기 콜백", kind: "close", target: name,
-                    source: position(node), handler: position(handler), via: [position(handler.body)], condition: conditions.join(" && ") || undefined
-                  });
-                }
-              }
-            }
-          }
+        const mount = surfaceMount(checker, node, owner);
+        if (mount) {
+          const mounts = overlays.get(mount.setter) ?? new Map<string, Mount>();
+          mounts.set(key(position(node)), mount);
+          overlays.set(mount.setter, mounts);
+          // 버튼 선언을 추적할 수 없는 경우에도 직접 전달한 닫기 콜백의 근거를 보존한다.
+          if (mount.handler && mount.reset) add({
+            pages: paths, component: component.id, label: name + " · 닫기 콜백", kind: "close", target: name,
+            source: position(node), handler: position(mount.handler), via: [position(mount.reset)],
+            condition: conditions.join(" && ") || undefined
+          });
         }
         // 컴포넌트로 전달한 메뉴 배열은 실제 라우터에 있는 목적지와 짝을 이룬 항목만 사용한다.
         if (/Nav|Tab|Menu/.test(name) || jsxValue(node, "to")) {
@@ -204,7 +199,7 @@ function inspectComponent(component: Component, owner: Fn, project: Project, pos
             const strings = new Map(option.properties.flatMap(p => ts.isPropertyAssignment(p) && ts.isStringLiteralLike(p.initializer) ?
               [[p.name.getText(), p.initializer.text] as const] : []));
             const target = key ? strings.get(key) : strings.get("to") ?? strings.get("href") ?? strings.get("path");
-            const text = label(strings.get("label") ?? strings.get("title"));
+            const text = label(strings.get("label") ?? strings.get("title") ?? (key ? target : undefined));
             if (target && text && localPath.test(target)) add({
               pages: paths, component: component.id, label: text, kind: "navigate", target,
               source: key ? position(node) : position(option), via: [position(key ? option : node)], shared: paths.length > 1, condition: conditions.join(" && ") || undefined
@@ -266,15 +261,15 @@ function destination(arg: ts.Expression | string | undefined, routes: string[]) 
 }
 
 /** 한 setter를 여러 시트에서 공유하면 현재 이벤트가 경유한 JSX 호출 위치만 인정한다. */
-function surfaceTarget(mounts: Map<string, string> | undefined, goal: Goal) {
+function surfaceTarget(mounts: Map<string, Mount> | undefined, goal: Goal) {
   if (!mounts) return;
+  const sites = goal.components.flatMap(site => mounts.get(key(site)) ?? []);
+  if (sites.length === 1) return sites[0];
   if (mounts.size === 1) return mounts.values().next().value;
-  const names = new Set(goal.components.map(site => mounts.get(key(site))).filter(Boolean));
-  return names.size === 1 ? names.values().next().value : undefined;
 }
 
 function effect(goal: Goal, checker: ts.TypeChecker, node: ReturnType<typeof nodeIndex>, routes: string[],
-  overlays: Surfaces): Effect {
+  overlays: Surfaces, sites: BoardPoint[], position: Position): Effect {
   const navigation = goal.calls.filter(c => c.kind === "router").map(c => node(c.source, ts.isCallExpression));
   const link = goal.control === "link" && node(goal.source, tag);
   const route = destination(goal.destination ?? (link ? jsxValue(link, "to") ?? jsxValue(link, "href") : undefined), routes);
@@ -286,16 +281,29 @@ function effect(goal: Goal, checker: ts.TypeChecker, node: ReturnType<typeof nod
     if (target) return { kind: "navigate", target };
   }
   const writes = goal.calls.filter(c => c.kind === "state-update");
+  const effects: { kind: "open" | "close"; mount: Mount }[] = [];
   for (const write of writes) {
     const update = node(write.source, ts.isCallExpression);
     if (!update) continue;
     const setter = resolveDeclaration(checker, update.expression);
-    const target = setter && surfaceTarget(overlays.get(setter), goal);
-    const value = update.arguments[0];
-    if (target && value && (writes.length === 1 || update.parent === ts.findAncestor(update, ts.isArrowFunction))) {
-      if ([ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(value.kind)) return { kind: "close", target };
-      if (value.kind === ts.SyntaxKind.TrueKeyword || ts.isObjectLiteralExpression(value)) return { kind: "open", target };
+    const mounts = setter && overlays.get(setter);
+    if (!mounts) continue;
+    const current = surfaceTarget(mounts, goal);
+    for (const mount of current ? [current] : mounts.values()) {
+      const kind = direction(checker, mount, update);
+      if (!kind || !current && kind === "close") continue;
+      if (kind === "close" && mount.handler && !goal.components.some(site => key(site) === key(position(mount.tag)))) continue;
+      effects.push({ kind, mount });
     }
+  }
+  if (effects.length === 1) {
+    const { kind, mount } = effects[0];
+    const refs = [mount.tag, ...(kind === "close" && mount.handler ?
+      [jsxValue(mount.tag, "onClose") ?? jsxValue(mount.tag, "onDismiss")] : [])];
+    for (const ref of refs) if (ref && !sites.some(site => key(site) === key(position(ref)))) sites.push(position(ref));
+    const owner = ts.findAncestor(mount.tag, fn);
+    const guard = owner && guards(mount.tag, owner).join(" && ");
+    return { kind, target: mount.tag.tagName.getText(), condition: guard || undefined };
   }
   if (goal.control === "input") return { kind: "input" };
   if (goal.calls.some(c => c.kind === "bridge")) return { kind: "external" };
@@ -317,10 +325,13 @@ export function collectBoardRelations(board: SourceBoard, root: string, project:
   const routes = board.pages.map(p => p.path);
   function add(action: Omit<BoardAction, "id">) {
     if (!action.pages.length || action.kind === "navigate" && !routes.includes(action.target ?? "")) return;
-    const inheritedGuards = action.component ? inherited.get(action.component) : undefined;
+    const surface = action.kind === "open" || action.kind === "close";
+    const inheritedGuards = action.component && !surface ? inherited.get(action.component) : undefined;
     if (inheritedGuards?.length)
       action.condition = [...new Set([...inheritedGuards, action.condition].filter(Boolean))].join(" && ");
     const signature = [key(action.source), action.handler && key(action.handler), action.kind, action.target, action.label, action.condition];
+    // 같은 선언과 핸들러를 공유해도 서로 다른 JSX 인스턴스의 열기·닫기 연결은 보존한다.
+    if (surface) signature.push(action.via?.map(key).join("|"));
     const id = createHash("sha256").update(JSON.stringify(signature)).digest("hex").slice(0, 16);
     const previous = actions.get(id);
     if (previous) {
@@ -350,18 +361,20 @@ export function collectBoardRelations(board: SourceBoard, root: string, project:
     }
     if (aria) collect(aria);
     const name = label(labels.get(goal.id)) ?? (choices.length ? choices.join(" / ") : source?.tagName.getText() ?? goal.control);
-    const action = effect(goal, project.checker, node, routes, overlays);
+    const action = effect(goal, project.checker, node, routes, overlays, sites, position);
     if (action.kind === "navigate" && !routes.includes(action.target ?? "")) {
       action.kind = "unknown";
       action.target = undefined;
     }
     const owner = component && node(component.source, fn);
-    const condition = source && owner ? guards(source, owner).join(" && ") : undefined;
+    const conditions = source && owner ? guards(source, owner) : [];
+    if (action.condition) conditions.push(action.condition);
+    const condition = [...new Set(conditions)].join(" && ");
     const pages = paths.filter(path => (!goal.routes || goal.routes.includes(path)) &&
       goal.components.every(v => restrictions.get(key(v))?.includes(path) ?? true));
     if (action.kind === "close" && goal.handler) for (const prop of callbacks) {
       if (prop.target === action.target && prop.handler && key(prop.handler) === key(goal.handler) &&
-        prop.pages.every(path => pages.includes(path))) actions.delete(prop.id);
+        sites.some(site => key(site) === key(prop.source)) && prop.pages.every(path => pages.includes(path))) actions.delete(prop.id);
     }
     if (action.kind === "state" && goal.calls.length) {
       const updates = goal.calls.filter(c => c.kind === "state-update").map(c => node(c.source, ts.isCallExpression));
@@ -369,7 +382,7 @@ export function collectBoardRelations(board: SourceBoard, root: string, project:
       if (update && update.arguments[0] && ts.isArrowFunction(update.arguments[0])) {
         const callback = update.arguments[0];
         const setter = resolveDeclaration(project.checker, update.expression);
-        const target = setter && surfaceTarget(overlays.get(setter), goal);
+        const target = setter && surfaceTarget(overlays.get(setter), goal)?.tag.tagName.getText();
         if (target && ts.isPrefixUnaryExpression(callback.body) && callback.body.operator === ts.SyntaxKind.ExclamationToken &&
           callback.body.operand.getText() === callback.parameters[0]?.name.getText()) {
           for (const kind of ["open", "close"] as const) {

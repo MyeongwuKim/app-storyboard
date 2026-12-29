@@ -42,8 +42,9 @@ async function temporaryPort() {
 }
 
 /** 프로젝트에 설치된 Vite를 루프백에서 열고 포트와 임시 캐시의 수명을 관리한다. */
-export async function startProjectServer(projectPath: string, plugins: Plugin[] = [], sourceRoot = projectPath, port = 0, isolatedExploration = false, hybrid = false) {
-  const vite = await projectVite(projectPath);
+export async function startProjectServer(projectPath: string, plugins: Plugin[] = [], sourceRoot = projectPath, port = 0, isolatedExploration = false, hybrid = false, sourcePreview = false) {
+  // 경로만 넘긴 소스 분석에서는 대상의 Vite 설정, 플러그인, 환경 파일을 Node에서 실행하지 않는다.
+  const vite = sourcePreview ? await import("vite") : await projectVite(projectPath);
   if (isolatedExploration && !port) port = await temporaryPort();
   const cache = await mkdtemp(join(tmpdir(), "storyboard-vite-"));
   let server: ViteDevServer | undefined;
@@ -56,8 +57,13 @@ export async function startProjectServer(projectPath: string, plugins: Plugin[] 
   }
   try {
     server = await vite.createServer({ root: projectPath, configLoader: "runner", envDir: false, logLevel: "silent",
+      ...(sourcePreview ? {
+        configFile: false as const, envPrefix: "STORYBOARD_PUBLIC_", publicDir: false,
+        css: { postcss: { plugins: [] } }, esbuild: { jsx: "automatic" as const },
+      } : {}),
       cacheDir: join(cache, "node_modules", ".vite"), plugins: [storyboard(sourceRoot, { runtime: hybrid && isolatedExploration }), ...plugins, ...isolationPlugins(isolatedExploration)],
-      server: { host: "127.0.0.1", port, strictPort: port > 0, hmr: false, open: false } });
+      server: { host: "127.0.0.1", port, strictPort: port > 0, hmr: false, open: false,
+        ...(sourcePreview ? { cors: false, fs: { strict: true, allow: [sourceRoot, join(projectPath, "node_modules"), cache] } } : {}) } });
     await server.listen();
     const url = server.resolvedUrls?.local[0];
     if (!url) throw new Error("The local test server did not provide a loopback URL.");

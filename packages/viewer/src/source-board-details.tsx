@@ -1,8 +1,9 @@
+import { useImageStatus } from "./source-board-flow.js";
 import { useMemo, useState } from "react";
 import type { BoardAction, BoardImage, BoardPage } from "@app-storyboard/core/board-model";
 import { ComponentProps } from "./component-props.js";
 import { useText, type Translate } from "./language.js";
-import { at, destination, type PageIndex } from "./source-board-index.js";
+import { at, destination, surfaceKey, type PageIndex } from "./source-board-index.js";
 
 type Props = { group: PageIndex; open: (page: BoardPage) => void };
 
@@ -38,7 +39,7 @@ function Disclosures({group, open, actions}: Props & {actions: BoardAction[]}) {
   const t = useText();
   const branches = new Map<string, BoardAction[]>();
   for (const action of actions) {
-    const id = action.target ?? action.id;
+    const id = surfaceKey(group, action);
     if (!branches.has(id)) branches.set(id, []);
     branches.get(id)!.push(action);
   }
@@ -152,7 +153,10 @@ function Preview({group}: {group: PageIndex}) {
     return captured >= 0 ? captured : Math.max(0, images.findIndex(image => image.file));
   });
   const image = images[selected];
+  const status = useImageStatus(image);
   return <section className="sb-preview">
+    <small>{status}{image?.file && image.kind !== "capture" && t(" · content not verified", " · 콘텐츠 미검증")}</small>
+    {image?.file && image.reason && <small>{image.reason}</small>}
     {images.length > 1 && <select aria-label={t("Preview", "미리보기")} value={selected} onChange={e => select(Number(e.target.value))}>
       {images.map((item,i) => <option key={i} value={i}>{imageTitle(item, t)}</option>)}
     </select>}

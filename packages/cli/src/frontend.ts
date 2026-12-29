@@ -29,6 +29,15 @@ export async function resolveFrontend(root: string, choice?: string) {
   const excludes = patterns.filter((value) => value.startsWith("!")).map((value) => value.slice(1) + "/package.json");
   for await (const file of glob(patterns.filter((value) => !value.startsWith("!")).map((value) => value + "/package.json"),
     { cwd: root, exclude: ["**/node_modules/**", "**/.git/**", ...excludes] })) files.add(file);
+  // 백엔드와 웹이 워크스페이스 선언 없이 공존하는 저장소도 실제 React 진입점만 후보로 삼는다.
+  if (!patterns.length && !rootPackage.dependencies?.react && !rootPackage.devDependencies?.react) {
+    for await (const file of glob(["*/package.json", "*/*/package.json", "*/*/*/package.json"], {
+      cwd: root, exclude: ["**/node_modules/**", "**/dist/**", "**/build/**", "**/vendor/**", "**/fixtures/**"],
+    })) {
+      const nested = await manifest(join(root, file));
+      if (nested.dependencies?.react || nested.devDependencies?.react) files.add(file);
+    }
+  }
   const candidates = [];
   for (const file of files) {
     const folder = await realpath(resolve(root, dirname(file))).catch(() => undefined);

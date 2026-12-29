@@ -1,3 +1,4 @@
+import { InternalFlow, useImageStatus } from "./source-board-flow.js";
 import { useEffect, useMemo, useState } from "react";
 import { Background, Controls, ReactFlow, ViewportPortal, type Node, type NodeProps } from "@xyflow/react";
 import type { BoardImage, BoardPage, SourceBoard } from "@app-storyboard/core/board-model";
@@ -7,7 +8,7 @@ import { destination, pageIndex, sharedLinks } from "./source-board-index.js";
 import { useText } from "./language.js";
 
 type PageNode = Node<{
-  page: BoardPage; image?: BoardImage; count: number; active: boolean; open: (page: BoardPage) => void;
+  expand: (id: string) => void; page: BoardPage; image?: BoardImage; count: number; active: boolean; open: (page: BoardPage) => void;
 }, "page">;
 type Link = { from: string; to: string };
 const width = 282, height = 118;
@@ -16,16 +17,20 @@ const types = { page: PageCard };
 function PageCard({ data }: Pick<NodeProps<PageNode>, "data">) {
   const t = useText();
   const { page, image } = data;
-  return <button className="sb-node" type="button" data-selected={data.active}
+  const status = useImageStatus(image);
+  return <div className="sb-card"><button className="sb-node" type="button" data-selected={data.active}
     style={{ width, height }} title={page.name + " · " + page.path} onClick={() => data.open(page)}>
     {image?.file && <img src={"/" + image.file} alt="" />}
     <span>
       <strong>{image?.title || page.name}</strong>
       <code>{page.path}</code>
-      <small>{image?.file ? t("Capture", "캡처") : page.roots.length ? t("Source", "소스") : t("Unresolved", "미확인")}
+      <small>{status}
         {" · " + t("Actions", "동작") + " " + data.count}</small>
     </span>
-  </button>;
+  </button>
+    <button type="button" className="sb-expand nodrag" title={page.name}
+      onClick={() => data.expand(page.id)}>{t("Flows","흐름")} ↗</button>
+  </div>;
 }
 
 /** 대표 경로만 배치하고 동일 페이지 쌍의 조건별 동작은 상세 보기에 유지한다. */
@@ -75,6 +80,8 @@ export function SourceMap({ board, selected, open }: {
   const t = useText();
   const media = useMemo(() => window.matchMedia("(max-width: 700px)"), []);
   const [mobile, setMobile] = useState(media.matches);
+  const [expanded, expand] = useState<string>();
+  const flow = expanded && <InternalFlow board={board} id={expanded} dismiss={() => expand(undefined)} />;
   const [hover, highlight] = useState<string>();
   useEffect(() => {
     const update = () => setMobile(media.matches);
@@ -84,8 +91,10 @@ export function SourceMap({ board, selected, open }: {
   const { pages, positions, lines, counts, paths } = useMemo(() => arrange(board), [board]);
   const nodes: PageNode[] = pages.map(page => ({
     id: page.id, type: "page", position: positions.get(page.id)!, width, height,
-    data: { page, open, active: selected.id === page.id, count: counts.get(page.id) ?? 0,
-      image: board.images.find(image => image.page === page.id && image.kind === "capture" && image.file) },
+    data: { page, open, expand, active: selected.id === page.id, count: counts.get(page.id) ?? 0,
+      image: board.images.find(image => image.page === page.id && image.kind === "capture" && image.file)
+        ?? board.images.find(image => image.page === page.id && image.file)
+        ?? board.images.find(image => image.page === page.id) },
   }));
   // 작은 화면에서 전체 지도를 축소하면 글자를 읽기 어려워 각 카드 아래에 연결된 목적지를 나열한다.
   if (mobile) return <div className="sb-mobile-map">{nodes.map(node => <section key={node.id}>
@@ -94,7 +103,7 @@ export function SourceMap({ board, selected, open }: {
       const target = pages.find(page => page.id === to);
       return target && <button key={to} className="sb-direct" onClick={() => open(target)}>↳ {target.path}</button>;
     })}
-  </section>)}</div>;
+  </section>)}{flow}</div>;
   return <div className="sb-map">
     <ReactFlow<PageNode> nodes={nodes} nodeTypes={types} nodesDraggable={false} nodesConnectable={false}
       onNodeMouseEnter={(_,node) => highlight(node.id)} onNodeMouseLeave={() => highlight(undefined)}
@@ -111,6 +120,7 @@ export function SourceMap({ board, selected, open }: {
       </ViewportPortal>
       <Controls showInteractive={false} />
     </ReactFlow>
+    {flow}
     <small>{t("Source routes · open a page to inspect", "소스 이동 경로 · 카드를 눌러 상세 보기")}</small>
   </div>;
 }

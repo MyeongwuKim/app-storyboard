@@ -1,29 +1,24 @@
 import ts from "typescript";
 
 type Props = Record<string, unknown>;
-const privateKey = /^(?:__proto__|prototype|constructor|dangerouslySetInnerHTML)$|password|secret|accessToken|authorization|cookie|credential|api.?key/i;
+const privateKey = /^(?:__proto__|prototype|constructor|dangerouslySetInnerHTML)$|password|secret|token|auth|cookie|credential|api.?key|permission|admin|session|loggedIn|isSignedIn/i;
 const address = /url$|href$|src$|email$|phone$/i;
 
-/** 타입으로 확인한 JSON 필드만 제공한다. 함수는 최상위 콜백에 한해 프리뷰 모듈에서 비활성화한다. */
-export function sampleInputs(checker: ts.TypeChecker, fn: ts.FunctionLikeDeclaration, wrapper = false) {
-  const param = fn.parameters[0];
-  const props: Props = {}, alternate: Props = {}, empty: Props = {};
-  const callbacks: string[] = [], variants: Props[] = [];
-  let hasList = false, budget = 180;
-  if (!param) return { props, alternate, empty, callbacks, hasList, variants };
-  const input = checker.getTypeAtLocation(param);
+/** 미리보기 대상에서 사용하는 타입 필드만 재귀적으로 평가한다. 순환 타입은 입력 생성 한도로 차단한다. */
+function typedValue(checker: ts.TypeChecker, scope: ts.Node) {
+  let budget = 320;
   const reads = new Set<string>();
   function visit(node: ts.Node) {
     if (ts.isPropertyAccessExpression(node)) reads.add(node.name.text);
     if (ts.isBindingElement(node)) reads.add((node.propertyName ?? node.name).getText());
     ts.forEachChild(node, visit);
   }
-  visit(fn);
+  visit(scope);
 
   function value(type: ts.Type, name: string, index: number, depth: number): unknown {
-    if (depth > 5 || --budget < 0 || privateKey.test(name) || address.test(name)) return;
+    if (depth > 6 || --budget < 0 || privateKey.test(name) || address.test(name)) return;
     const t = checker.getNonNullableType(type);
-    if (t.flags & ts.TypeFlags.Boolean) return false;
+    if (t.flags & ts.TypeFlags.Boolean) return /selected|completed|checked|done|active|expanded/i.test(name) && Boolean(index % 2);
     if (t.isUnion()) return value(t.types[index % t.types.length], name, index, depth + 1);
     if (t.isStringLiteral()) return /^[\p{L}\p{N}_-]{1,32}$/u.test(t.value) ? t.value : undefined;
     if (t.isNumberLiteral()) return t.value;
@@ -47,13 +42,51 @@ export function sampleInputs(checker: ts.TypeChecker, fn: ts.FunctionLikeDeclara
       const key = field.name;
       // 선택적인 날짜와 상태 표식을 임의로 채우면 보관·삭제 등의 다른 조건부 UI가 활성화될 수 있다.
       if (field.flags & ts.SymbolFlags.Optional && (!reads.has(key) || address.test(key) || /At$|On$/.test(key))) continue;
-      const sample = value(checker.getTypeOfSymbolAtLocation(field, param), key, index, depth + 1);
+      const sample = value(checker.getTypeOfSymbolAtLocation(field, scope), key, index, depth + 1);
       if (sample === undefined) return;
       obj[key] = sample;
     }
     return Object.keys(obj).length ? obj : undefined;
   }
 
+  return value;
+}
+
+/** 읽기 전용 Hook이 소비하는 결과 타입을 따른다. 인증·권한·변경 요청에는 입력을 넣지 않는다. */
+export function sampleReadData(checker: ts.TypeChecker, call: ts.CallExpression, scope: ts.Node) {
+  const type = checker.getNonNullableType(checker.getTypeAtLocation(call));
+  const field = type.getProperty("data");
+  const data = field ? checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(field, call)) : type;
+  if (!field && !checker.isArrayType(data)) return;
+  if (!checker.isArrayType(data) && !(data.flags & ts.TypeFlags.Object)) return;
+  const value = typedValue(checker, scope);
+  const sample = value(data, "data", 0, 0);
+  if (!sample || typeof sample !== "object") return;
+  const entries = Object.entries(sample);
+  const empty = Array.isArray(sample) ? [] : entries.some(([,v]) => Array.isArray(v))
+    ? Object.fromEntries(entries.map(([k,v]) => [k, Array.isArray(v) ? [] : v])) : undefined;
+  function envelope(payload: unknown) {
+    if (!field) return payload;
+    const obj: Props = { data: payload };
+    for (const key of ["isError","isLoading","isFetching","isPending","isSuccess","isFetched","status","fetchStatus","error"]) {
+      if (!type.getProperty(key)) continue;
+      obj[key] = key === "status" ? "success" : key === "fetchStatus" ? "idle" : key === "error" ? null :
+        key === "isSuccess" || key === "isFetched";
+    }
+    return obj;
+  }
+  return { full: envelope(sample), empty: empty && envelope(empty) };
+}
+
+/** 타입으로 확인한 JSON 필드만 제공한다. 함수는 최상위 콜백에 한해 프리뷰 모듈에서 비활성화한다. */
+export function sampleInputs(checker: ts.TypeChecker, fn: ts.FunctionLikeDeclaration, wrapper = false) {
+  const param = fn.parameters[0];
+  const props: Props = {}, alternate: Props = {}, empty: Props = {};
+  const callbacks: string[] = [], variants: Props[] = [];
+  let hasList = false;
+  if (!param) return { props, alternate, empty, callbacks, hasList, variants };
+  const input = checker.getTypeAtLocation(param);
+  const value = typedValue(checker, fn);
   if (input.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) || input.isUnion()) return;
   for (const field of input.getProperties()) {
     const key = field.name;
