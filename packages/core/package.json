@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./board-model": "./dist/board-model.js",
+    "./source-board": "./dist/source-board.js",
     "./capture": "./dist/capture.js",
     "./observation": "./dist/observation.js",
     "./auth-browser": "./dist/auth-browser.js",

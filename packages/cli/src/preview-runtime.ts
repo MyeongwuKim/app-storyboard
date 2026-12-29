@@ -32,7 +32,8 @@ export function previewPackages(root: string) {
 }
 
 /** 검증한 선언형 입력을 React 진입 모듈로 변환한다. props, 저장소, 라우터는 프리뷰 컨텍스트에 한정된다. */
-export function renderPreviewModule(plan: PreviewPlan, packages: readonly string[], sourceRoot?: string, appDirectory = sourceRoot) {
+export function renderPreviewModule(plan: PreviewPlan, packages: readonly string[], sourceRoot?: string, appDirectory = sourceRoot,
+  secondItemJson?: string) {
   const imports = ['import { createElement as h } from "react";', 'import { createRoot } from "react-dom/client";'];
   const bindings = new Map<string, string>();
   const statements: string[] = [];
@@ -73,6 +74,12 @@ export function renderPreviewModule(plan: PreviewPlan, packages: readonly string
   }
 
   let element = "h(" + component + ", props)";
+  // 반복 호출의 두 대표 항목을 원본 목록의 children으로 넘긴다. 콜백은 두 항목 모두 비활성화한다.
+  if (secondItemJson) {
+    statements.push("const second = " + literal(previewObject(secondItemJson)) + ";");
+    for (const name of plan.callbacks) statements.push("second[" + literal(name) + "] = () => {};");
+    element = "[h(" + component + ", {...props, key: 0}), h(" + component + ", {...second, key: 1})]";
+  }
   for (const provider of [...plan.providers].reverse()) {
     const value = previewObject(provider.propsJson);
     element = "h(" + binding(provider) + (provider.kind === "context" ? ".Provider" : "") + ", " + literal(value) + ", " + element + ")";

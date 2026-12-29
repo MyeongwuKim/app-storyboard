@@ -26,7 +26,7 @@ function unwrap(node: ts.Node) {
 }
 
 /** 상수·주석·JSX 본문을 복사하지 않고 표현식의 참조와 연산 형태만 남긴다. */
-function expression(node: ts.Node, depth = 0): string {
+export function expression(node: ts.Node, depth = 0): string {
   if (depth > 6) return "…";
   const part = (child: ts.Node) => expression(child, depth + 1);
   if (ts.isJsxExpression(node) && node.expression) return part(node.expression);
@@ -53,7 +53,7 @@ function expression(node: ts.Node, depth = 0): string {
 }
 
 /** JSX 바로 위 분기를 안쪽에서 바깥쪽으로 따라가 참·거짓 가지를 구별한다. */
-function guards(tag: Tag, owner: Fn) {
+export function guards(tag: Tag, owner: Fn) {
   const result: string[] = [];
   for (let child: ts.Node = tag, node = tag.parent; node && node !== owner; child = node, node = node.parent) {
     if (ts.isConditionalExpression(node) && child !== node.condition) {
@@ -94,7 +94,7 @@ function ownerOf(tag: Tag) {
 }
 
 /** 하나의 라우터 함수가 선언하는 형제 화면을 분리한다. 해석 가능한 JSX 경로만 사용한다. */
-function routeScreens(tag: Tag, owner: Fn, checker: ts.TypeChecker, screens: readonly Screen[]) {
+function routeScreens(tag: Tag, owner: Fn, checker: ts.TypeChecker, screens: readonly Pick<Screen,"id"|"pathname">[]) {
   let path = "";
   let layout = false;
   let index = false;
@@ -284,21 +284,23 @@ function returnedChildren(raw: ts.Node): Tag[] {
   return tag && customTag(tag) ? [tag] : [];
 }
 
-/** 화면에서 출처를 확인한 JSX의 소유 선언을 시작점으로 삼아 정적 호출 관계만 기록한다. */
-export function componentGraph(root: string, project: Project, screens: readonly Screen[], observed: ReadonlyMap<string, ReadonlySet<string>>): ComponentGraph {
+/** 캡처가 없는 보드는 라우터에서 찾은 함수로 같은 호출 색인을 시작한다. DOM 관찰 기록과는 섞지 않는다. */
+export function componentGraph(root: string, project: Project, screens: readonly Screen[], observed: ReadonlyMap<string, ReadonlySet<string>>,
+  declared?: ReadonlyMap<string, readonly Fn[]>): ComponentGraph {
   const { checker } = project;
   const local = new Set(project.sources);
   const components = new Map<Fn, Component>();
   const sourceTokens: Record<string, string[]> = {};
   const fingerprints = new Map<ts.SourceFile, string>();
   const graph: ComponentGraph = { roots: {}, sourceTokens, components: [], truncated: false };
+  const views = declared ? [...declared.keys()].map(id => ({id, pathname:id})) : screens;
   function position(node: ts.Node): Position {
     const source = node.getSourceFile();
     const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
     return { file: relative(root, source.fileName).split(sep).join("/"), line: line + 1, column: character + 1 };
   }
   function resolve(node: ts.Node) {
-    const fn = renderFunction(checker, node);
+    const fn = renderFunction(checker, node, !!declared);
     if (fn && local.has(fn.getSourceFile())) return fn;
   }
   function index(fn: Fn, depth = 0): Component | undefined {
@@ -317,7 +319,7 @@ export function componentGraph(root: string, project: Project, screens: readonly
       if (node !== fn && ts.isFunctionLike(node) && "body" in node && /^[A-Z]/.test(fnName(node) ?? "")) return;
       bindings.visit(node);
       if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && customTag(node)) {
-        const screenIds = routeScreens(node, fn, checker, screens);
+        const screenIds = routeScreens(node, fn, checker, views);
         if (screenIds && !screenIds.length) return;
         const target = resolve(node.tagName);
         const child = target && index(target, depth + 1);
@@ -331,6 +333,13 @@ export function componentGraph(root: string, project: Project, screens: readonly
     if (fn.body) visit(fn.body);
     result.inputs = [...bindings.inputs.values()];
     return result;
+  }
+  if (declared) {
+    for (const [path, entries] of declared) {
+      graph.roots[path] = entries.flatMap(fn => index(fn)?.id ?? []);
+    }
+    graph.components = [...components.values()];
+    return graph;
   }
   const selector = new RegExp('^\\[' + sourceAttribute + '="([\\w-]+)"\\]:visible$');
   // 별도 DOM을 만들지 않는 화면 래퍼도 부모·자식이 함께 관찰되고 선언이 하나일 때만 복원한다.

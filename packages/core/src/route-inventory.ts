@@ -131,6 +131,24 @@ function childPaths(checker: ts.TypeChecker, input: ts.Expression) {
   return keys.flatMap(key => key.isStringLiteral() && /^[\w-]+$/.test(key.value) ? [prefix + key.value] : []);
 }
 
+/** 경로 사전은 화면 수집과 소스 기반 진입점 해석에 동일한 상수 규칙을 사용한다. */
+export function routeDictionary(checker: ts.TypeChecker, node: ts.VariableDeclaration) {
+  if (ts.isIdentifier(node.name) && node.initializer &&
+      /^(?:route_?paths?|route_?map|routes)$/i.test(node.name.text)) {
+    let value = node.initializer;
+    while (ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) value = value.expression;
+    if (ts.isObjectLiteralExpression(value)) {
+      const entries = new Map<string, string>();
+      for (const prop of value.properties) {
+        if (!ts.isPropertyAssignment(prop) || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))) continue;
+        const path = literal(checker, prop.initializer);
+        if (path?.match(/^#?\//)) entries.set(prop.name.text, path);
+      }
+      if (entries.size) return entries;
+    }
+  }
+}
+
 /** 앱에서 선언한 화면 경로를 중복 없이 반환한다. 웹과 앱이 라우터를 바꿔 쓰면 브라우저 주소를 우선한다. */
 export async function routeInventory(appDirectory: string): Promise<NonNullable<AnalysisRun["routeInventory"]>> {
   const root = await realpath(appDirectory);
@@ -160,19 +178,9 @@ export async function routeInventory(appDirectory: string): Promise<NonNullable<
   }
 
   function visit(node: ts.Node, parent = "/") {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer &&
-        /^(?:route_?paths?|route_?map|routes)$/i.test(node.name.text)) {
-      let value = node.initializer;
-      while (ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) value = value.expression;
-      if (ts.isObjectLiteralExpression(value)) {
-        const entries = new Map<string, string>();
-        for (const prop of value.properties) {
-          if (!ts.isPropertyAssignment(prop) || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))) continue;
-          const path = literal(checker, prop.initializer);
-          if (path?.match(/^#?\//)) entries.set(prop.name.text, path);
-        }
-        if (entries.size) dictionaries.set(node, entries);
-      }
+    if (ts.isVariableDeclaration(node)) {
+      const entries = routeDictionary(checker, node);
+      if (entries) dictionaries.set(node, entries);
     }
     if (ts.isSwitchStatement(node) && /route/i.test(node.expression.getText()))
       for (const key of emptyBranches(node)) empty.add(key);

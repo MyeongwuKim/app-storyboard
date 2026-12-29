@@ -107,7 +107,7 @@ export function jsxValue(tag: Tag, name: string) {
 }
 
 /** 별칭과 React.lazy의 정적 import를 따라 원본 렌더 함수를 찾는다. */
-export function renderFunction(checker: ts.TypeChecker, expression: ts.Node) {
+export function renderFunction(checker: ts.TypeChecker, expression: ts.Node, deferred = false) {
   const direct = callbackFunction(checker, expression);
   if (direct) return direct;
   const declaration = resolveDeclaration(checker, expression);
@@ -131,6 +131,23 @@ export function renderFunction(checker: ts.TypeChecker, expression: ts.Node) {
   }
   if (!ts.isCallExpression(loader.body)) return;
   let target = loader.body;
+  // 개발용 정적 보드에서는 단일 로더를 그대로 실행하거나 then에 전달하는 지연 래퍼도 따라간다.
+  if (deferred && target.arguments.length === 1 && ts.isArrowFunction(target.arguments[0])) {
+    const inner = target.arguments[0].body;
+    const wrapper = callbackFunction(checker, target.expression);
+    const parameter = wrapper?.parameters[0];
+    if (wrapper?.body && parameter && ts.isIdentifier(parameter.name) && ts.isCallExpression(inner)) {
+      const usesLoader = (node: ts.Node): boolean => {
+        if (ts.isCallExpression(node)) {
+          if (resolveDeclaration(checker, node.expression) === parameter) return true;
+          if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "then" &&
+            node.arguments[0] && resolveDeclaration(checker, node.arguments[0]) === parameter) return true;
+        }
+        return !!ts.forEachChild(node, usesLoader);
+      };
+      if (usesLoader(wrapper.body)) target = inner;
+    }
+  }
   let exportName = "default";
   // React.lazy(() => import(...).then(({ Named }) => ({ default: Named })))도 실제 원본으로 연결한다.
   if (ts.isPropertyAccessExpression(target.expression) && target.expression.name.text === "then") {
@@ -181,7 +198,8 @@ function joinRoute(parent: string, segment: string) {
 }
 
 /** React Router의 선언과 상위 레이아웃을 색인한다. 리다이렉트는 화면을 만들지 않는다. */
-export function indexWireframeRoutes(root: string, checker: ts.TypeChecker, sources: readonly ts.SourceFile[]) {
+export function indexWireframeRoutes(root: string, checker: ts.TypeChecker, sources: readonly ts.SourceFile[],
+  redirect?: (path: string, source: SourceLocation, tag: Tag) => void) {
   const routes = new Map<string, WireframeRoute>();
   function add(segment: string | undefined, index: boolean, entry: RenderEntry | undefined, anchor: ts.Node,
     parent: string, entries: RenderEntry[], parents: string[], factory?: Factory, basename?: string) {
@@ -196,7 +214,7 @@ export function indexWireframeRoutes(root: string, checker: ts.TypeChecker, sour
         // 조건부 팩토리에서 브라우저와 해시가 같은 배열을 쓰면 웹 문서 주소를 우선한다.
         if (existing?.factory !== "createBrowserRouter" || factory === "createBrowserRouter")
           routes.set(path, { path, source: { ...source, snippet: source.snippet.split("\n")[0].trim() }, entries: view, parents, factory, basename });
-      }
+      } else redirect?.(path, sourceLocation(root, anchor), tag);
     }
     return { path, entries: view, parents: segment === undefined ? parents : [...parents, path] };
   }

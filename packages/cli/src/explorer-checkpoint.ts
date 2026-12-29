@@ -147,5 +147,5 @@ export async function captureExplorer(options: Options, configPath: string, mana
 
 export function selectionSource(options: Options, sources: string) {
   return fingerprint(JSON.stringify([sources, options.appDirectory, options.screenQueryKeys, !!options.hybrid,
-    !!options.goalDirected, options.network.imageOrigins, options.navigation]));
+    !!options.goalDirected, options.network.imageOrigins, options.navigation, ...(options.privacy?.mask.length ? [options.privacy.mask] : [])]));
 }

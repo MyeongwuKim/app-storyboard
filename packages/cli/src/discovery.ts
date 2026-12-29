@@ -63,7 +63,7 @@ export async function askCodex(mode: Parameters<typeof agentOutputSchema>[0], sk
     await writeFile(schema, JSON.stringify(agentOutputSchema(mode)));
     const args = ["exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
       "--sandbox", "read-only", "--cd", work, "--output-schema", schema, "--output-last-message", output, "-"];
-    const instructions = mode === "goals" ? "" : sourceOnly && mode === "discover"
+    const instructions = mode === "board" || mode === "goals" ? "" : sourceOnly && mode === "discover"
       ? "\n\nReview every supplied source or part before proposing targets. Copy files[].path (the review key) into the review's path and files[].sourcePath (the real filename) into evidence.file. Use a file-specific finding and one short verbatim quote."
       : mode === "source-integrate" ? ""
       : mode === "data" || mode === "preview"

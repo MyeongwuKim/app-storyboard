@@ -223,3 +223,18 @@ export function withAnalysisPrompt<T>(ask: () => Promise<T>) {
   const sink = progress.getStore();
   return sink ? sink.prompt(ask) : ask();
 }
+
+/** 소스 보드를 저장할 때 현재 분석 범위에서 보고된 사용량만 남긴다. */
+export function sourceUsage() {
+  const state = measurement.getStore();
+  if (!state) return;
+  const stages = Object.values(state.stages);
+  const usage = stages.reduce<Usage | undefined>((sum, stage) =>
+    stage.aiUsage ? addUsage(sum, stage.aiUsage) : sum, undefined);
+  const calls = stages.reduce((sum, stage) => sum + stage.aiCalls, 0);
+  return {
+    calls, cached: stages.reduce((sum, stage) => sum + stage.aiCacheHits, 0),
+    input: usage?.calls === calls ? usage.inputTokens : undefined,
+    output: usage?.calls === calls ? usage.outputTokens : undefined,
+  };
+}

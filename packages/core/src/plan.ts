@@ -1,3 +1,4 @@
+import { boardDraftSchema } from "./board-model.js";
 import { suggestionSchema } from "./goal-model.js";
 import { z } from "zod";
 import { applicationStructureSchema, conditions, dataFlowStepSchema, evidenceSchema, fixtureEndpoint, journeySchema, localPath,
@@ -93,9 +94,9 @@ export const planSchema = z.strictObject({
 });
 
 /** Codex의 JSON Schema와 저장 계획의 검증은 동일한 선언을 사용한다. */
-export function agentOutputSchema(mode: "goals" | "discover" | "repair" | "journey" | "overview" | "data" | "integrate" | "source-integrate" | "preview") {
+export function agentOutputSchema(mode: "board" | "goals" | "discover" | "repair" | "journey" | "overview" | "data" | "integrate" | "source-integrate" | "preview") {
   const transition = transitionDraftSchema.required();
-  const { $schema, ...schema } = z.toJSONSchema({ goals: suggestionSchema, discover: discoveryDraftSchema, repair: repairDraftSchema, journey: journeyDraftSchema,
+  const { $schema, ...schema } = z.toJSONSchema({ board: boardDraftSchema, goals: suggestionSchema, discover: discoveryDraftSchema, repair: repairDraftSchema, journey: journeyDraftSchema,
     overview: overviewSchema.required(), data: dataDraftSchema,
     integrate: integrationDraftSchema.extend({ transitions: z.array(transition) }),
     "source-integrate": sourceIntegrationDraftSchema.extend({ transitions: z.array(transition.omit({ scenario: true })) }),

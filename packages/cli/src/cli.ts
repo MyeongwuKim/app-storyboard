@@ -42,6 +42,8 @@ const help = [
   "app-storyboard analyze [--session <alias>] [--guest | --reauth | --forget-session] [--storage-state <test-session.json|->]",
   "app-storyboard analyze --verbose",
   "app-storyboard analyze --viewport <mobile|desktop|tablet|WIDTHxHEIGHT>",
+  "app-storyboard source [--project <directory>] [--app <name|path>] [--output <directory>] [--no-ai] [--preview] [--preview-limit <n>] [--capture <isolated run>] [--no-view]",
+  "source uses Codex for component and flow interpretation. --preview runs local project code in Vite. view --result opens the saved board offline.",
   "app-storyboard wireframe [--project <directory>] [--plan <file>] [--no-view]",
   "app-storyboard discover [--project <directory>] [--output <directory>] [--resume <plan.json>] [--jobs <number>] [--max-batches <number>]",
   "app-storyboard capture [--plan <file> [--repair] [--plan-only] [--tab <name|path>]] [--server-url <url>] [--project <directory>] [--start-url <path> ...] [--output <directory>] [--config <file>] [--storage-state <test-session.json|->]",
@@ -73,6 +75,10 @@ async function main(workflow?: AnalysisWorkflow): Promise<AnalysisSummary | void
   }
 
   const cwd = process.cwd();
+  if (command === "source") {
+    const { sourceCommand } = await import("./source-command.js");
+    return sourceCommand(args, cwd);
+  }
   if (command === "report") {
     const { values } = parseArgs({ args, options: { result: { type: "string" } } });
     if (!values.result) throw new Error("Set --result to a saved run directory.");
@@ -756,7 +762,7 @@ async function showAnalysis(directory: string, noView?: boolean, workflow?: Anal
 }
 
 const run = (process.argv.includes("--goal-ai") || process.env.APP_STORYBOARD_MAX_AI_CALLS !== undefined ||
-  ["analyze", "wireframe", "refresh-images"].includes(process.argv[2])) && !process.argv.includes("--help") ? () => measureAnalysis(main) : main;
+  ["source", "analyze", "wireframe", "refresh-images"].includes(process.argv[2])) && !process.argv.includes("--help") ? () => measureAnalysis(main) : main;
 async function runCommand() {
   const interactive = ["analyze","refresh-images"].includes(process.argv[2]) && process.stdin.isTTY && process.stderr.isTTY && process.stdout.isTTY &&
     !process.env.CI && process.env.TERM !== "dumb" &&
