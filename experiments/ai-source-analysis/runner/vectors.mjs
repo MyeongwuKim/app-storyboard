@@ -19,6 +19,9 @@ const geometry = {
   polygon: ['points'],
 }
 const paint = /^(?:none|currentColor|transparent|black|white|#[\da-f]{3,4}|#[\da-f]{6}|#[\da-f]{8})$/i
+const oklch = /^oklch\(\d{1,3}(?:\.\d{1,6})?% \d(?:\.\d{1,6})? -?\d{1,3}(?:\.\d{1,6})?\)$/
+// 반복 참조를 독립 도형으로 펼친 뒤의 예산이다. 각 그룹은 여전히 최대 128개 자식만 허용한다.
+const maxVectorNodes = 384
 const numeric = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?/y
 
 function numberAt(s, offset) {
@@ -87,7 +90,7 @@ export function checkVector(vector) {
   let nodes = 0,
     bytes = 0
   function checkNode(node, depth) {
-    requireIcon(depth <= 8 && ++nodes <= 128 && record(node) && record(node.attrs))
+    requireIcon(depth <= 8 && ++nodes <= maxVectorNodes && record(node) && record(node.attrs))
     const tag = depth ? node.tag : 'svg'
     requireIcon(typeof tag === 'string' && Object.hasOwn(geometry, tag) && (!depth || tag !== 'svg'))
     const group = tag === 'svg' || tag === 'g'
@@ -95,12 +98,22 @@ export function checkVector(vector) {
     requireIcon(Object.keys(node).length === fields.length && fields.every((k) => Object.hasOwn(node, k)))
     for (const [key, value] of Object.entries(node.attrs)) {
       requireIcon(typeof value === 'string' && value.length <= 16384 && (bytes += value.length) <= 65536)
-      if (key === 'fill' || key === 'stroke' || key === 'color') requireIcon(paint.test(value))
+      if (key === 'fill' || key === 'stroke' || key === 'color')
+        requireIcon(paint.test(value) || oklch.test(value))
+      else if (depth && key === 'clip-path') {
+        const matched = value.match(/^path\("([^"]+)"\)$/)
+        requireIcon(matched)
+        checkPath(matched[1])
+      } else if (!depth && key === 'preserveAspectRatio')
+        requireIcon(/^(?:none|x(?:Min|Mid|Max)Y(?:Min|Mid|Max)(?: (?:meet|slice))?)$/.test(value))
       else if (key === 'transform') {
-        requireIcon(value.length < 256 && /^(?:(?:translate|rotate|scale)\([^()]+\)\s*)+$/.test(value))
+        requireIcon(
+          value.length < 256 && /^(?:(?:translate|rotate|scale|skew[XY])\([^()]+\)\s*)+$/.test(value),
+        )
         for (const [, fn, params] of value.matchAll(/(\w+)\(([^()]+)\)/g)) {
           const args = numbers(params)
-          requireIcon((fn === 'rotate' ? [1, 3] : [1, 2]).includes(args.length))
+          if (fn.startsWith('skew')) requireIcon(args.length === 1 && Math.abs(args[0]) < 90)
+          else requireIcon((fn === 'rotate' ? [1, 3] : [1, 2]).includes(args.length))
         }
       } else if (key === 'stroke-linecap') requireIcon(/^(butt|round|square)$/.test(value))
       else if (key === 'stroke-linejoin') requireIcon(/^(miter|round|bevel)$/.test(value))
@@ -172,7 +185,10 @@ function shape(tag, raw, children) {
         ([key]) =>
           !['key', 'id', 'className', 'class', 'aria-hidden', 'role', 'focusable', 'data-slot'].includes(key),
       )
-      .map(([key, val]) => [key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()), val]),
+      .map(([key, val]) => [
+        key === 'preserveAspectRatio' ? key : key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()),
+        val,
+      ]),
   )
   if (tag === 'svg' || tag === 'symbol') {
     const { 'view-box': viewBox, xmlns, width, height, ...styles } = attrs
@@ -182,33 +198,265 @@ function shape(tag, raw, children) {
   return { tag, attrs, ...(children.length ? { children } : {}) }
 }
 const opening = (node) => (ts.isJsxElement(node) ? node.openingElement : node)
-function jsxShape(node, depth = 0, xml = false, args = new Map()) {
+const reactFragment = (type) =>
+  ts.isPropertyAccessExpression(type) && type.expression.text === 'React' && type.name.text === 'Fragment'
+function jsxShape(node, depth = 0, xml = false, args = new Map(), local) {
   requireIcon(depth <= 8 && (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)))
   const { tagName, attributes } = opening(node)
+  if (local) requireIcon(--local.remaining >= 0 && attributes.properties.length <= 32)
+  const keys = local && new Set()
+  const use = local && tagName.text === 'use'
   const attrs = []
+  let href
   for (const p of attributes.properties) {
     if (!xml && ts.isJsxSpreadAttribute(p) && depth === 0) continue
+    if (!xml && ts.isJsxAttribute(p) && p.name.text === 'aria-hidden' && !p.initializer) continue
     requireIcon(ts.isJsxAttribute(p) && ts.isIdentifier(p.name) && p.initializer)
     const key = p.name.text
-    if (depth === 0 && ['className', 'width', 'height', 'ref'].includes(key) && !xml) continue
+    if (keys) {
+      requireIcon(key.length <= 128)
+      const normalized = key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())
+      requireIcon(!keys.has(normalized))
+      keys.add(normalized)
+    }
+    if (!xml && depth === 0 && (['className', 'width', 'height', 'ref'].includes(key) || /^aria-/.test(key)))
+      continue
     const expr = p.initializer
     const val = !xml && ts.isJsxExpression(expr) ? expr.expression : expr
+    if (local && key === 'clipPath') {
+      requireIcon(ts.isTemplateExpression(val) && val.head.text === 'url(#' && val.templateSpans.length === 1)
+      const part = val.templateSpans[0]
+      requireIcon(part.literal.text === ')' && ts.isIdentifier(part.expression))
+      const d = local.clips.get(part.expression.text)
+      requireIcon(d)
+      attrs.push([key, 'path("' + d + '")'])
+      continue
+    }
+    if (local && key === 'id') {
+      requireIcon(local.definitions.has(node))
+      continue
+    }
+    if (use && key === 'href') {
+      requireIcon(!href && val)
+      href = val
+      continue
+    }
     if (key === 'strokeWidth' && val && ts.isIdentifier(val) && val.text === key && args.has('children'))
       continue
-    attrs.push([key, literal(val && ts.isIdentifier(val) && args.has(val.text) ? args.get(val.text) : val)])
+    if (use && key === 'transform' && val && ts.isTemplateExpression(val)) {
+      attrs.push([key, numericTransform(val, args)])
+      continue
+    }
+    let value = literal(val && ts.isIdentifier(val) && args.has(val.text) ? args.get(val.text) : val)
+    if (local && ['fill', 'stroke', 'color'].includes(key) && /^var\(--[\w-]+\)$/.test(value))
+      value = local.colors.get(value.slice(4, -1))
+    attrs.push([key, value])
   }
-  const children = [...(node.children ?? [])]
-    .filter((n) => !(ts.isJsxText(n) && !n.text.trim()) && !(ts.isJsxExpression(n) && !xml && !n.expression))
-    .flatMap((n) => {
+  function childrenOf(nodes, level) {
+    requireIcon(level <= 8)
+    if (local) requireIcon((local.visits -= nodes.length) >= 0)
+    return nodes.flatMap((n) => {
+      if ((ts.isJsxText(n) && !n.text.trim()) || (ts.isJsxExpression(n) && !xml && !n.expression)) return []
+      if (!xml && ts.isJsxFragment(n)) return childrenOf(n.children, level + 1)
+      if (!xml && ts.isJsxElement(n) && reactFragment(opening(n).tagName)) {
+        requireIcon(!opening(n).attributes.properties.length)
+        return childrenOf(n.children, level + 1)
+      }
       if (ts.isJsxExpression(n) && ts.isIdentifier(n.expression) && args.has(n.expression.text)) {
         const arg = args.get(n.expression.text)
         return (Array.isArray(arg) ? arg : ts.isJsxFragment(arg) ? arg.children : [arg])
           .filter((c) => !ts.isJsxText(c) || c.text.trim())
-          .map((c) => jsxShape(c, depth + 1))
+          .map((c) => jsxShape(c, level + 1))
       }
-      return [jsxShape(n, depth + 1, xml)]
+      if (local?.slot === n) return childrenOf(local.fragment.children, level + 1)
+      if (local && local.blocks.has(n)) return []
+      if (local && ts.isJsxExpression(n)) return repeatedUse(n.expression, level + 1, local)
+      return [jsxShape(n, level + 1, xml, undefined, local)]
     })
-  return shape(tagName.text, Object.fromEntries(attrs), children)
+  }
+  if (use) {
+    requireIcon(href && !node.children?.length)
+    return shape('g', Object.fromEntries(attrs), [local.expand(href, depth + 1)])
+  }
+  return shape(tagName.text, Object.fromEntries(attrs), childrenOf(node.children ?? [], depth))
+}
+
+// 숫자 리터럴 배열의 값과 인덱스만 transform에 대입한다. 결과는 일반 SVG와 같은 좌표 검사를 거친다.
+function numericTransform(expr, args) {
+  function operand(n) {
+    const v = ts.isIdentifier(n) ? args.get(n.text) : n
+    requireIcon(v && ts.isNumericLiteral(v) && Number(v.text) <= 100000)
+    return Number(v.text)
+  }
+  requireIcon(expr.templateSpans.length <= 8 && expr.end - expr.pos <= 512)
+  let value = expr.head.text
+  for (const { expression: n, literal: suffix } of expr.templateSpans) {
+    const product = ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AsteriskToken
+    value += (product ? operand(n.left) * operand(n.right) : operand(n)) + suffix.text
+    requireIcon(value.length < 256)
+  }
+  return value
+}
+function repeatedUse(expr, depth, local) {
+  requireIcon(
+    ts.isCallExpression(expr) &&
+      ts.isPropertyAccessExpression(expr.expression) &&
+      expr.expression.name.text === 'map' &&
+      expr.arguments.length === 1,
+  )
+  const list = expr.expression.expression,
+    cb = expr.arguments[0]
+  requireIcon(
+    ts.isArrayLiteralExpression(list) &&
+      list.elements.length > 0 &&
+      list.elements.length <= 64 &&
+      ts.isArrowFunction(cb) &&
+      cb.parameters.length === 2 &&
+      cb.parameters.every(
+        (p) => ts.isIdentifier(p.name) && !p.initializer && !p.dotDotDotToken && !local.ids.has(p.name.text),
+      ),
+  )
+  const [item, index] = cb.parameters.map((p) => p.name.text)
+  const body = ts.isParenthesizedExpression(cb.body) ? cb.body.expression : cb.body
+  requireIcon(item !== index && ts.isJsxSelfClosingElement(body) && body.tagName.text === 'use')
+  return list.elements.map((n, i) => {
+    requireIcon(ts.isNumericLiteral(n))
+    const values = new Map([
+      [item, n],
+      [index, ts.factory.createNumericLiteral(i)],
+    ])
+    return jsxShape(body, depth, false, values, local)
+  })
+}
+
+// 같은 SVG의 직계 defs 안에서만 대상을 찾는다. useId의 실행 결과 대신 해당 지역 상수의 이름을 구분자로 쓴다.
+function inlineSvg(root, source, props, resolveFragment) {
+  const nodes = root.children.filter((n) => !ts.isJsxText(n) || n.text.trim())
+  const slot =
+    nodes.length === 1 && ts.isJsxSelfClosingElement(nodes[0]) && /^[A-Z]/.test(nodes[0].tagName.text)
+      ? nodes[0]
+      : null
+  let fragment
+  if (slot) {
+    requireIcon(!slot.attributes.properties.length)
+    const info = imported(source, slot.tagName.text)
+    requireIcon(info && resolveFragment)
+    source = resolveFragment(info[0])
+    fragment = returned(component(source, info[1]))
+    requireIcon(ts.isJsxFragment(fragment))
+  }
+  const contents = fragment || root
+  const blocks = new Set(
+    contents.children.filter((n) => ts.isJsxElement(n) && opening(n).tagName.text === 'defs'),
+  )
+  const clips = new Map()
+  if (
+    !blocks.size &&
+    !props &&
+    !slot &&
+    !contents.children.some((n) => ts.isJsxElement(n) && opening(n).tagName.text === 'clipPath')
+  )
+    return jsxShape(root)
+  const ids = new Set()
+  const hooks = new Set()
+  for (const s of source) {
+    if (!ts.isImportDeclaration(s) || s.moduleSpecifier.text !== 'react' || s.importClause?.isTypeOnly)
+      continue
+    for (const ref of s.importClause?.namedBindings?.elements ?? [])
+      if (!ref.isTypeOnly && (ref.propertyName ?? ref.name).text === 'useId') hooks.add(ref.name.text)
+  }
+  let scope = contents.parent
+  while (scope && !ts.isBlock(scope) && !ts.isSourceFile(scope)) scope = scope.parent
+  for (const s of scope.statements) {
+    if (!ts.isVariableStatement(s) || !(s.declarationList.flags & ts.NodeFlags.Const) || s.end > contents.pos)
+      continue
+    for (const d of s.declarationList.declarations) {
+      const call = d.initializer
+      if (!call || !ts.isCallExpression(call) || call.arguments.length || !ts.isIdentifier(call.expression))
+        continue
+      if (hooks.has(call.expression.text) && ts.isIdentifier(d.name)) ids.add(d.name.text)
+    }
+  }
+  function key(value, link) {
+    requireIcon(value)
+    if (ts.isStringLiteralLike(value)) {
+      const id = link ? value.text.slice(1) : value.text
+      requireIcon((!link || value.text.startsWith('#')) && /^[\w.-]{1,128}$/.test(id))
+      return id
+    }
+    if (link) {
+      requireIcon(
+        ts.isTemplateExpression(value) &&
+          value.head.text === '#' &&
+          value.templateSpans.length === 1 &&
+          value.templateSpans[0].literal.text === '',
+      )
+      value = value.templateSpans[0].expression
+    }
+    requireIcon(ts.isIdentifier(value) && ids.has(value.text))
+    return ':' + value.text
+  }
+  const targets = new Map()
+  for (const block of blocks) {
+    requireIcon(!opening(block).attributes.properties.length)
+    for (const n of block.children) {
+      if (ts.isJsxText(n) && !n.text.trim()) continue
+      requireIcon(ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n))
+      const { tagName, attributes } = opening(n)
+      requireIcon(Object.hasOwn(geometry, tagName.text) && tagName.text !== 'svg')
+      const matches = attributes.properties.filter((p) => p.name?.text === 'id')
+      requireIcon(matches.length === 1 && matches[0].initializer)
+      const init = matches[0].initializer
+      const id = key(ts.isJsxExpression(init) ? init.expression : init, false)
+      requireIcon(!targets.has(id) && targets.size < 128)
+      targets.set(id, n)
+    }
+  }
+  // 컴포넌트 내부 useId 하나에 연결되는 단일 경로만 허용한다. URL과 ID는 내보내지 않는다.
+  for (const node of contents.children) {
+    if (!ts.isJsxElement(node) || opening(node).tagName.text !== 'clipPath') continue
+    const attrs = opening(node).attributes.properties
+    requireIcon(
+      attrs.length === 1 &&
+        attrs[0].name?.text === 'id' &&
+        attrs[0].initializer &&
+        ts.isJsxExpression(attrs[0].initializer),
+    )
+    const id = attrs[0].initializer.expression
+    const children = node.children.filter((n) => !ts.isJsxText(n) || n.text.trim())
+    requireIcon(id && ts.isIdentifier(id) && ids.has(id.text) && !clips.has(id.text) && children.length === 1)
+    const path = jsxShape(children[0], 1)
+    requireIcon(path.tag === 'path' && Object.keys(path.attrs).length === 1 && path.attrs.d)
+    checkPath(path.attrs.d)
+    clips.set(id.text, path.attrs.d)
+    blocks.add(node)
+  }
+  const active = new Set(),
+    visited = new Set()
+  const local = {
+    slot,
+    fragment,
+    clips,
+    blocks,
+    definitions: new Set(targets.values()),
+    remaining: maxVectorNodes,
+    // 공백, 주석, Fragment도 반복될 수 있어 도형 수와 별도로 순회 횟수를 제한한다.
+    visits: 4096,
+    ids,
+    colors: new Map(Object.entries(props ?? {})),
+    expand(href, depth) {
+      const target = targets.get(key(href, true))
+      requireIcon(target && !active.has(target), 'missing or cyclic local reference')
+      active.add(target)
+      visited.add(target)
+      const result = jsxShape(target, depth, false, undefined, local)
+      active.delete(target)
+      return result
+    },
+  }
+  const result = jsxShape(root, 0, false, undefined, local)
+  requireIcon(visited.size === targets.size)
+  return result
 }
 function svg(code, id) {
   const statements = parse(code.replace(/^\s*<\?xml[^>]*\?>/, '').replace(/<!--[\s\S]*?-->/g, ''), true)
@@ -287,7 +535,7 @@ function referencesSvg(statements, request) {
 }
 
 // pnpm 패키지 링크는 저장소 내부의 동일 패키지로만 허용한다. 개별 파일의 우회 링크는 허용하지 않는다.
-function packageReader(root, importer, pkg, files) {
+export function packageReader(root, importer, pkg, files) {
   let dir = path.posix.dirname(importer)
   while (true) {
     const relative = path.posix.join(dir, 'node_modules', pkg)
@@ -468,7 +716,39 @@ function motionIcon(root, importer, request, name, files) {
   }
   return { vector: readNode(roots[0]), notice: read(['LICENSE'], true, 16384) }
 }
+// MUI의 ESM 기본 내보내기에서 createSvgIcon에 전달한 리터럴만 읽는다.
+// SvgIcon의 기본 좌표계와 채우기 색을 적용하고 Fragment는 자식의 순서만 유지한다.
+function materialIcon(read, name) {
+  const source = parse(read(['esm/' + name + '.js', name + '.js']))
+  const call = source.find(ts.isExportAssignment)?.expression
+  requireIcon(call && ts.isCallExpression(call) && call.expression.text === 'createSvgIcon')
+  function childrenOf(node, depth = 0) {
+    requireIcon(node && depth <= 8)
+    if (ts.isArrayLiteralExpression(node)) {
+      requireIcon(node.elements.length <= 128)
+      return node.elements.flatMap((item) => childrenOf(item, depth + 1))
+    }
+    requireIcon(ts.isCallExpression(node) && /^_?jsxs?$/.test(node.expression.text))
+    const [type, props] = node.arguments
+    requireIcon(type && props)
+    const { children, ...attrs } = properties(props)
+    const childrenList = children ? childrenOf(children, depth + 1) : []
+    if (reactFragment(type) || (ts.isIdentifier(type) && /^_?Fragment$/.test(type.text))) {
+      requireIcon(!Object.keys(attrs).length)
+      return childrenList
+    }
+    const values = Object.fromEntries(Object.entries(attrs).map(([key, expr]) => [key, literal(expr)]))
+    return [shape(literal(type), values, childrenList)]
+  }
+  return shape('svg', { viewBox: '0 0 24 24', fill: 'currentColor' }, childrenOf(call.arguments[0]))
+}
 function installed(root, importer, request, name, files) {
+  const material = /^@mui\/icons-material(?:\/([A-Z][A-Za-z0-9]*)(?:\.js)?)?$/.exec(request)
+  if (material) {
+    requireIcon(material[1] ? name === 'default' : /^[A-Z][A-Za-z0-9]*$/.test(name))
+    const read = packageReader(root, importer, '@mui/icons-material', files)
+    return { vector: materialIcon(read, material[1] ?? name), notice: read(['LICENSE'], true, 16384) }
+  }
   requireIcon(
     /^[A-Za-z][A-Za-z0-9]*$/.test(name) &&
       /^(lucide-react|react-icons\/[a-z][a-z0-9]{0,9}|react-feather|@heroicons\/react\/(?:16|20|24)\/(?:outline|solid))$/.test(
@@ -657,10 +937,12 @@ function dataVector(statements, name, props, load) {
   return root
 }
 
-/** React 파일에서 지정한 바인딩의 정적 도형과 근거 파일을 반환한다. 프로젝트 코드는 구문 트리로만 읽는다. */
-export function readVector(root, importer, binding, props) {
+/**
+ * React 바인딩 또는 svg@행번호의 정적 도형을 구문 트리에서 읽는다.
+ * 경로 검증 후 읽기를 시도할 때마다 files에 추가해 추출 실패 시에도 근거를 남긴다.
+ */
+export function readVector(root, importer, binding, props, files = [], resolveLocal) {
   root = fs.realpathSync(root)
-  const files = []
   function read(name) {
     const full = resolveFile(root, name)
     files.push(name)
@@ -722,12 +1004,19 @@ export function readVector(root, importer, binding, props) {
     }
     source.forEach(visit)
     requireIcon(matches.length === 1)
-    vector = jsxShape(
-      returned(component(source, wrapper)),
-      0,
-      false,
-      new Map([['children', Array.from(matches[0].children)]]),
-    )
+    vector =
+      wrapper === 'svg'
+        ? inlineSvg(matches[0], source, props, (request) => {
+            const file = resolveLocal?.(request, files)
+            requireIcon(file, 'unresolved SVG fragment')
+            return parse(read(file), true)
+          })
+        : jsxShape(
+            returned(component(source, wrapper)),
+            0,
+            false,
+            new Map([['children', Array.from(matches[0].children)]]),
+          )
   } else if (!info && /^\w+\.\w+$/.test(binding)) {
     vector = dictionary(source, binding)
   } else if (info) {

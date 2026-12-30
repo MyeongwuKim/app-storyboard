@@ -1,20 +1,34 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
-import postcss from 'postcss'
 import { allowedName, resolveFile, hash } from './files.mjs'
-import { createSheet } from './sheets.mjs'
+import { styleSources, matchingFonts } from './design-sources.mjs'
+import { createSheet, parseStyles } from './sheets.mjs'
 import { readVector } from './vectors.mjs'
 
 // 캐시는 한 프로세스 안에서만 공유한다. 파일 해시는 조립할 때마다 다시 확인한다.
 const cache = new Map()
+// 다국어 글꼴의 작은 서브셋들이 시트와 아이콘을 전부 밀어내지 않도록 바이너리는 용량 기준으로 보관한다.
+const binaries = new Map()
+let binaryBytes = 0
 function remember(key, value) {
+  if (value.data) {
+    binaryBytes += value.data.length - (binaries.get(key)?.data.length || 0)
+    binaries.delete(key)
+    binaries.set(key, value)
+    while (binaryBytes > 32 * 1024 * 1024 || binaries.size > 1024) {
+      const oldest = binaries.keys().next().value
+      binaryBytes -= binaries.get(oldest).data.length
+      binaries.delete(oldest)
+    }
+    return value
+  }
   if (cache.size >= 128) cache.delete(cache.keys().next().value)
   cache.set(key, value)
   return value
 }
 
-function localPath(root, importer, request) {
+function localPath(root, importer, request, configs) {
   const dir = path.posix.dirname(importer)
   if (/^\.\.?\//.test(request)) return path.posix.join(dir, request)
   if (!/^\/|^@|^~/.test(request)) return
@@ -27,33 +41,51 @@ function localPath(root, importer, request) {
         const rel = path.posix.join(folder, name)
         if (!fs.existsSync(path.join(root, rel))) continue
         const text = fs.readFileSync(resolveFile(root, rel), 'utf8')
-        const config = ts.parseConfigFileTextToJson(rel, text).config?.compilerOptions
-        for (const [key, values] of Object.entries(config?.paths || {})) {
-          if (key.endsWith('*') && request.startsWith(key.slice(0, -1)) && typeof values?.[0] === 'string')
-            return path.posix.join(
-              folder,
-              config.baseUrl || '.',
-              values[0].replace('*', request.slice(key.length - 1)),
+        configs?.push(rel)
+        const main = ts.parseConfigFileTextToJson(rel, text).config
+        const candidates = [main]
+        for (const item of (Array.isArray(main?.references) ? main.references : []).slice(0, 16)) {
+          if (typeof item?.path !== 'string' || !/^\.\/tsconfig[\w.-]*\.json$/.test(item.path)) continue
+          const ref = path.posix.join(folder, item.path)
+          if (fs.existsSync(path.join(root, ref))) configs?.push(ref)
+          if (fs.existsSync(path.join(root, ref)))
+            candidates.push(
+              ts.parseConfigFileTextToJson(ref, fs.readFileSync(resolveFile(root, ref), 'utf8')).config,
             )
         }
+        for (const project of candidates)
+          for (const [key, values] of Object.entries(project?.compilerOptions?.paths || {})) {
+            if (key.endsWith('*') && request.startsWith(key.slice(0, -1)) && typeof values?.[0] === 'string')
+              return path.posix.join(
+                folder,
+                project.compilerOptions.baseUrl || '.',
+                values[0].replace('*', request.slice(key.length - 1)),
+              )
+          }
       }
     if (folder === '.') break
   }
 }
 
 // 입력 파일에서 명시적으로 참조한 디자인 자산만 허용한다. 디렉터리 전체를 수집하지 않는다.
-function staticAsset(root, importer, binding, font) {
-  const text = fs.readFileSync(resolveFile(root, importer), 'utf8')
+function staticAsset(root, importer, binding, font, packages, urls) {
+  const pkg = packages.get(importer)
+  const readText = () => pkg?.text ?? fs.readFileSync(resolveFile(root, importer), 'utf8')
   let request
   if (/\.(?:css|s[ac]ss)$/i.test(importer)) {
-    postcss.parse(text, { map: false }).walkDecls((d) => {
-      if (!/^(?:src|background|background-image)$/i.test(d.prop)) return
-      for (const m of d.value.matchAll(/url\(\s*(["']?)([^"'()\s]+)\1\s*\)/gi)) {
-        if (m[2] === binding) request = /^[./]/.test(binding) ? binding : './' + binding
-      }
-    })
+    if (!urls.has(importer)) {
+      const values = new Set()
+      parseStyles(readText(), importer).walkDecls((d) => {
+        if (!/^(?:src|background|background-image)$/i.test(d.prop)) return
+        for (const m of d.value.matchAll(/url\(\s*(?:"([^"()]+)"|'([^'()]+)'|([^"'()\s]+))\s*\)/gi)) {
+          values.add(m[1] || m[2] || m[3])
+        }
+      })
+      urls.set(importer, values)
+    }
+    if (urls.get(importer).has(binding)) request = /^[./@~]/.test(binding) ? binding : './' + binding
   } else if (/\.[cm]?[jt]sx?$/i.test(importer)) {
-    const source = ts.createSourceFile(importer, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX)
+    const source = ts.createSourceFile(importer, readText(), ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX)
     for (const s of source.statements)
       if (
         ts.isImportDeclaration(s) &&
@@ -77,15 +109,23 @@ function staticAsset(root, importer, binding, font) {
   if (
     !rel ||
     !ext.test(rel) ||
-    !allowedName(rel + '.css') ||
-    !/(?:^|\/)(?:assets?|public|images?|icons?|fonts?|logos?|static|resources)\//i.test(rel) ||
-    /(?:^|\/)(?:uploads?|user[-_]?data|private|accounts?|avatars?|photos?|storage|secrets?|profiles?)(?:\/|[_.-])/i.test(
+    (pkg
+      ? !rel.startsWith(pkg.base) || !allowedName(rel.slice(pkg.base.length).replace(/^dist\//, '') + '.css')
+      : !allowedName(rel + '.css')) ||
+    (!pkg && !/(?:^|\/)(?:assets?|public|images?|icons?|fonts?|logos?|static|resources)\//i.test(rel)) ||
+    /(?:^|\/)(?:users?|members?|customers?|people|patients?|contacts?|personal|attachments?|downloads?|uploads?|user[-_]?data|private|accounts?|avatars?|photos?|storage|secrets?|profiles?)(?:\/|[_.-])/i.test(
       rel,
     )
   )
     throw Error('Excluded asset')
   const file = path.join(root, rel)
-  if (fs.realpathSync(file) !== file || !fs.statSync(file).isFile() || fs.statSync(file).size > 2200000)
+  const real = pkg ? path.join(fs.realpathSync(path.join(root, pkg.base)), rel.slice(pkg.base.length)) : file
+  if (
+    !real.startsWith(root + path.sep) ||
+    fs.realpathSync(file) !== real ||
+    !fs.statSync(file).isFile() ||
+    fs.statSync(file).size > 2200000
+  )
     throw Error('Unsafe asset')
   return rel
 }
@@ -133,11 +173,21 @@ export function prepareVisuals(root, board) {
     }
     return fingerprints.get(file)
   }
-  function resource(importer, mode, binding, props) {
-    const binary = mode === 'icon' ? null : staticAsset(root, importer, binding, mode === 'font')
+  const records = new Map(),
+    faces = new Map()
+  const record = (entry) => records.set(JSON.stringify(entry), entry)
+  const packages = new Map(),
+    urls = new Map(),
+    failedFaces = new Set()
+  let embeddedBytes = 0
+  const collectStyles = styleSources(root, localPath, digest, record, refs, packages)
+  function resource(importer, mode, binding, props, attempts) {
+    const binary =
+      mode === 'icon' ? null : staticAsset(root, importer, binding, mode === 'font', packages, urls)
+    if (binary) attempts.push(binary)
     const key = JSON.stringify([root, importer, mode, binding, binary, props])
     usage.lookups++
-    const cached = cache.get(key)
+    const cached = (binary ? binaries : cache).get(key)
     let fresh = false
     if (cached) {
       try {
@@ -154,19 +204,42 @@ export function prepareVisuals(root, board) {
     }
     const item =
       mode === 'icon'
-        ? readVector(root, importer, binding, props)
+        ? readVector(root, importer, binding, props, attempts, (request, files) => {
+            const module = localPath(root, importer, request, files)
+            if (!module) return
+            return ['', '.tsx', '.jsx', '.ts', '.js']
+              .map((ext) => module + ext)
+              .find(
+                (file) =>
+                  /\.[jt]sx?$/.test(file) && allowedName(file) && fs.existsSync(path.join(root, file)),
+              )
+          })
         : readBinary(root, importer, binary, mode === 'font')
     item.paths = item.files.map((f) => fs.realpathSync(path.join(root, f)))
     item.hashes = item.files.map(digest)
     return remember(key, item)
   }
   const generated = new Set()
+  const parentSheets = new Map()
+  for (const parent of board.elements)
+    for (const id of parent.children || []) {
+      if (!parentSheets.has(id)) parentSheets.set(id, [])
+      parentSheets.get(id).push(parent.visual?.sheets || [])
+    }
   for (const e of board.elements) {
     const v = e.visual
     if (!v) continue
+    // 재조립 시 사라진 배경·폰트·아이콘의 이전 참조도 제거한다.
+    if (e.backgroundRef?.startsWith('visual-')) delete e.backgroundRef
+    if (e.assetRef?.startsWith('visual-')) delete e.assetRef
+    if (e.fontRef?.startsWith('visual-')) delete e.fontRef
     const computed = (e.computed = {})
     const files = []
+    let props = e.props
+    const failures = new Set()
     const fail = (type) => {
+      if (failures.has(type)) return
+      failures.add(type)
       computed.issue = [computed.issue, type + ' 미확인'].filter(Boolean).join(' · ')
       usage.issues.push({ element: e.id, type })
     }
@@ -174,27 +247,112 @@ export function prepareVisuals(root, board) {
       if (!e.sourceRefs.includes(id) || !refs.has(id)) throw Error('Missing visual source')
       return refs.get(id)
     }
-    if (v.sheets?.length) {
+    const importer = cited(v.sourceRef || e.sourceRefs[0])
+    function attach(mode, site, binding) {
+      const attempts = []
       try {
-        const names = v.sheets.map(cited)
-        for (const f of names) if (!/\.(css|scss|sass)$/i.test(f)) throw Error('Unsupported sheet')
-        const options = { ...size, dark: v.dark, safeArea: v.safeArea }
-        const key = JSON.stringify([names, options])
+        const item = resource(site, mode, binding, mode === 'icon' ? props : undefined, attempts)
+        const { vector, data, notice, hashes } = item
+        const id = 'visual-' + hash(JSON.stringify(vector || data))
+        files.push(...hashes)
+        if (!assets.has(id)) {
+          const bytes = data?.length || JSON.stringify(vector).length
+          if (assets.size >= 1024 || embeddedBytes + bytes > 32 * 1024 * 1024)
+            throw Error('Asset budget exceeded')
+          embeddedBytes += bytes
+          assets.set(id, {
+            id,
+            sourceRefs: [],
+            name: binding,
+            ...(vector ? { vector } : { data }),
+            ...(notice ? { notice } : {}),
+          })
+        }
+        const asset = assets.get(id)
+        asset.sourceRefs = [...new Set([...asset.sourceRefs, ...e.sourceRefs])]
+        generated.add(id)
+        const deps = item.files.map((file, i) => ({ file, hash: hashes[i] }))
+        const source = deps.filter((d) => !/\/LICENSE(?:\.|$)/i.test(d.file)).at(-1)
+        record({ kind: mode, importer: site, ...source, assetRef: id, status: 'loaded', dependencies: deps })
+        return id
+      } catch (error) {
+        const reason =
+          /^(?:Invalid icon: [\w .-]+|Asset budget exceeded|Unsupported asset format|Unsafe asset|Excluded asset|Unresolved asset)$/.test(
+            error.message,
+          )
+            ? error.message
+            : 'Unavailable or unsupported local resource'
+        record({
+          kind: mode,
+          importer: site,
+          status: 'failed',
+          reason,
+          elementRef: e.id,
+          ...(attempts.length ? { file: attempts.at(-1) } : {}),
+        })
+        fail(mode)
+      }
+    }
+    if (v.sheets?.length || v.classes) {
+      try {
+        const group = collectStyles(
+          v.sourceRef || !v.sheets?.length ? importer : null,
+          (v.sheets || []).map(cited),
+          v.classes,
+        )
+        const { sources, classes } = group
+        if (group.failures.length) fail('CSS')
+        if (!sources.length && !group.failures.length) throw Error('Missing stylesheet reference')
+        const options = { ...size, theme: v.theme, dark: v.dark, safeArea: v.safeArea }
+        const names = sources.map((s) => s.file)
+        const hashes = names.map(digest)
+        const key = hash(JSON.stringify([options, names, hashes]))
         usage.lookups++
-        if (!sheets.has(key)) {
-          const paths = names.map((file) => resolveFile(root, file))
-          const signature = hash(JSON.stringify([options, names, names.map(digest)]))
-          if (cache.has(signature)) {
-            usage.hits++
-            sheets.set(key, cache.get(signature))
-          } else {
-            const sources = names.map((file, i) => ({ file, text: fs.readFileSync(paths[i], 'utf8') }))
-            sheets.set(key, remember(signature, createSheet(sources, options)))
+        if (sheets.has(key) || cache.has(key)) usage.hits++
+        if (!sheets.has(key)) sheets.set(key, cache.get(key) || remember(key, createSheet(sources, options)))
+        const nested = parentSheets.get(e.id)?.every((s) => s.some((id) => v.sheets?.includes(id)))
+        Object.assign(computed, sheets.get(key)(classes, { ...v, nested, tag: v.icon ? 'svg' : e.tag }))
+        if (computed.paint) {
+          props = { ...computed.paint, ...props }
+          delete computed.paint
+        }
+        if (classes) computed.classes = classes
+        files.push(...hashes)
+        for (const layer of [computed, computed.before, computed.after]) {
+          if (!layer?.background) continue
+          const { file, request } = layer.background
+          delete layer.background
+          if (layer === computed && v.background) continue
+          const id = attach('background', file, request)
+          if (id) (layer === computed ? e : layer).backgroundRef = id
+        }
+        if (!v.font)
+          for (const face of matchingFonts(sources, e, computed)) {
+            const { file, request, ...attrs } = face
+            const key = JSON.stringify(face)
+            if (failedFaces.has(key)) {
+              fail('font')
+              continue
+            }
+            if (!faces.has(key)) {
+              const id = attach('font', file, request || '')
+              if (id) faces.set(key, { ...attrs, assetRef: id })
+              else failedFaces.add(key)
+            }
+            if (faces.has(key)) {
+              const id = faces.get(key).assetRef
+              files.push(id)
+              computed.fontRefs = [...new Set([...(computed.fontRefs || []), id])]
+            }
           }
-        } else usage.hits++
-        Object.assign(computed, sheets.get(key)(v.classes || '', { ...v, tag: v.icon ? 'svg' : e.tag }))
-        files.push(...names.map(digest))
       } catch {
+        record({
+          kind: 'sheet',
+          importer,
+          status: 'failed',
+          reason: 'Unresolved classes or stylesheet',
+          elementRef: e.id,
+        })
         fail('CSS')
       }
     }
@@ -204,35 +362,10 @@ export function prepareVisuals(root, board) {
       ['background', 'backgroundRef'],
       ['font', 'fontRef'],
     ]) {
-      const binding = v[mode]
-      if (!binding) continue
+      if (!v[mode]) continue
       delete e[field]
-      try {
-        const { vector, data, notice, hashes } = resource(
-          cited(v.sourceRef || e.sourceRefs[0]),
-          mode,
-          binding,
-          e.props,
-        )
-        const id = 'visual-' + hash(JSON.stringify(vector || data))
-        files.push(...hashes)
-        if (!assets.has(id)) {
-          const item = {
-            id,
-            sourceRefs: [],
-            name: binding,
-            ...(vector ? { vector } : { data }),
-            ...(notice ? { notice } : {}),
-          }
-          assets.set(id, item)
-        }
-        const asset = assets.get(id)
-        asset.sourceRefs = [...new Set([...asset.sourceRefs, ...e.sourceRefs])]
-        generated.add(id)
-        e[field] = id
-      } catch {
-        fail(mode)
-      }
+      const id = attach(mode, importer, v[mode])
+      if (id) e[field] = id
     }
     computed.digest = hash(JSON.stringify(files))
   }
@@ -247,6 +380,7 @@ export function prepareVisuals(root, board) {
         board.elements.some((e) => !e.visual && [e.assetRef, e.fontRef, e.backgroundRef].includes(a.id))),
   )
   board.assets.push(...assets.values())
+  board.design = { resources: [...records.values()], fonts: [...faces.values()] }
   usage.assets = assets.size
   return usage
 }

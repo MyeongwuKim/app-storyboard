@@ -1,13 +1,13 @@
 // 외부 리소스를 읽을 수 있는 스타일, 동작 속성 및 전역 배치 변경은 받지 않는다.
 const properties = new Set(
   `
-display position inset top right bottom left zIndex boxSizing width minWidth maxWidth height minHeight maxHeight
+display position inset insetInlineEnd insetInlineStart insetInline insetBlock top right bottom left zIndex boxSizing width minWidth maxWidth height minHeight maxHeight
 aspectRatio overflow overflowX overflowY textOverflow overflowWrap wordBreak whiteSpace verticalAlign
 flex flexGrow flexShrink flexBasis flexDirection flexWrap alignItems alignContent justifyContent justifyItems alignSelf justifySelf placeItems placeContent
 gridTemplateColumns gridTemplateRows gridAutoRows gridAutoColumns gridAutoFlow gridColumn gridRow gridArea gap columnGap rowGap
 background backgroundColor color opacity boxShadow textShadow textAlign font fontSize fontWeight fontFamily lineHeight fontStyle
 letterSpacing textTransform textDecoration textDecorationLine textDecorationColor textIndent wordSpacing listStyleType
-backdropFilter WebkitBackdropFilter filter transform transformOrigin backgroundSize backgroundPosition backgroundRepeat backgroundImage
+backdropFilter WebkitBackdropFilter filter transform transformOrigin backgroundSize backgroundPosition backgroundRepeat backgroundImage maskImage
 order isolation pointerEvents float flexFlow translate rotate scale grid WebkitLineClamp WebkitBoxOrient
 objectFit objectPosition outline outlineOffset appearance accentColor borderCollapse borderSpacing tableLayout resize
 `
@@ -71,7 +71,8 @@ export function isSafeStyle(key, val) {
     return false
   if (/[\\;{}@!\u0000-\u001f<>]|\/\*|url|image-set|expression|:|\/\//i.test(val)) return false
   if (key === 'position' && !['static', 'relative', 'absolute', 'sticky'].includes(val)) return false
-  if (key === 'backgroundImage' && !/^(?:none$|(?:linear|radial)-gradient\()/i.test(val)) return false
+  if (['backgroundImage', 'maskImage'].includes(key) && !/^(?:none$|(?:linear|radial)-gradient\()/i.test(val))
+    return false
   return ![...val.matchAll(/([a-zA-Z-]+)\s*\(/g)].some((m) => !allowedFunctions.has(m[1].toLowerCase()))
 }
 export function checkPresentation(board) {

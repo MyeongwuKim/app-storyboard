@@ -93,7 +93,24 @@ export function validate(board, partial = false) {
     )
       throw Error('Invalid font')
   }
+  const embeddedFonts = new Set()
+  for (const face of board.design?.fonts || []) {
+    demand(byId.get(face.assetRef)?.data?.startsWith('data:font/'), 'Invalid face')
+    embeddedFonts.add(face.assetRef)
+  }
+  for (const r of board.design?.resources || []) {
+    if (r.elementRef) demand(owners.get(r.elementRef) === 'elements', 'Invalid resource host')
+    if (r.assetRef) demand(owners.get(r.assetRef) === 'assets', 'Invalid resource reference')
+    demand(
+      r.status === 'loaded' ? r.file && r.hash && (r.kind === 'sheet' || r.assetRef) : r.reason,
+      'Missing design evidence',
+    )
+  }
   for (const e of board.elements) {
+    for (const ref of e.computed?.fontRefs || []) demand(embeddedFonts.has(ref), 'Invalid computed font')
+    for (const part of [e.computed?.before, e.computed?.after])
+      if (part?.backgroundRef)
+        demand(byId.get(part.backgroundRef)?.data?.startsWith('data:image/'), 'Invalid generated background')
     if (e.visual?.icon && e.visual.image) throw Error('Conflicting assets')
     for (const id of [...(e.visual?.sheets || []), ...(e.visual?.sourceRef ? [e.visual.sourceRef] : [])])
       demand(e.sourceRefs.includes(id), 'Uncited visual reference ' + id)

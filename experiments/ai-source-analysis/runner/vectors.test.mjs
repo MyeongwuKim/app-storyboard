@@ -104,6 +104,50 @@ test('aliased Lucide exports read only installed literals and include license an
   assert.throws(() => read('Unsafe'), /dynamic/)
 })
 
+test('MUI default imports and named aliases preserve paths, arrays and fragments without running modules', (t) => {
+  const pkg = 'node_modules/@mui/icons-material'
+  const { read } = fixture(t, {
+    'src/App.tsx': `import Logo from '@mui/icons-material/Flag'
+      import { Flag as Alias, Layers as Pair, Group, Unsafe, Event } from '@mui/icons-material'
+      import Escape from '@mui/icons-material/../other/Flag'`,
+    [pkg + '/LICENSE']: 'MIT License',
+    [pkg + '/esm/Flag.js']: `throw Error("must not run")
+      export default createSvgIcon(_jsx("path",{d:"M2 3L10 2.1z"}), "Flag")`,
+    [pkg + '/esm/Layers.js']: `export default createSvgIcon(_jsxs(React.Fragment, {
+      children: [_jsx("path", {d:"M2 3L10 2.1z"}), _jsx("circle", {r:2, fillOpacity:".3"})]
+    }), "Layers")`,
+    [pkg + '/esm/Group.js']: `export default createSvgIcon([
+      _jsx("g",{children:_jsx("path",{d:"M2 3L10 2.1z"})},"0"), _jsx("circle",{r:2},"1")
+    ], "Group")`,
+    [pkg + '/esm/Unsafe.js']: 'export default createSvgIcon(_jsx("path",{d:run()}), "Unsafe")',
+    [pkg + '/esm/Event.js']:
+      'export default createSvgIcon(_jsx("path",{d:"M2 3L1 1",onLoad:"run()"}), "Event")',
+  })
+  for (const binding of ['Logo', 'Alias']) {
+    const { vector, files, notice } = read(binding)
+    assert.deepEqual(vector, { ...icon, attrs: { fill: 'currentColor' } })
+    assert.deepEqual(files, ['src/App.tsx', pkg + '/esm/Flag.js', pkg + '/LICENSE'])
+    assert.equal(notice, 'MIT License')
+  }
+  assert.deepEqual(read('Pair').vector.children, [
+    line,
+    { tag: 'circle', attrs: { r: '2', 'fill-opacity': '.3' } },
+  ])
+  assert.deepEqual(read('Group').vector.children[0], { tag: 'g', attrs: {}, children: [line] })
+  for (const binding of ['Unsafe', 'Event', 'Escape']) assert.throws(() => read(binding))
+})
+
+test('a failed extraction retains the verified file paths attempted before rejecting dynamic data', (t) => {
+  const module = 'node_modules/@mui/icons-material/esm/Flag.js'
+  const { root } = fixture(t, {
+    'src/App.tsx': "import Flag from '@mui/icons-material/Flag'",
+    [module]: 'export default createSvgIcon(_jsx("path", {d: run()}), "Flag")',
+  })
+  const files = []
+  assert.throws(() => readVector(root, 'src/App.tsx', 'Flag', undefined, files), /dynamic/)
+  assert.deepEqual(files, ['src/App.tsx', module])
+})
+
 test('react-icons reads only the selected GenIcon function and refuses external modules', (t) => {
   const module = 'node_modules/react-icons/fi/index.mjs'
   const source = `export function FiLogo(props) {
@@ -171,6 +215,107 @@ test('a cited wrapper instance takes its geometry only from the matching JSX loc
   assert.equal(read('Glyph@2').vector.children[0].attrs.d, 'M0 0L4 4')
   assert.throws(() => read('Glyph@1'))
 })
+test('svg@line selects a unique inline SVG inside JSX, preserving only static geometry', (t) => {
+  const { read } = fixture(t, {
+    'src/App.tsx': `const item = <button>
+      <svg className="mark" viewBox="0 0 24 24" stroke="currentColor">
+        <><path d="M2 3L10 2.1z"/></>
+      </svg>
+      <svg viewBox="0 0 12 12"><path d={run()}/></svg>
+      <svg viewBox="0 0 12 12"><path d="M0 0L1 2" onClick={run}/></svg>
+      <svg viewBox="0 0 1 1"><circle r="1"/></svg><svg viewBox="0 0 2 2"><circle r="2"/></svg>
+    </button>`,
+  })
+  assert.deepEqual(read('svg@2'), { vector: icon, files: ['src/App.tsx'] })
+  for (const n of [1, 3, 5, 6, 7]) assert.throws(() => read('svg@' + n))
+})
+test('inline SVG preserves its own viewBox across React fragments and accessibility props', (t) => {
+  const { read } = fixture(t, {
+    'src/App.tsx': `const entry = <span>
+      <svg viewBox="0 0 32 18" width={64} height={36} aria-hidden={true}>
+        <React.Fragment><path d="M2 3L10 2.1z"/></React.Fragment>
+      </svg>
+    </span>`,
+  })
+  assert.deepEqual(read('svg@2').vector, { viewBox: '0 0 32 18', attrs: {}, children: [line] })
+})
+test('inline use expands only local definitions, preserving transforms and no live links', (t) => {
+  const { read } = fixture(t, {
+    'src/App.tsx': `import { useId } from "react"
+    function Scene() { const mark = useId()
+      return <svg viewBox="0 0 20 30">
+        <defs>
+          <path id={mark} d="M2 3L10 2.1z"/>
+          <g id="pair"><use href={\`#\${mark}\`} transform="scale(.5)"/><use href={\`#\${mark}\`}/></g>
+        </defs>
+        <use href="#pair" transform="translate(2 3)" />
+      </svg>
+    }`,
+  })
+  const { vector } = read('svg@3')
+  assert.equal(vector.children.length, 1)
+  assert.equal(vector.children[0].attrs.transform, 'translate(2 3)')
+  assert.equal(JSON.stringify(vector).match(/M2 3L10/g).length, 2)
+  assert.doesNotMatch(JSON.stringify(vector), /href|defs|use|"id"/)
+})
+
+test('inline use refuses unknown, external, cyclic, ambiguous or executable references', (t) => {
+  const cases = [
+    '<defs><path id="x" d="M1 2L3 4"/></defs><use href="other.svg#x"/>',
+    '<defs><g id="x"><use href="#x"/></g></defs><use href="#x"/>',
+    '<defs><g id="x"><use href="#y"/></g></defs><use href="#x"/>',
+    '<defs><circle id="x" r="1"/><circle id="x" r="2"/></defs><use href="#x"/>',
+    '<defs><circle id="x" r="1"/></defs><use href="#x" onLoad="run()"/>',
+    '<defs><circle id="x" r="1"/></defs><use href={run()}/>',
+    '<defs><circle id={x} r="1"/></defs><use href={`#${x}`}/>',
+    '<defs><circle id="x" r="1"/></defs><use href="#x" transform="skewY(1 2)"/>',
+    '<defs><circle id="x" r="1"/></defs><use href="#x" transform="skewY(90)"/>',
+    '<defs><circle id="x" r="1"/></defs><use href="#x" transform="bad" transform="scale(2)"/>',
+    '<defs><circle id="x" r="1"/></defs><use href="#x" style="fill:url(http://invalid)"/>',
+    '<defs><circle id="x" r="1"/></defs><use href="https://invalid/#x"/>',
+  ]
+  const { read } = fixture(t, {
+    'src/App.tsx': cases.map((body, i) => `const item${i} = <svg viewBox="0 0 5 5">${body}</svg>`).join('\n'),
+  })
+  cases.forEach((_, i) => assert.throws(() => read('svg@' + (i + 1))))
+})
+test('the expansion budget counts every referenced group and leaf before rendering', (t) => {
+  const scene = (n) =>
+    `<svg viewBox="0 0 20 20">
+    <defs><g id="dots">${'<circle r="1"/>'.repeat(10)}</g></defs>
+    ${'<use href="#dots"/>'.repeat(n)}
+  </svg>`.replaceAll('\n', ' ')
+  const { read } = fixture(t, {
+    'src/App.tsx': `const first = ${scene(31)}\nconst second = ${scene(32)}`,
+  })
+  assert.equal(checkVector(read('svg@1').vector), 373)
+  assert.throws(() => read('svg@2'))
+})
+test('inline geometry repeats bounded numeric literals with cited colors and inert transforms', (t) => {
+  const svg = `<svg viewBox="0 0 12 12">
+    <defs><circle id="x" r="1" fill="var(--tone)"/></defs>
+    <g transform="skewY(-10)">
+      {[1, .5].map((scale, i) => (
+        <use key={scale} href="#x" transform={\`translate(\${i * 3} 0) scale(1 \${scale})\`} />
+      ))}
+    </g>
+  </svg>`
+  const cases = [
+    svg,
+    svg.replace('.5', 'run()'),
+    svg.replace('i * 3', 'run(i)'),
+    svg.replace('1, .5', Array(400).fill('1').join(',')),
+  ]
+  const { root } = fixture(t, {
+    'src/App.tsx': cases.map((body, i) => `const a${i} = ${body.replaceAll('\n', ' ')}`).join('\n'),
+  })
+  const read = (n, color = '#876') => readVector(root, 'src/App.tsx', 'svg@' + n, { '--tone': color }).vector
+  const second = read(1).children[0].children[1]
+  assert.equal(second.attrs.transform, 'translate(3 0) scale(1 0.5)')
+  assert.equal(second.children[0].attrs.fill, '#876')
+  assert.throws(() => read(1, 'url(http://invalid)'))
+  for (const n of [2, 3, 4]) assert.throws(() => read(n))
+})
 test('Lucide data object export uses its declared size', (t) => {
   const { read } = fixture(t, {
     'src/App.tsx': "import { Star } from 'lucide-react'",
@@ -202,4 +347,15 @@ test('static JSON artwork fields and repeated primitives never execute source co
     }),
   })
   assert.equal(readVector(root, 'src/App.tsx', 'Badge', {}).vector.children[1].attrs.r, '1')
+})
+
+test('an inline illustration keeps its aspect ratio mode and resolved paint without defs', (t) => {
+  const { root } = fixture(t, {
+    'src/App.tsx':
+      'const x=<svg viewBox="0 0 10 10" aria-hidden preserveAspectRatio="none"><circle r="1" fill="var(--tone)"/></svg>',
+  })
+  const vector = readVector(root, 'src/App.tsx', 'svg@1', { '--tone': '#345' }).vector
+  assert.equal(vector.attrs.preserveAspectRatio, 'none')
+  assert.equal(vector.children[0].attrs.fill, '#345')
+  assert.throws(() => readVector(root, 'src/App.tsx', 'svg@1', { '--tone': 'url(#x)' }))
 })

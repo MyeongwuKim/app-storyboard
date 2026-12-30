@@ -16,7 +16,10 @@ test('resolve only matching classes, tag, ancestry and state in cascade order', 
     .item.featured { color: green !important }
   `)
   const options = { tag: 'button', ancestors: ['list', 'row'], active: true, disabled: true }
-  assert.deepEqual(resolve('item', options), { style: { position: 'absolute', color: 'blue' } })
+  assert.deepEqual(resolve('item', options), {
+    style: { position: 'absolute', color: 'blue' },
+    frameFixed: true,
+  })
   assert.equal(resolve('featured item', options).style.color, 'green')
   assert.equal(resolve('item', { ...options, ancestors: ['list'] }).style.opacity, '.5')
   assert.deepEqual(resolve('item', { tag: 'button' }).style, { color: 'black', position: 'absolute' })
@@ -208,4 +211,98 @@ test('active and disabled declarations cannot leak onto an idle control', () => 
   assert.deepEqual(resolve('action').style, {})
   assert.deepEqual(resolve('action', { active: true }).style, { opacity: '.8' })
   assert.deepEqual(resolve('action', { disabled: true }).style, { opacity: '.3' })
+})
+
+test('data and aria attributes constrain both ancestor and generated state styles', () => {
+  const resolve = sheet(`
+    .menu[data-mode="compact"] > button[aria-selected = "true"][data-id] { color: blue }
+    .menu[data-mode="compact"] > button[aria-selected="true"]::after { content: "✓" }
+    .menu[data-mode="wide"] button, button[aria-selected="false"]:active { color: red }
+    button:not([data-id]), button[data-id^="x"], [data-id]1 { display: none }
+  `)
+  const options = {
+    tag: 'button',
+    ancestors: ['menu'],
+    ancestorAttrs: [{ 'data-mode': 'compact' }],
+    dataAttrs: { 'aria-selected': 'true', 'data-id': '' },
+  }
+  assert.deepEqual(resolve('', options), { style: { color: 'blue' }, after: { style: {}, text: '✓' } })
+  assert.deepEqual(resolve('', { ...options, dataAttrs: {} }), { style: {} })
+  assert.deepEqual(resolve('', { ...options, ancestorAttrs: [] }), { style: {} })
+})
+
+test('expose only the winning matched local background separately from safe CSS', () => {
+  const resolve = createSheet(
+    [
+      { file: 'styles/theme.css', text: '.hero { background-image: url(../base.jpg) }' },
+      {
+        file: 'styles/panel.css',
+        text: `
+        .hero[data-large] { background: url("../assets/large image.png") center / cover no-repeat }
+        .hero.reset { background: #fff }
+        .hero.remote { background-image: url("https://example.org/a") }
+        .hero.broken { background-image: url(//example.org/a) }
+        .hero.nested { background-image: image-set(url("test.png") 2x) }
+        .icon::before { content: ''; background-image: url('/img/icon.svg') }
+      `,
+      },
+    ],
+    viewport,
+  )
+  assert.deepEqual(resolve('hero'), {
+    style: {},
+    background: { file: 'styles/theme.css', request: '../base.jpg' },
+  })
+  assert.deepEqual(resolve('hero', { dataAttrs: { 'data-large': '' } }), {
+    style: { background: 'center / cover no-repeat' },
+    background: { file: 'styles/panel.css', request: '../assets/large image.png' },
+  })
+  for (const state of ['remote', 'reset', 'broken', 'nested'])
+    assert.equal(resolve('hero ' + state).background, undefined)
+  assert.deepEqual(resolve('icon').before, {
+    style: {},
+    background: { file: 'styles/panel.css', request: '/img/icon.svg' },
+  })
+})
+
+test('inherit text styles from theme and ancestors and report only applied variables', () => {
+  const resolve = sheet(
+    `
+    @import 'tailwindcss';
+    @theme inline { --color-accent: var(--accent) }
+    :root { --accent: red; --unused: silver; color: black; padding: 10px }
+    :root[data-theme="dark"] { --accent: #abc; font-family: "Brand" }
+    .list[data-state=open] { font-size: 18px; color: var(--unused); gap: 2px }
+    .item::before { content: ""; border-color: var(--accent) }
+  `,
+    { dark: true },
+  )
+  const context = { ancestors: ['list'], ancestorAttrs: [{ 'data-state': 'open' }] }
+  const item = resolve('item text-accent', context)
+  assert.deepEqual(item.style, { color: '#abc', fontFamily: '"Brand"', fontSize: '18px' })
+  assert.deepEqual(item.before.style, { borderColor: '#abc' })
+  assert.deepEqual(item.tokens.sort(), ['--accent', '--color-accent'])
+  assert.deepEqual(resolve('label', context).tokens, ['--unused'])
+})
+
+test('preserve only winning fixed positions and convert viewport and safe-area units in pseudo elements', () => {
+  const resolve = sheet(`
+    .dock { position: fixed; width: 100dvw; bottom: env(safe-area-inset-bottom) }
+    .dock.static { position: relative }
+    .dock::before { content: ''; position: fixed; top: -10svh; height: 5vmin }
+  `)
+  const dock = resolve('dock')
+  assert.equal(dock.frameFixed, true)
+  assert.deepEqual(dock.style, { position: 'absolute', width: '390px', bottom: '34px' })
+  assert.deepEqual(dock.before, {
+    frameFixed: true,
+    style: { position: 'absolute', top: '-84.4px', height: '19.5px' },
+  })
+  assert.equal(resolve('dock static').frameFixed, undefined)
+})
+
+test('named root themes select the original CSS variables without leaking into sibling frames', () => {
+  const css = ':root{--ink:black}[data-theme="warm"]{--ink:brown}.card{color:var(--ink)}'
+  assert.equal(sheet(css, { theme: 'warm' })('card').style.color, 'brown')
+  assert.equal(sheet(css)('card').style.color, 'black')
 })

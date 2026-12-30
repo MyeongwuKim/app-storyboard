@@ -10,20 +10,39 @@ const utilities = await loadDesignSystem(defaultTheme)
 
 // 알 수 없는 선택자 일부를 지우면 전혀 다른 요소까지 일치하므로 규칙 전체를 제외한다.
 function selector(raw, theme) {
-  if (raw.length > 512) return
+  if (raw.length > 512 || raw.includes('\0')) return
   raw = raw
     .replace(/:(?:local|global)\(([\w.-]+)\)/g, '$1')
     .replace(/\[disabled\]/gi, ':disabled')
     .replace(/:(?:active|disabled)\b/gi, (state) => state.toLowerCase())
   const scope = raw.match(
-    /^(?::root|html|body)?(?:\.(dark|light)|\[data-theme=["']?(dark|light)["']?\])(?=\s|$)/,
+    /^(?::root|html|body)?(?:\.(dark|light)|\[data-theme\s*=\s*["']?([\w-]+)["']?\])(?=\s|$)/,
   )
-  if (scope && (scope[1] ?? scope[2]) !== theme) return
+  if (scope && (scope[1] ?? scope[2]) !== theme) {
+    if (scope[1] || ['light', 'dark'].includes(scope[2])) return
+    return selectorForAncestor(raw)
+  }
+  return selectorForAncestor(raw, scope)
+}
+
+function selectorForAncestor(raw, scope) {
   const prefix = scope?.[0] ?? raw.match(/^(?::root|html|body)(?=\s|$)/)?.[0]
   if (prefix === raw) return { root: true }
   if (prefix) raw = raw.slice(prefix.length).trim()
   const pseudo = raw.match(/::?(before|after)$/)?.[1]
   if (pseudo) raw = raw.replace(/::?(before|after)$/, '').trim()
+  // 속성 안의 공백이나 마침표가 조상 구분자나 클래스명으로 해석되지 않도록 분리한다.
+  const attributes = []
+  raw = raw.replace(
+    /\[\s*((?:data|aria)-[\w-]+)\s*(?:=\s*(?:"([^"\\]*)"|'([^'\\]*)'|([\w-]+))\s*)?\]/gi,
+    (_, key, double, single, bare) => {
+      const value = double ?? single ?? bare
+      attributes.push(
+        (attrs) => attrs && Object.hasOwn(attrs, key) && (value === undefined || attrs[key] === value),
+      )
+      return '\0' + (attributes.length - 1) + '\0'
+    },
+  )
   const parts = words(raw.replaceAll('>', ' > '))
   let weight = scope ? 100 : 0
   const chain = []
@@ -34,18 +53,20 @@ function selector(raw, theme) {
       direct = true
       continue
     }
-    if (!/^(?:\*|[a-z][\w-]*)?(?:\.[\w-]+|:active|:disabled)*$/i.test(part)) return
+    if (!/^(?:\*|[a-z][\w-]*)?(?:\.[\w-]+|:active|:disabled|\0\d+\0)*$/i.test(part)) return
     const tag = part.match(/^[a-z][\w-]*/i)?.[0].toLowerCase()
     const classes = [...part.matchAll(/\.([\w-]+)/g)].map((m) => m[1])
+    const tests = [...part.matchAll(/\0(\d+)\0/g)].map((m) => attributes[m[1]])
     const active = part.includes(':active')
     const disabled = part.includes(':disabled')
-    weight += (classes.length + active + disabled) * 100 + Boolean(tag)
+    weight += (classes.length + tests.length + active + disabled) * 100 + Boolean(tag)
     chain.push({
       direct,
       matches: (node) =>
         (!tag || tag === node.tag) &&
         (!active || node.active) &&
         (!disabled || node.disabled) &&
+        tests.every((matches) => matches(node.attrs)) &&
         classes.every((c) => node.classes.has(c)),
     })
     direct = false
@@ -66,7 +87,7 @@ function selector(raw, theme) {
   }
 }
 
-function parse(text, file) {
+export function parseStyles(text, file) {
   // 입력 시트의 파싱 실패는 호출자가 CSS 미확인으로 표시할 수 있도록 전달한다.
   const scss = /\.scss$/i.test(file)
   if (scss) text = text.replace(/(^|[;{} \t])\/\/[^\n]*/gm, '$1').replace(/#\{\s*(\$[\w-]+)\s*\}/g, '$1')
@@ -82,16 +103,16 @@ function parse(text, file) {
         tokens.set(decl.prop, decl.value)
     })
   }
-  return root.nodes
+  return root
 }
+const parse = (text, file) => parseStyles(text, file).nodes
 
-function declarations(nodes) {
+function declarations(nodes, file) {
   return nodes
     .filter((n) => n.type === 'decl')
     .map(({ prop, value, important }) => ({
-      key: prop.startsWith('--')
-        ? prop
-        : prop.toLowerCase().replace(/-([a-z])/g, (_, c) => c.toUpperCase()),
+      file,
+      key: prop.startsWith('--') ? prop : prop.toLowerCase().replace(/-([a-z])/g, (_, c) => c.toUpperCase()),
       value,
       important: Boolean(important),
     }))
@@ -109,11 +130,7 @@ function orderedUtilities(classes, globals) {
       continue
     // 사용자 지정 색상도 기본 유틸리티와 같은 기준으로 정렬한다. 값은 컴파일러에 전달하지 않는다.
     const color = token.match(/^((?:[\w-]+:)*(?:bg|border|text)-)([\w-]+)(\/\d+)?$/)
-    if (
-      color &&
-      globals.has('--color-' + color[2]) &&
-      !utilities.resolveThemeValue('--color-' + color[2])
-    ) {
+    if (color && globals.has('--color-' + color[2]) && !utilities.resolveThemeValue('--color-' + color[2])) {
       token = color[1] + '[color:var(--color-' + color[2] + ')]' + (color[3] ?? '')
     }
     candidates.push(token)
@@ -139,8 +156,7 @@ function utility(token, options) {
   for (let node of nodes) {
     if (node.name === 'property') {
       const initial = node.nodes.find((d) => d.prop === 'initial-value')
-      if (initial)
-        decls.push({ key: node.params, value: initial.value, initial: true, important: false })
+      if (initial) decls.push({ key: node.params, value: initial.value, initial: true, important: false })
       continue
     }
     while (node?.name === 'media' && media(node.params, options)) node = node.nodes[0]
@@ -178,7 +194,7 @@ function media(query, { width, height, dark = false }) {
 }
 
 // 중첩된 대체 값의 괄호와 쉼표를 보존하고 순환 참조나 과도한 문자열 확장은 중단한다.
-function computed(value, vars, { width, height, safeArea = {} }) {
+function computed(value, vars, { width, height, safeArea = {} }, used) {
   let budget = 64
   function expand(input, path = []) {
     if (!input || input.length > 2048 || --budget < 0) return
@@ -197,7 +213,9 @@ function computed(value, vars, { width, height, safeArea = {} }) {
     if (depth || !match) return
     const [, token, fallback] = match
     const raw = path.includes(token) ? undefined : vars.get(token)
-    const replacement = (raw && expand(raw, [...path, token])) ?? fallback
+    const resolved = raw && expand(raw, [...path, token])
+    if (resolved) used?.add(token)
+    const replacement = resolved ?? fallback
     if (replacement === undefined) return
     return expand(input.slice(0, start) + replacement + input.slice(end), path)
   }
@@ -210,59 +228,117 @@ function computed(value, vars, { width, height, safeArea = {} }) {
       /env\(\s*safe-area-inset-(top|right|bottom|left)\s*(?:,[^()]*)?\)/g,
       (_, side) => (Number(safeArea[side]) || 0) + 'px',
     )
-    .replace(/(?<![\w.])(\d+(?:\.\d+)?|\.\d+)[sld]?v(w|h)\b/gi, (raw, num, axis) => {
-      const size = axis.toLowerCase() === 'w' ? width : height
+    .replace(/(?<![\w.])(\d+(?:\.\d+)?|\.\d+)[sld]?v(w|h|min|max)\b/gi, (raw, num, axis) => {
+      const size = {
+        w: width,
+        h: height,
+        min: Math.min(width, height),
+        max: Math.max(width, height),
+      }[axis.toLowerCase()]
       return Number.isFinite(size) ? Number(((size * num) / 100).toFixed(4)) + 'px' : raw
     })
 }
 
-function inline(decls, vars, options) {
+// 단일 로컬 url만 호출자에게 넘긴다. 경로 확인과 자산 읽기는 시트 해석에서 수행하지 않는다.
+function localBackground(value, file) {
+  if (!file) return
+  const match = /(?:^|\s)url\(\s*(["']?)([^"'()\\:?#%,<>\x00-\x1f]+?)\1\s*\)(?=$|[\s/])/i.exec(value)
+  if (!match) return
+  const request = match[2].trim()
+  if (!request || request.startsWith('//') || (!match[1] && /\s/.test(request))) return
+  const rest = value.replace(match[0], ' ').trim()
+  if (rest && (/[(),]/.test(rest) || !isSafeStyle('background', rest))) return
+  return { background: { file, request }, rest }
+}
+
+function inline(decls, vars, options, references) {
   const style = {}
-  for (const { key, value } of decls) {
+  const result = { style }
+  for (const { key, value, file, inherited } of decls) {
     if (key.startsWith('--')) continue
-    let val = computed(value, vars, options)
+    const used = value.includes('var(') ? new Set() : undefined
+    let val = inherited ? value : computed(value, vars, options, used)
     if (!val) continue
-    if (key === 'position' && val.toLowerCase() === 'fixed') val = 'absolute'
+    if (key === 'background' || key === 'backgroundImage') {
+      delete result.background
+      const local = localBackground(val, file)
+      if (local && (key === 'background' || !local.rest)) {
+        result.background = local.background
+        delete style.backgroundImage
+        val = local.rest
+        if (key === 'background') delete style.background
+        if (!val) continue
+      }
+    }
+    // 카드 경계 안에서 고정할 수 있는 렌더러에만 원래 위치 방식을 알린다.
+    const fixed = key === 'position' && val.toLowerCase() === 'fixed'
+    if (fixed) val = 'absolute'
     if (!isSafeStyle(key, val)) continue
+    if (fixed) result.frameFixed = true
+    else if (key === 'position') delete result.frameFixed
     // 단축 속성 뒤에 다시 지정된 개별 속성이 인라인에서도 마지막에 적용되도록 한다.
     delete style[key]
     style[key] = val
+    if (used?.size) references.set(key, used)
+    else if (!inherited) references.delete(key)
   }
-  return style
+  return result
 }
 
-function generated(decls, inherited, options) {
+function generated(decls, inherited, options, tokens) {
   const content = decls.findLast((d) => d.key === 'content')
   if (!content) return
   const vars = new Map(inherited)
   for (const { key, value } of decls) if (key.startsWith('--')) vars.set(key, value)
-  const literal = computed(content.value, vars, options)?.match(
+  const used = new Set()
+  const literal = computed(content.value, vars, options, used)?.match(
     /^(["'])([^"'\\<>{}\x00-\x1f]{0,240})\1$/,
   )
   if (!literal) return
-  const style = inline(decls, vars, options)
-  return literal[2] ? { style, text: literal[2] } : { style }
+  const references = new Map()
+  const result = inline(decls, vars, options, references)
+  for (const name of used) tokens.add(name)
+  for (const group of references.values()) for (const name of group) tokens.add(name)
+  if (literal[2]) result.text = literal[2]
+  return result
 }
+
+const inheritedText = new Set([
+  'color',
+  'font',
+  'fontFamily',
+  'fontSize',
+  'fontStyle',
+  'fontWeight',
+  'letterSpacing',
+  'lineHeight',
+  'textAlign',
+  'textTransform',
+  'whiteSpace',
+  'wordBreak',
+  'wordSpacing',
+])
 
 /**
  * 전달된 스타일시트에서 보드 크기와 테마에 맞는 정적 규칙만 수집한다.
- * 반환 함수는 JSX 클래스, 태그, 바깥쪽부터 나열한 조상 클래스 및 상태를 기준으로
- * 우선순위를 적용하고 보드에 허용된 인라인 스타일만 반환한다.
+ * 반환 함수는 대상의 클래스·태그·상태·dataAttrs와 바깥쪽부터 짝지은 ancestors와
+ * ancestorAttrs를 대조한다. 적용한 변수 이름은 tokens에, 검증할 로컬 배경은
+ * background에 분리하고 원본의 고정 위치는 frameFixed로 표시한다.
  */
 export function createSheet(sources, options = {}) {
   const rules = []
   const roots = []
   let tailwind = options.tailwind
   const cache = new Map()
-  const theme = options.dark ? 'dark' : 'light'
-  function collect(nodes, parents = [], depth = 0) {
+  const theme = options.theme ?? (options.dark ? 'dark' : 'light')
+  function collect(nodes, file, parents = [], depth = 0) {
     if (depth > 24) return
     // 중첩 규칙 앞뒤의 선언을 분리해야 같은 우선순위의 뒤쪽 값이 유지된다.
     const selectors = parents.map((raw) => selector(raw, theme)).filter(Boolean)
     let pending = []
     function flush() {
       if (!pending.length) return
-      const decls = declarations(pending)
+      const decls = declarations(pending, file)
       for (const rule of selectors) {
         if (rule.root) roots.push(...decls)
         else rules.push({ ...rule, decls })
@@ -284,7 +360,7 @@ export function createSheet(sources, options = {}) {
         tailwind = true
       if (node.type === 'atrule' && node.nodes) {
         if (node.name === 'layer' || (node.name === 'media' && media(node.params, options)))
-          collect(node.nodes, parents, depth + 1)
+          collect(node.nodes, file, parents, depth + 1)
         if (node.name === 'theme') roots.push(...declarations(node.nodes))
       }
       if (node.type !== 'rule') continue
@@ -298,11 +374,11 @@ export function createSheet(sources, options = {}) {
             children.map((s) => (s.includes('&') ? s.replaceAll('&', () => p) : p + ' ' + s)),
           )
         : children
-      if (nested.every((s) => s.length <= 512)) collect(node.nodes, nested, depth + 1)
+      if (nested.every((s) => s.length <= 512)) collect(node.nodes, file, nested, depth + 1)
     }
     flush()
   }
-  for (const { text, file } of sources) collect(parse(text, file))
+  for (const { text, file } of sources) collect(parse(text, file), file)
   rules.sort((a, b) => a.weight - b.weight)
   const priority = (a, b) => a.important - b.important
   const globals = new Map(
@@ -313,32 +389,57 @@ export function createSheet(sources, options = {}) {
   )
   if (tailwind) {
     for (const node of parse(defaultTheme).filter((n) => n.name === 'theme'))
-      for (const { key, value } of declarations(node.nodes))
-        if (!globals.has(key)) globals.set(key, value)
+      for (const { key, value } of declarations(node.nodes)) if (!globals.has(key)) globals.set(key, value)
   }
-  const scopes = rules.filter((r) => !r.pseudo && r.decls.some((d) => d.key.startsWith('--')))
-  return (classes = '', { tag, ancestors = [], active = false, disabled = false } = {}) => {
+  const scopes = rules.filter(
+    (r) => !r.pseudo && r.decls.some((d) => d.key.startsWith('--') || inheritedText.has(d.key)),
+  )
+  return (
+    classes = '',
+    {
+      tag,
+      ancestors = [],
+      dataAttrs,
+      ancestorAttrs = [],
+      active = false,
+      disabled = false,
+      iconTokens = [],
+      nested = false,
+    } = {},
+  ) => {
     const nodes = []
     const vars = new Map(globals)
+    const references = new Map()
+    const inherited = new Map()
+    // 상위 요소의 글자색·글꼴은 해당 위치에서 계산한다. 하위 요소의 변수 재정의로
+    // 이미 결정된 상속값을 다시 치환하거나 여백과 배치 속성을 복사하지 않는다.
+    function inherit(decls) {
+      // 실제 부모가 같은 스타일시트를 적용할 때는 DOM 상속을 사용한다.
+      if (nested) return
+      const text = decls.filter((d) => inheritedText.has(d.key))
+      if (!text.length) return
+      const { style } = inline(text, vars, options, references)
+      for (const [key, value] of Object.entries(style)) inherited.set(key, { key, value, inherited: true })
+    }
+    inherit(roots)
     function cascade(matching) {
       const decls = matching.flatMap((r) => r.decls).sort(priority)
       for (const { key, value, initial } of decls)
         if (key.startsWith('--') && !(initial && vars.has(key))) vars.set(key, value)
       return decls
     }
-    for (const s of ancestors) {
-      nodes.push({ classes: new Set(words(s)) })
-      cascade(scopes.filter((r) => r.matches(nodes)))
+    for (const [index, s] of ancestors.entries()) {
+      nodes.push({ classes: new Set(words(s)), attrs: ancestorAttrs[index] })
+      inherit(cascade(scopes.filter((r) => r.matches(nodes))))
     }
-    nodes.push({ tag, classes: new Set(words(classes)), active, disabled })
+    nodes.push({ tag, classes: new Set(words(classes)), active, disabled, attrs: dataAttrs })
     const matching = rules.filter((r) => r.matches(nodes))
     const base = []
     if (tailwind) {
       const candidates = orderedUtilities(nodes.at(-1).classes, globals)
       for (const candidate of candidates) {
         const variants = candidate.split(':')
-        if ((!active && variants.includes('active')) || (!disabled && variants.includes('disabled')))
-          continue
+        if ((!active && variants.includes('active')) || (!disabled && variants.includes('disabled'))) continue
         const token = variants.filter((part) => part !== 'active' && part !== 'disabled').join(':')
         if (!cache.has(token)) cache.set(token, utility(token, options))
         base.push(...cache.get(token))
@@ -349,15 +450,22 @@ export function createSheet(sources, options = {}) {
       matching.sort((a, b) => a.weight - b.weight)
     }
     const decls = cascade(matching.filter((r) => !r.pseudo))
-    const result = { style: inline(decls, vars, options) }
+    const result = inline([...inherited.values(), ...decls], vars, options, references)
+    const tokens = new Set()
+    for (const group of references.values()) for (const name of group) tokens.add(name)
     for (const pseudo of ['before', 'after']) {
       const pseudoDecls = matching
         .filter((r) => r.pseudo === pseudo)
         .flatMap((r) => r.decls)
         .sort(priority)
-      const element = generated(pseudoDecls, vars, options)
+      const element = generated(pseudoDecls, vars, options, tokens)
       if (element) result[pseudo] = element
     }
+    for (const key of iconTokens) {
+      const value = computed('var(' + key + ')', vars, options, tokens)
+      if (value && isSafeStyle('color', value)) (result.paint ??= {})[key] = value
+    }
+    if (tokens.size) result.tokens = [...tokens]
     return result
   }
 }

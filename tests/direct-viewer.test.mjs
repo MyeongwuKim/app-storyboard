@@ -94,7 +94,7 @@ function documentFixture(routeOnly = false, artwork = false) {
       ...ref, id: "art", name: "Mark",
       vector: {
         viewBox: "0 0 24 24", attrs: { stroke: "currentColor" },
-        children: [{ tag: "rect", attrs: { width: "20", height: "20", x: "2", y: "2" } }],
+        children: [{ tag: "rect", attrs: { width: "20", height: "20", x: "2", y: "2", "clip-path": 'path("M0 0H24V24H0Z")' } }],
       },
     }] : [],
     dependencies: [],
@@ -115,6 +115,10 @@ test("offline SVG retains its source paint, card-local size and parent action", 
   assert.equal(await icon.getAttribute("stroke-width"), "1.75");
   assert.deepEqual(await icon.evaluate(el => [getComputedStyle(el).width, getComputedStyle(el).stroke]), ["22px", "rgb(18, 52, 86)"]);
   assert.notEqual(await page.locator("#menu svg").evaluate(el => getComputedStyle(el).color), "rgb(18, 52, 86)");
+  const clip = await icon.locator("clipPath").getAttribute("id", { timeout: 1000 });
+  assert.match(clip, /^board-clip-\d+$/);
+  assert.equal(await icon.locator("clipPath path").getAttribute("d"), "M0 0H24V24H0Z");
+  assert.equal(await icon.locator("rect").getAttribute("clip-path"), "url(#" + clip + ")");
   await icon.locator("rect").click();
   assert.equal(await page.locator(".chosen").getAttribute("data-id"), "sheet");
   assert.deepEqual(external, []);

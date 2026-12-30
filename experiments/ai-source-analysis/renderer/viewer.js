@@ -360,6 +360,7 @@ function activate(e, state, el) {
 }
 
 // 검증된 SVG 도형만 새 DOM으로 만든다. 원본 마크업이나 앱 이벤트를 삽입하지 않는다.
+let clipSequence = 0
 function iconNode(parent, e, asset) {
   const node = asset.vector,
     v = e.visual || {}
@@ -375,7 +376,16 @@ function iconNode(parent, e, asset) {
   if (v.fill) el.setAttribute('fill', v.fill)
   function paint(root, items) {
     for (const item of items) {
-      const child = svg(root, item.tag, item.attrs)
+      let attrs = item.attrs
+      if (attrs['clip-path']) {
+        // CSS path()의 기준 상자는 SVG userSpaceOnUse와 다르다. 검증한 도형만
+        // 복사하고 원본 문서의 URL이나 ID는 사용하지 않는다.
+        const id = 'board-clip-' + ++clipSequence
+        const clip = svg(el, 'clipPath', { id, clipPathUnits: 'userSpaceOnUse' })
+        svg(clip, 'path', { d: attrs['clip-path'].slice(6, -2) })
+        attrs = { ...attrs, 'clip-path': 'url(#' + id + ')' }
+      }
+      const child = svg(root, item.tag, attrs)
       if (item.children) paint(child, item.children)
     }
   }
@@ -383,15 +393,53 @@ function iconNode(parent, e, asset) {
   return el
 }
 const fonts = new Map()
+// 문서 전역에는 원본 이름을 등록하지 않는다. 같은 글꼴의 굵기와 유니코드 범위만 공유한다.
+const families = new Map()
+function bindFaces(el, refs) {
+  const names = new Map()
+  for (const face of data.design?.fonts || []) {
+    if (!refs.includes(face.assetRef)) continue
+    const key = face.family.toLowerCase()
+    if (!families.has(key)) families.set(key, 'BoardLocal' + families.size)
+    const family = families.get(key)
+    names.set(key, family)
+    if (fonts.has(face)) continue
+    const local = new FontFace(family, 'url("' + get(face.assetRef).data + '")', {
+      weight: face.weight,
+      style: face.style,
+      ...(face.range ? { unicodeRange: face.range } : {}),
+    })
+    fonts.set(face, family)
+    document.fonts.add(local)
+    local.load().then(schedule, () => notify('포함된 글꼴을 로드할 수 없습니다.'))
+  }
+  const original = el.style.fontFamily
+  if (original)
+    el.style.fontFamily = original
+      .split(',')
+      .map(
+        (part) =>
+          names.get(
+            part
+              .trim()
+              .replace(/^["']|["']$/g, '')
+              .toLowerCase(),
+          ) || part,
+      )
+      .join(', ')
+}
 function decorate(el, pseudo, first) {
   if (!pseudo) return
   const node = add(el, 'span', pseudo.text)
   node.setAttribute('aria-hidden', 'true')
   Object.assign(node.style, pseudo.style, { pointerEvents: 'none' })
+  if (pseudo.backgroundRef) node.style.backgroundImage = 'url("' + get(pseudo.backgroundRef).data + '")'
+  if (pseudo.frameFixed) node.style.position = 'fixed'
   if (first) el.prepend(node)
 }
 function design(el, e) {
   if (e.computed?.style) Object.assign(el.style, e.computed.style)
+  if (e.computed?.frameFixed) el.style.position = 'fixed'
   if (e.backgroundRef) el.style.backgroundImage = 'url("' + get(e.backgroundRef).data + '")'
   if (e.fontRef) {
     const resource = get(e.fontRef)
@@ -427,6 +475,10 @@ function mount(parent, id, state, slot, row = {}) {
     for (const s of e.styleRefs || []) Object.assign(el.style, get(s).css)
     design(el, e)
     if (e.style) Object.assign(el.style, e.style)
+    // 한 축만 지정한 삽화는 viewBox의 종횡비를 사용한다.
+    if (vector && el.style.width && !el.style.height) el.removeAttribute('height')
+    if (vector && el.style.height && !el.style.width) el.removeAttribute('width')
+    if (e.computed?.fontRefs?.length && !e.fontRef) bindFaces(el, e.computed.fontRefs)
     for (const [k, v] of Object.entries(e.attrs || {})) el.setAttribute(k, bind(v))
     if (!vector && e.tag === 'img' && e.assetRef) el.src = get(e.assetRef).data
     if (e.tag === 'button') el.type = 'button'
@@ -446,6 +498,7 @@ function mount(parent, id, state, slot, row = {}) {
 }
 function renderScreen(parent, s, state) {
   const root = add(parent, 'div', undefined, 'mount')
+  if (data.design) root.style.contain = 'layout paint style'
   root.style.width = project.width + 'px'
   root.style.height = project.height + 'px'
   if (s.layoutRef) mount(root, get(s.layoutRef).rootRef, state, state.rootRef)

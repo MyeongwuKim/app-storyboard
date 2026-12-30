@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { runCodex } from "./direct-codex.js";
 
 interface Report {
-  hit: boolean; draftHit: boolean; htmlCurrent: boolean; boardHash: string | null; htmlHash: string | null;
+  hit: boolean; draftHit: boolean; designOnly?: boolean; htmlCurrent: boolean; boardHash: string | null; htmlHash: string | null;
   pages: { routeRef: string; stage: string; issues?: string[] }[];
   stale: string[]; reuse: string[]; removed: string[]; orphanActions: string[];
 }
@@ -246,10 +246,11 @@ export async function directCommand(args: string[], cwd: string) {
   let report = inspect(work, session);
   const automatic = !v.prepare && !v.status && !v.verify && !v.assemble && v.export === undefined;
   const deadline = Date.now() + 30 * 60_000;
-  const cold = automatic && !report.draftHit;
+  const refresh = !!report.designOnly && !v.status && !v.prepare;
+  const cold = automatic && !report.draftHit && !refresh;
   let incomplete: string | undefined;
   const restore = report.draftHit && !report.htmlCurrent && !v.status && !v.prepare;
-  if (cold || v.verify || v.assemble || restore) {
+  if (cold || v.verify || v.assemble || restore || refresh) {
     const lock = join(store, "writer.lock");
     try {
       writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 });
@@ -261,7 +262,7 @@ export async function directCommand(args: string[], cwd: string) {
       if ((existsSync(pointer) ? readFileSync(pointer, "utf8") : "") !== selected)
         throw Error("Cache changed. Check --status before continuing.");
       if (cold) work = await analyze(store, work, runner, session, report, deadline);
-      if (v.assemble || restore) session.finish(work);
+      if (v.assemble || restore || refresh) session.finish(work);
       if (cold || v.verify) {
         const receipt = join(work, "completed.json");
         if (existsSync(receipt)) renameSync(receipt, join(work, "previous-" + randomUUID() + ".json"));

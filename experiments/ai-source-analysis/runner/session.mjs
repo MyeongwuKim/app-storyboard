@@ -61,8 +61,17 @@ function collect(work) {
     for (const key of groups) board[key].push(...(u[key] || []))
     for (const s of u.sources || []) refs.set(s.id, s)
   }
-  // 보드와 단위가 같은 엘리먼트를 공유하므로 실제 사용 자산의 지문도 기존 단위 키에 포함된다.
-  prepareVisuals(session.root,board)
+  // 프로그램이 만든 스타일과 바이너리가 원본 분석 단위의 지문을 바꾸지 않도록 조립 전에 기록한다.
+  const declarations = new Map([...ids].map(([id, u]) => [id, digest(u)]))
+  prepareVisuals(session.root, board)
+  const visualFiles = new Set(
+    (board.design?.resources || []).flatMap((r) =>
+      r.status === 'loaded'
+        ? [r.file, ...(r.dependencies || []).map((d) => d.file)].filter((f) => /\.(?:s?css|svg)$/i.test(f))
+        : [],
+    ),
+  )
+  const designKey = digest([board.design, board.elements.filter((e) => e.visual).map((e) => e.computed)])
   function fileKey(f) {
     if (!inputs.has(f)) {
       try {
@@ -89,7 +98,28 @@ function collect(work) {
         }
     const names = [...files].sort()
     const deps = u.dependsOn.map((d) => key(d).key)
-    const hashes = names.map((n) => fileKey(n).hash)
+    // 같은 시트를 수동 스타일, 상태 설명 등의 근거로 인용한 경우에는 재검토가 필요하다.
+    const automatic = new Set()
+    const manual = new Set()
+    for (const group of groups)
+      for (const row of u[group] || [])
+        for (const ref of row.sourceRefs || []) {
+          const file = refs.get(ref)?.file
+          if (
+            group === 'elements' &&
+            ((row.visual?.sheets?.includes(ref) &&
+              !Object.keys(row.style || {}).length &&
+              !row.styleRefs?.length) ||
+              (row.visual?.sourceRef === ref &&
+                (row.visual.icon || row.visual.font || row.visual.background)))
+          )
+            automatic.add(file)
+          else manual.add(file)
+        }
+    const hashes = names.map((n) => {
+      const input = fileKey(n)
+      return visualFiles.has(n) && automatic.has(n) && !manual.has(n) && input.hash ? 'design' : input.hash
+    })
     const listing = u.project ? digest(list(session.root)) : null
     const fingerprint = digest([
       contract,
@@ -97,7 +127,7 @@ function collect(work) {
       session.mode,
       session.settings || {},
       listing,
-      u,
+      declarations.get(id),
       names,
       hashes,
       deps,
@@ -123,13 +153,15 @@ function collect(work) {
   }
   const removed = Object.keys(cache?.keys || {}).filter((id) => !ids.has(id))
   const saved = path.join(work, 'storyboard.json')
-  const draftHit =
+  const sourceHit =
     !!cache &&
     stale.length === 0 &&
     !removed.length &&
     fs.existsSync(saved) &&
     hash(fs.readFileSync(saved)) === cache.hash &&
     json(saved).metadata.revision === session.revision
+  const designOnly = sourceHit && cache.designKey !== designKey
+  const draftHit = sourceHit && !designOnly
   // 인증은 분석 입력과 HTML이 모두 유지되는 동안에만 유효하다.
   const receipt = optional(path.join(work, 'completed.json'), null)
   const artifact = draftHit ? validate(json(saved)) : null
@@ -159,6 +191,7 @@ function collect(work) {
     cache,
     units,
     saved,
+    designKey,
     report: {
       reuse,
       stale,
@@ -167,6 +200,7 @@ function collect(work) {
       invalidCheckpoints,
       hit,
       draftHit,
+      designOnly,
       boardHash: draftHit ? cache.hash : null,
       htmlHash,
       htmlCurrent,
@@ -212,7 +246,7 @@ function usage(work, session, inputs, sources) {
       if (!seen?.has(n)) throw Error('Unread citation ' + source.id + ' ' + source.file + ' line ' + n)
     }
   }
-  const current = calls.slice(session.previousReads ?? 0)
+  const current = calls.slice(session.previousReads ?? 0).filter((c) => c.op !== 'design-refresh')
   const recent = current.flatMap((r) => r.visited)
   return {
     sessions: session.sessions ?? 1,
@@ -229,7 +263,7 @@ function usage(work, session, inputs, sources) {
 }
 // 초안은 부분 재사용할 수 있지만 원본 대조와 브라우저 검증을 통과해야 완료된다.
 export function finish(work) {
-  const { board, inputs, session, units, report, cache, saved } = collect(work)
+  const { board, inputs, session, units, report, cache, saved, designKey } = collect(work)
   const html = path.join(work, 'storyboard.html')
   if (report.draftHit) {
     const savedBoard = validate(json(saved))
@@ -264,13 +298,41 @@ export function finish(work) {
     units,
     sourceHashes,
     componentHashes,
-    usage: usage(work, session, inputs, board.sources),
+    // 디자인만 갱신하면 기존 분석의 사용량을 보존한다. 새 소스 조회로 기록하지 않는다.
+    usage: report.designOnly
+      ? validate(json(saved)).metadata.usage
+      : usage(work, session, inputs, board.sources),
     progress: progress(board),
   }
   const result = validate({ schemaVersion: '1.1', metadata, ...board })
+  const markup = render(result)
+  if (report.designOnly) {
+    // 자동 수집으로 다시 읽은 디자인 파일의 근거만 별도 기록한다. 후속 JSX 변경 시
+    // 기존 분석자가 읽은 소스와 이 기록을 구분하고 AI 조회량에서는 제외한다.
+    const previous = json(saved).metadata.sourceHashes
+    const visited = []
+    for (const [file, meta] of inputs) {
+      if (previous[file] === meta.hash) continue
+      const lines = board.sources
+        .filter((s) => s.file === file)
+        .flatMap((s) => Array.from({ length: (s.end ?? s.line) - s.line + 1 }, (_, i) => s.line + i))
+      visited.push({ file, hash: meta.hash, lines, bytes: fs.statSync(resolveFile(session.root, file)).size })
+    }
+    if (visited.length)
+      fs.appendFileSync(
+        path.join(work, 'reads.ndjson'),
+        JSON.stringify({ at: new Date(), op: 'design-refresh', visited, bytes: 0 }) + '\n',
+      )
+    const backup = fs.mkdtempSync(path.join(work, 'design-history-'))
+    for (const file of ['draft.json', 'storyboard.json', 'storyboard.html', 'completed.json']) {
+      const src = path.join(work, file)
+      if (fs.existsSync(src) && fs.lstatSync(src).isFile()) fs.copyFileSync(src, path.join(backup, file))
+    }
+  }
   write(saved, result)
-  writeArtifact(html, render(result))
+  writeArtifact(html, markup)
   write(path.join(work, 'draft.json'), {
+    designKey,
     keys: Object.fromEntries(units.map((u) => [u.id, u.key])),
     hash: hash(fs.readFileSync(saved)),
   })

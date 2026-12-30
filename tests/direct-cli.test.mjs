@@ -66,19 +66,21 @@ test("a cold direct run needs Codex and never marks an unavailable provider as a
 
 test("a session draft reopens and exports offline but cannot be exported after an input edit", async t => {
   const { root, project, run } = await fixture(t, { APP_STORYBOARD_MAX_AI_CALLS: "0" });
+  await writeFile(join(project, "theme.css"), ".button { color: red }");
   const { runner, work } = await run("--prepare");
-  await exec(process.execPath, [join(runner, "files.mjs"), work, "read", "App.jsx"]);
+  await exec(process.execPath, [join(runner, "files.mjs"), work, "read", "App.jsx", "theme.css"]);
   const ref = { sourceRefs: ["src"] };
   const unit = {
     id: "page", files: [], dependsOn: [],
     project: { id: "example", name: "Test", stack: ["React"], width: 390, height: 844, notes: "Test" },
-    sources: [{ id: "src", file: "App.jsx", line: 1 }],
+    sources: [{ id: "src", file: "App.jsx", line: 1 }, { id: "css", file: "theme.css", line: 1 }],
     routes: [{ ...ref, id: "route", path: "/", componentRef: "app" }],
     components: [{ ...ref, id: "app", name: "App" }],
     screens: [{ ...ref, id: "home", routeRef: "route", componentRef: "app", name: "Home",
       defaultStateRef: "start", states: ["start"], status: "partial", reason: "No handler" }],
     states: [{ ...ref, id: "start", name: "Home", screenRef: "home", rootRef: "btn", status: "partial", reason: "No handler" }],
-    elements: [{ ...ref, id: "btn", tag: "button", text: "Back" }]
+    elements: [{ sourceRefs: ["src", "css"], id: "btn", tag: "button", text: "Back",
+      visual: { sheets: ["css"], classes: "button" } }]
   };
   await writeFile(join(work, "units/page.json"), JSON.stringify(unit));
   const draft = await run("--assemble");
@@ -89,6 +91,13 @@ test("a session draft reopens and exports offline but cannot be exported after a
   await run("--export", out);
   assert.deepEqual(await readFile(out), await readFile(draft.html));
   await assert.rejects(run("--export", out), /EEXIST/);
+  await writeFile(join(project, "theme.css"), ".button { color: blue }");
+  assert.equal((await run("--status")).designOnly, true);
+  const refresh = await run();
+  assert.notEqual(refresh.boardHash, draft.boardHash);
+  assert.equal(refresh.hit, false);
+  assert.equal(JSON.parse(await readFile(refresh.board, "utf8")).elements[0].computed.style.color, "blue");
+  assert.equal((await run()).boardHash, refresh.boardHash);
   await writeFile(join(project, "App.jsx"), "export const App = () => null");
   assert.deepEqual((await run("--status")).stale, ["page"]);
   await assert.rejects(run("--export", join(root, "changed.html")), /draft/i);

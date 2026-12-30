@@ -107,3 +107,202 @@ test('raster and font references require exact, non-comment declarations and fol
   prepareVisuals(root, b)
   assert.equal(b.elements[0].assetRef, undefined)
 })
+
+test('cited JSX imports resolve module classes, nested CSS, tokens, font and background without executing the app', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'design-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(root, 'assets'))
+  fs.writeFileSync(
+    path.join(root, 'Card.tsx'),
+    `import styles from './card.module.css';throw Error('do not execute')`,
+  )
+  fs.writeFileSync(
+    path.join(root, 'card.module.css'),
+    `@import "./tokens.css";.title[data-selected="yes"]{color:var(--ink);font-family:"Sample";background-image:url('./assets/art.png')}`,
+  )
+  fs.writeFileSync(
+    path.join(root, 'tokens.css'),
+    `:root{--ink:#123456}@font-face{font-family:Sample;src:url(./assets/type.woff2)}`,
+  )
+  fs.writeFileSync(path.join(root, 'assets/art.png'), Buffer.from('89504e470d0a1a0a', 'hex'))
+  fs.writeFileSync(path.join(root, 'assets/type.woff2'), 'wOF2')
+  const e = {
+    id: 'title',
+    tag: 'span',
+    sourceRefs: ['card'],
+    visual: { sourceRef: 'card', classes: 'styles.title', dataAttrs: { 'data-selected': 'yes' } },
+  }
+  const b = {
+    project: { width: 390, height: 844 },
+    sources: [{ id: 'card', file: 'Card.tsx' }],
+    elements: [e],
+    assets: [],
+  }
+  prepareVisuals(root, b)
+  assert.equal(e.computed.style.color, '#123456')
+  assert.equal(e.computed.classes, 'title')
+  assert.ok(e.backgroundRef)
+  assert.equal(b.design.fonts.length, 1)
+  assert.equal(b.assets.length, 2)
+  assert.ok(
+    b.design.resources.some((r) => r.file === 'tokens.css' && r.importer === 'card.module.css' && r.hash),
+  )
+  assert.ok(e.computed.tokens.includes('--ink'))
+  fs.writeFileSync(
+    path.join(root, 'tokens.css'),
+    `@import "https://invalid.example/unsafe.css";:root{--ink:#222}`,
+  )
+  prepareVisuals(root, b)
+  assert.ok(b.design.resources.some((r) => r.status === 'failed' && r.reason))
+  assert.equal(JSON.stringify(b.design).includes('invalid.example'), false)
+  assert.equal(b.assets.length, 1)
+  assert.equal(e.computed.style.color, '#222')
+})
+
+test('entry imports local packages once, use exported CSS and confine referenced fonts', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'css-package-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dir = path.join(root, 'node_modules', '@local', 'kit')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(
+    path.join(root, 'entry.tsx'),
+    "import '@local/kit/theme.css';import './base.css';createRoot(node)",
+  )
+  fs.writeFileSync(path.join(root, 'base.css'), '.button{font-family:Sample}')
+  fs.writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({ exports: { './theme.css': './pack.css' } }),
+  )
+  fs.writeFileSync(
+    path.join(dir, 'pack.css'),
+    '@font-face{font-family:Sample;src:url(font.woff2)}.button{border-radius:11px}',
+  )
+  fs.writeFileSync(path.join(dir, 'font.woff2'), 'wOF2')
+  const board = {
+    assets: [],
+    sources: [
+      { id: 'entry', file: 'entry.tsx' },
+      { id: 'base', file: 'base.css' },
+    ],
+    elements: [
+      { id: 'el', tag: 'button', sourceRefs: ['base'], visual: { classes: 'button', sheets: ['base'] } },
+    ],
+  }
+  prepareVisuals(root, board)
+  assert.equal(board.design.fonts.length, 1)
+  assert.equal(board.elements[0].computed.style.borderRadius, '11px')
+  fs.unlinkSync(path.join(dir, 'font.woff2'))
+  fs.symlinkSync(path.join(root, 'private.woff2'), path.join(dir, 'font.woff2'))
+  fs.writeFileSync(path.join(root, 'private.woff2'), 'wOF2')
+  prepareVisuals(root, board)
+  assert.equal(board.design.fonts.length, 0)
+  assert.equal(board.assets.length, 0)
+  assert.match(board.elements[0].computed.issue, /font/)
+})
+
+test('automatic resources exclude user files and report failed subsets once per host', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'private-assets-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(root, 'public/users'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'public/users/42.png'), Buffer.from('89504e470d0a1a0a', 'hex'))
+  fs.writeFileSync(
+    path.join(root, 'base.css'),
+    '.person{background:url(/users/42.png);font-family:Sample}' +
+      '@font-face{font-family:Sample;src:url(missing.woff2)}'.repeat(120),
+  )
+  const board = {
+    sources: [{ id: 'base', file: 'base.css' }],
+    assets: [],
+    elements: [
+      { id: 'el', tag: 'button', sourceRefs: ['base'], visual: { classes: 'person', sheets: ['base'] } },
+    ],
+  }
+  prepareVisuals(root, board)
+  assert.equal(board.assets.length, 0)
+  assert.equal(board.elements[0].computed.issue, 'background 미확인 · font 미확인')
+})
+
+test('nested text inherits the rendered parent size instead of the root fallback; SCSS backgrounds use quoted local paths', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nested-text-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(root, 'assets'))
+  fs.writeFileSync(path.join(root, 'assets/hero image.png'), Buffer.from('89504e470d0a1a0a', 'hex'))
+  fs.writeFileSync(
+    path.join(root, 'base.scss'),
+    `$size: 16px;:root{font-size:#{$size}}.header{background:url("assets/hero image.png")}`,
+  )
+  const board = {
+    sources: [{ id: 'base', file: 'base.scss' }],
+    assets: [],
+    elements: [
+      {
+        id: 'el',
+        tag: 'div',
+        sourceRefs: ['base'],
+        children: ['txt'],
+        style: { fontSize: '48px' },
+        visual: { classes: 'header', sheets: ['base'] },
+      },
+      { id: 'txt', tag: 'span', sourceRefs: ['base'], visual: { sheets: ['base'] } },
+    ],
+  }
+  prepareVisuals(root, board)
+  assert.equal(board.elements[0].computed.style.fontSize, '16px')
+  assert.ok(board.elements[0].backgroundRef)
+  assert.equal(board.elements[1].computed.style.fontSize, undefined)
+})
+
+test('a referenced TS project resolves a fragment logo and turns its same-instance clip into checked geometry', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fragment-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.writeFileSync(
+    path.join(root, 'tsconfig.json'),
+    JSON.stringify({ references: [{ path: './tsconfig.ui.json' }] }),
+  )
+  fs.writeFileSync(
+    path.join(root, 'tsconfig.ui.json'),
+    JSON.stringify({ compilerOptions: { paths: { '@/*': ['./ui/*'] } } }),
+  )
+  fs.mkdirSync(path.join(root, 'ui'))
+  const snippet =
+    "import {useId} from 'react'; export default function Mark(){const cut=useId(); return <><clipPath id={cut}><path d='M0 0H10V10Z'/></clipPath><circle clipPath={`url(#${cut})`} cx='3' cy='3' r='2'/></>}"
+  const target = path.join(root, 'ui/Mark.tsx')
+  fs.writeFileSync(target, snippet)
+  fs.writeFileSync(
+    path.join(root, 'App.tsx'),
+    "import Logo from '@/Mark'; const card=<svg viewBox='0 0 12 12'><Logo/></svg>",
+  )
+  const board = {
+    elements: [{ id: 'logo', tag: 'img', sourceRefs: ['host'], visual: { icon: 'svg@1' } }],
+    assets: [],
+    sources: [{ file: 'App.tsx', id: 'host' }],
+  }
+  prepareVisuals(root, board)
+  assert.equal(board.assets[0].vector.children[0].attrs['clip-path'], 'path("M0 0H10V10Z")')
+  fs.writeFileSync(target, snippet.replace('M0 0H10V10Z', 'url(https://example.org)'))
+  prepareVisuals(root, board)
+  assert.equal(board.assets.length, 0)
+})
+
+test('a package stylesheet cannot traverse into a nested dependency', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nested-package-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dir = path.join(root, 'node_modules', 'ui')
+  fs.mkdirSync(path.join(dir, 'node_modules/hidden'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'App.tsx'), "import 'ui/kit.css'")
+  fs.writeFileSync(path.join(dir, 'package.json'), '{}')
+  fs.writeFileSync(
+    path.join(dir, 'kit.css'),
+    "@import './base.css';@import './node_modules/hidden/extra.css';",
+  )
+  fs.writeFileSync(path.join(dir, 'base.css'), '.btn{color:red}')
+  fs.writeFileSync(path.join(dir, 'node_modules/hidden/extra.css'), '.btn{color:green}')
+  const board = {
+    elements: [{ id: 'btn', tag: 'button', sourceRefs: ['src'], visual: { classes: 'btn' } }],
+    assets: [],
+    sources: [{ file: 'App.tsx', id: 'src' }],
+  }
+  prepareVisuals(root, board)
+  assert.equal(board.elements[0].computed.style.color, 'red')
+  assert.ok(board.design.resources.some((r) => r.reason === 'Invalid package CSS'))
+})

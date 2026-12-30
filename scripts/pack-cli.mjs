@@ -19,7 +19,7 @@ async function copyDirectRuntime() {
   const target = join(stage, "dist/direct");
   const files = [
     "runner/files.mjs", "runner/safe.mjs", "runner/session.mjs", "runner/quality.mjs", "runner/check.mjs",
-    "runner/visual.mjs", "runner/vectors.mjs", "runner/sheets.mjs",
+    "runner/visual.mjs", "runner/design-sources.mjs", "runner/vectors.mjs", "runner/sheets.mjs",
     "renderer/viewer.js", "renderer/render.mjs", "renderer/board.css",
     "renderer/graph.js", "renderer/labels.js", "renderer/camera.js",
     "schemas/storyboard.schema.json",
