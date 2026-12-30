@@ -106,7 +106,7 @@ export function render(input) {
   const app = ['graph.js', 'labels.js', 'camera.js', 'viewer.js'].map(read).join('\n;\n')
   const signature = createHash('sha256').update(app).digest('base64')
   return `<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; connect-src 'none'; form-action 'none'; script-src 'sha256-${signature}'; style-src 'unsafe-inline'; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; connect-src 'none'; form-action 'none'; script-src 'sha256-${signature}'; style-src 'unsafe-inline'; font-src data:; img-src data:">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Source storyboard</title>
 <style>${read('board.css')}</style></head>
 <body>

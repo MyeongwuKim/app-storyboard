@@ -141,9 +141,41 @@
       },
       "additionalProperties": false
     },
+    "Visual": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "sourceRef": {"type":"string","minLength":1,"maxLength":1200},
+        "visibleWhen": {"type":"object","additionalProperties":false,"required":["field","equals"],"properties":{"field":{"type":"string","pattern":"^[a-zA-Z0-9_.-]+$"},"equals":{"type":["string","number","boolean"]}}},
+        "icon": {"type":"string","minLength":1,"maxLength":1200},
+        "image": {"type":"string","minLength":1,"maxLength":1200},
+        "background": {"type":"string","minLength":1,"maxLength":1200},
+        "font": {"type":"string","minLength":1,"maxLength":1200},
+        "classes": {"type":"string","minLength":1,"maxLength":1200},
+        "stroke": {"type":"string","minLength":1,"maxLength":1200},
+        "fill": {"type":"string","minLength":1,"maxLength":1200},
+        "dark": {"type":"boolean"},
+        "active": {"type":"boolean"},
+        "disabled": {"type":"boolean"},
+        "sheets": {"type":"array","items":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]*$"},"maxItems":24},
+        "ancestors": {"type":"array","items":{"type":"string","minLength":1,"maxLength":1200},"maxItems":24},
+        "strokeWidth": {"type":"number","minimum":0,"maximum":24},
+        "safeArea": {"type":"object","properties":{"top":{"type":"number","minimum":0,"maximum":200},"right":{"type":"number","minimum":0,"maximum":200},"bottom":{"type":"number","minimum":0,"maximum":200},"left":{"type":"number","minimum":0,"maximum":200}},"additionalProperties":false}
+      }
+    },
+    "Computed": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "style": {"type":"object","additionalProperties":{"type":"string","minLength":1}},
+        "before": {"type":"object","additionalProperties":false,"properties":{"style":{"type":"object","additionalProperties":{"type":"string","minLength":1}},"text":{"type":"string","maxLength":256}}},
+        "after": {"type":"object","additionalProperties":false,"properties":{"style":{"type":"object","additionalProperties":{"type":"string","minLength":1}},"text":{"type":"string","maxLength":256}}},
+        "issue": {"type":"string","minLength":1,"maxLength":1200},
+        "digest": {"type":"string","minLength":1,"maxLength":1200}
+      }
+    },
     "Asset": {
       "type": "object",
-      "required": ["id", "sourceRefs", "name", "data"],
+      "required": ["id", "sourceRefs", "name"],
+      "oneOf": [{"properties":{"data":true},"required":["data"]},{"properties":{"vector":true},"required":["vector"]}],
       "properties": {
         "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
         "sourceRefs": {
@@ -153,7 +185,9 @@
           "uniqueItems": true
         },
         "name": {"type": "string", "minLength": 1},
-        "data": {"type": "string", "maxLength": 3000000, "pattern": "^data:image/(png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$"}
+        "vector": {"type":"object","properties":{"viewBox":{"type":"string"},"attrs":{"type":"object"},"children":{"type":"array"}},"required":["viewBox","attrs","children"],"additionalProperties":false},
+        "notice":{"type":"string","maxLength":32000},
+        "data": {"type": "string", "maxLength": 3000000, "pattern": "^data:(image/(png|jpeg|webp)|font/woff2?);base64,[a-zA-Z0-9+/]+={0,2}$"}
       },
       "additionalProperties": false
     },
@@ -181,6 +215,10 @@
         "actionRefs": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"}, "minItems": 0},
         "repeatRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
         "condition": {"type": "string", "minLength": 1},
+        "visual": {"$ref":"#/$defs/Visual"},
+        "computed": {"$ref":"#/$defs/Computed"},
+        "fontRef": {"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]*$"},
+        "backgroundRef": {"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]*$"},
         "assetRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
         "attrs": {
           "type": "object",

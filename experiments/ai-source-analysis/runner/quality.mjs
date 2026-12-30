@@ -36,6 +36,7 @@ export function progress(board) {
         let content = false
         function walk(key, interactive = true, body = true, repeats = []) {
           const el = ids.get(key)
+          if(el.computed?.issue) issues.add(el.id+' '+el.computed.issue)
           if (el.tag === 'slot') return
           const scope = [key, interactive, body, ...repeats].join('/')
           if (seen.has(scope)) return

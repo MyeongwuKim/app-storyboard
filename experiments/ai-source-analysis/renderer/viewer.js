@@ -176,6 +176,19 @@ function info() {
     add(facts, 'b', l.name)
     references(facts, l.sourceRefs)
   }
+  const notices = new Set(data.assets.map((a) => a.notice).filter(Boolean))
+  if (notices.size) {
+    const block = add(facts, 'details')
+    add(block, 'summary', '디자인 리소스 라이선스')
+    for (const notice of notices) add(block, 'div', notice, 'code')
+  }
+  const missing = data.elements.filter((e) => e.computed?.issue)
+  if (missing.length) {
+    const block = add(facts, 'details')
+    add(block, 'summary', '디자인 미확인 ' + missing.length + '건')
+    for (const e of missing)
+      add(block, 'div', [e.id, e.visual?.icon, e.computed.issue].filter(Boolean).join(' · '), 'code')
+  }
   add(facts, 'h4', '전체 경로')
   for (const r of data.routes) routeFact(facts, r)
 }
@@ -346,23 +359,76 @@ function activate(e, state, el) {
   }
 }
 
+// 검증된 SVG 도형만 새 DOM으로 만든다. 원본 마크업이나 앱 이벤트를 삽입하지 않는다.
+function iconNode(parent, e, asset) {
+  const node = asset.vector,
+    v = e.visual || {}
+  const el = svg(parent, 'svg', {
+    ...node.attrs,
+    viewBox: node.viewBox,
+    'aria-hidden': 'true',
+    width: '1em',
+    height: '1em',
+  })
+  if (v.strokeWidth !== undefined) el.setAttribute('stroke-width', String(v.strokeWidth))
+  if (v.stroke) el.setAttribute('stroke', v.stroke)
+  if (v.fill) el.setAttribute('fill', v.fill)
+  function paint(root, items) {
+    for (const item of items) {
+      const child = svg(root, item.tag, item.attrs)
+      if (item.children) paint(child, item.children)
+    }
+  }
+  paint(el, node.children)
+  return el
+}
+const fonts = new Map()
+function decorate(el, pseudo, first) {
+  if (!pseudo) return
+  const node = add(el, 'span', pseudo.text)
+  node.setAttribute('aria-hidden', 'true')
+  Object.assign(node.style, pseudo.style, { pointerEvents: 'none' })
+  if (first) el.prepend(node)
+}
+function design(el, e) {
+  if (e.computed?.style) Object.assign(el.style, e.computed.style)
+  if (e.backgroundRef) el.style.backgroundImage = 'url("' + get(e.backgroundRef).data + '")'
+  if (e.fontRef) {
+    const resource = get(e.fontRef)
+    if (!fonts.has(e.fontRef)) {
+      const family = 'BoardFont' + fonts.size
+      const face = new FontFace(family, 'url("' + resource.data + '")')
+      fonts.set(e.fontRef, family)
+      document.fonts.add(face)
+      face.load().then(schedule, () => notify('포함된 글꼴을 로드할 수 없습니다.'))
+    }
+    el.style.fontFamily = fonts.get(e.fontRef) + ', sans-serif'
+  }
+  if (e.computed?.issue) el.title = e.computed.issue
+}
 // 슬롯 안에서 호출 위치의 데이터만 전달한다. 문자열은 텍스트 노드와 허용된 속성에만 쓴다.
 function mount(parent, id, state, slot, row = {}) {
   const e = get(id)
   if (e.tag === 'slot') return mount(parent, slot, state, null, row)
   for (const values of e.repeatRef ? get(e.repeatRef).data : [row]) {
+    const when = e.visual?.visibleWhen
+    if (when && values[when.field] !== when.equals) continue
     const bind = (s) =>
       s.replace(/\{\{([\w.-]+)\}\}/g, (_, k) => (Object.hasOwn(values, k) ? String(values[k]) : '미확인'))
-    const el = add(parent, e.tag, e.text !== undefined ? bind(e.text) : undefined)
+    const vector = get(e.assetRef)?.vector
+    const el = vector
+      ? iconNode(parent, e, get(e.assetRef))
+      : add(parent, e.tag, e.text !== undefined ? bind(e.text) : undefined)
     el.dataset.key = id
     if (e.repeatRef) {
       el.dataset.repeat = e.repeatRef
       el.dataset.row = get(e.repeatRef).data.indexOf(values)
     }
     for (const s of e.styleRefs || []) Object.assign(el.style, get(s).css)
+    design(el, e)
     if (e.style) Object.assign(el.style, e.style)
     for (const [k, v] of Object.entries(e.attrs || {})) el.setAttribute(k, bind(v))
-    if (e.tag === 'img' && e.assetRef) el.src = get(e.assetRef).data
+    if (!vector && e.tag === 'img' && e.assetRef) el.src = get(e.assetRef).data
     if (e.tag === 'button') el.type = 'button'
     if (['input', 'textarea'].includes(e.tag)) {
       el.readOnly = true
@@ -370,10 +436,12 @@ function mount(parent, id, state, slot, row = {}) {
     }
     if (e.actionRefs?.length) {
       el.dataset.act = e.actionRefs.join(' ')
-      el.title = e.actionRefs.map((a) => get(a).label).join(' · ')
+      el.setAttribute('title', e.actionRefs.map((a) => get(a).label).join(' · '))
       el.style.cursor = 'pointer'
     }
+    decorate(el, e.computed?.before, true)
     for (const c of e.children || []) mount(el, c, state, slot, values)
+    decorate(el, e.computed?.after, false)
   }
 }
 function renderScreen(parent, s, state) {

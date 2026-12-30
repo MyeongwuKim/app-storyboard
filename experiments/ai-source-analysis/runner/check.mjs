@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { progress, orphans } from './quality.mjs'
+import { checkVector } from './vectors.mjs'
 import { checkPresentation } from './safe.mjs'
 // AI의 판단을 교정하지 않는다. 스키마와 ID 그래프, DOM 조립 가능성만 확인한다.
 import Ajv from 'ajv'
@@ -60,6 +61,8 @@ export function validate(board, partial = false) {
     actionRefs: 'actions',
     repeatRef: 'samples',
     assetRef: 'assets',
+    backgroundRef: 'assets',
+    fontRef: 'assets',
     routeRef: 'routes',
     destinationRouteRef: 'routes',
     states: 'states',
@@ -80,6 +83,36 @@ export function validate(board, partial = false) {
     }
     if (r.status === 'original') throw Error('Direct analysis cannot attest runtime rendering ' + id)
     if (['partial', 'structure', 'unknown'].includes(r.status)) demand(r.reason, 'Missing reason ' + id)
+  }
+  const sizes = new Map()
+  for (const a of board.assets) {
+    if (a.vector) sizes.set(a.id, checkVector(a.vector))
+    if (
+      a.data?.startsWith('data:font/') &&
+      !['wOFF', 'wOF2'].includes(Buffer.from(a.data.split(',')[1], 'base64').subarray(0, 4).toString())
+    )
+      throw Error('Invalid font')
+  }
+  for (const e of board.elements) {
+    if (e.visual?.icon && e.visual.image) throw Error('Conflicting assets')
+    for (const id of [...(e.visual?.sheets || []), ...(e.visual?.sourceRef ? [e.visual.sourceRef] : [])])
+      demand(e.sourceRefs.includes(id), 'Uncited visual reference ' + id)
+    if (e.assetRef) {
+      const a = byId.get(e.assetRef)
+      demand(!a.data?.startsWith('data:font/'), 'Invalid image')
+      if (a.vector) {
+        demand(e.tag === 'img' && !e.children?.length && !e.text, 'Invalid vector host')
+        const { stroke, fill } = e.visual || {}
+        if (stroke || fill)
+          checkVector({
+            ...a.vector,
+            attrs: { ...a.vector.attrs, ...(stroke ? { stroke } : {}), ...(fill ? { fill } : {}) },
+          })
+      }
+    }
+    if (e.backgroundRef)
+      demand(byId.get(e.backgroundRef).data?.startsWith('data:image/'), 'Invalid background')
+    if (e.fontRef) demand(byId.get(e.fontRef).data?.startsWith('data:font/'), 'Invalid font')
   }
   for (const s of board.sources) demand(allowedName(s.file) && (s.end ?? s.line) >= s.line, 'Source ' + s.id)
   if (!partial) {
@@ -128,9 +161,20 @@ export function validate(board, partial = false) {
     const page = byId.get(s.screenRef)
     demand(page.states.includes(s.id), 'State missing on page ' + s.id)
     const nodes = new Set()
-    function expand(id, slot, depth = 0, rows = []) {
+    function expand(id, slot, depth = 0, rows = [], variant = false) {
       demand(depth < 90, 'DOM depth limit ' + id)
       const e = byId.get(id)
+      const when = e.visual?.visibleWhen
+      if (when) {
+        const data = byId.get(e.repeatRef || rows.at(-1))?.data
+        demand(
+          data?.every((r) => Object.hasOwn(r, when.field)) && data.some((r) => r[when.field] === when.equals),
+          'Unbound visual variant ' + id,
+        )
+        variant = true
+      }
+      if (variant)
+        demand(!e.actionRefs?.length && e.tag !== 'slot', 'Variant cannot hide an action or page ' + id)
       if (e.tag === 'slot') {
         demand(slot, 'Missing slot content ' + id)
         return expand(slot, null, depth + 1, rows)
@@ -139,9 +183,10 @@ export function validate(board, partial = false) {
       if (e.repeatRef) rows = [...rows, e.repeatRef]
       for (const sample of rows) scopes.set([s.id, id, sample].join('/'), true)
       const n = e.repeatRef ? byId.get(e.repeatRef).data.length : 1
-      count += n
+      count += n * ((sizes.get(e.assetRef) || 1) + Number(!!e.computed?.before) + Number(!!e.computed?.after))
       demand(count <= 150000, 'DOM expansion limit ' + id)
-      for (let i = 0; i < n; i++) for (const key of e.children || []) expand(key, slot, depth + 1, rows)
+      for (let i = 0; i < n; i++)
+        for (const key of e.children || []) expand(key, slot, depth + 1, rows, variant)
     }
     if (page.layoutRef) expand(byId.get(page.layoutRef).rootRef, s.rootRef)
     else expand(s.rootRef)

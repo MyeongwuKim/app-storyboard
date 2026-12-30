@@ -7,18 +7,44 @@ flex flexGrow flexShrink flexBasis flexDirection flexWrap alignItems alignConten
 gridTemplateColumns gridTemplateRows gridAutoRows gridAutoColumns gridAutoFlow gridColumn gridRow gridArea gap columnGap rowGap
 background backgroundColor color opacity boxShadow textShadow textAlign font fontSize fontWeight fontFamily lineHeight fontStyle
 letterSpacing textTransform textDecoration textDecorationLine textDecorationColor textIndent wordSpacing listStyleType
+backdropFilter WebkitBackdropFilter filter transform transformOrigin backgroundSize backgroundPosition backgroundRepeat backgroundImage
+order isolation pointerEvents float flexFlow translate rotate scale grid WebkitLineClamp WebkitBoxOrient
 objectFit objectPosition outline outlineOffset appearance accentColor borderCollapse borderSpacing tableLayout resize
 `
     .trim()
     .split(/\s+/),
 )
-for (const side of ['', 'Left', 'Right', 'Top', 'Bottom', 'Inline', 'Block']) {
+for (const side of [
+  '',
+  'Left',
+  'Right',
+  'Top',
+  'Bottom',
+  'Inline',
+  'Block',
+  'InlineStart',
+  'InlineEnd',
+  'BlockStart',
+  'BlockEnd',
+]) {
   for (const p of ['padding', 'margin']) properties.add(p + side)
   for (const part of ['', 'Color', 'Style', 'Width']) properties.add('border' + side + part)
 }
 for (const corner of ['', 'TopLeft', 'TopRight', 'BottomLeft', 'BottomRight'])
   properties.add('border' + corner + 'Radius')
 const allowedFunctions = new Set([
+  'color-mix',
+  'blur',
+  'saturate',
+  'contrast',
+  'brightness',
+  'grayscale',
+  'drop-shadow',
+  'translate',
+  'translatex',
+  'translatey',
+  'scale',
+  'rotate',
   'rgb',
   'rgba',
   'hsl',
@@ -34,20 +60,34 @@ const allowedFunctions = new Set([
   'linear-gradient',
   'radial-gradient',
 ])
+// 스타일 변환과 최종 JSON 검사에 같은 허용 목록을 적용한다.
+export function isSafeStyle(key, val) {
+  if (
+    typeof val !== 'string' ||
+    !val.trim() ||
+    val.length > 500 ||
+    (!properties.has(key) && !(key === 'listStyle' && val === 'none'))
+  )
+    return false
+  if (/[\\;{}@!\u0000-\u001f<>]|\/\*|url|image-set|expression|:|\/\//i.test(val)) return false
+  if (key === 'position' && !['static', 'relative', 'absolute', 'sticky'].includes(val)) return false
+  if (key === 'backgroundImage' && !/^(?:none$|(?:linear|radial)-gradient\()/i.test(val)) return false
+  return ![...val.matchAll(/([a-zA-Z-]+)\s*\(/g)].some((m) => !allowedFunctions.has(m[1].toLowerCase()))
+}
 export function checkPresentation(board) {
   for (const e of [...board.styles, ...board.elements]) {
-    for (const [key, val] of Object.entries(e.css ?? e.style ?? {})) {
-      const calls = [...val.matchAll(/([a-zA-Z-]+)\s*\(/g)]
-      if (
-        (!properties.has(key) && !(key === 'listStyle' && val === 'none')) ||
-        val.length > 500 ||
-        /[\\;{}@!\u0000-\u001f]|\/\*|url|image-set|expression|:|\/\//i.test(val) ||
-        calls.some((m) => !allowedFunctions.has(m[1])) ||
-        (key === 'position' && !['static', 'relative', 'absolute', 'sticky'].includes(val))
-      ) {
-        throw Error('Unsafe or unsupported style ' + e.id + '.' + key)
+    for (const style of [
+      e.css,
+      e.style,
+      e.computed?.style,
+      e.computed?.before?.style,
+      e.computed?.after?.style,
+    ])
+      for (const [key, val] of Object.entries(style || {})) {
+        if (!isSafeStyle(key, val)) {
+          throw Error('Unsafe or unsupported style ' + e.id + '.' + key)
+        }
       }
-    }
     if (
       e.attrs?.type !== undefined &&
       !['button', 'text', 'search', 'checkbox', 'radio', 'email', 'number', 'password', 'date'].includes(

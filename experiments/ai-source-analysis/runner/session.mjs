@@ -1,4 +1,5 @@
 // 분석 단위는 분석자가 정한다. 저장된 입력과 의존성 지문으로만 재사용 여부를 판단한다.
+import { prepareVisuals } from './visual.mjs'
 import { progress, orphans } from './quality.mjs'
 import { render } from '../renderer/render.mjs'
 import fs from 'node:fs'
@@ -60,6 +61,8 @@ function collect(work) {
     for (const key of groups) board[key].push(...(u[key] || []))
     for (const s of u.sources || []) refs.set(s.id, s)
   }
+  // 보드와 단위가 같은 엘리먼트를 공유하므로 실제 사용 자산의 지문도 기존 단위 키에 포함된다.
+  prepareVisuals(session.root,board)
   function fileKey(f) {
     if (!inputs.has(f)) {
       try {

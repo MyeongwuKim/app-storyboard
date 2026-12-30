@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 import { render } from "../experiments/ai-source-analysis/renderer/render.mjs";
 
 // 분석기를 실행하지 않고 기존 오프라인 포맷으로 카드와 시뮬레이션을 함께 검사한다.
-function documentFixture(routeOnly = false) {
+function documentFixture(routeOnly = false, artwork = false) {
   const hash = "0".repeat(64);
   const ref = { sourceRefs: ["src"] };
   const screen = (id, path, states) => ({
@@ -68,7 +68,12 @@ function documentFixture(routeOnly = false) {
       state("extra", "three"),
     ],
     elements: [
-      { ...ref, id: "open", tag: "button", text: "Open", actionRefs: ["show"] },
+      { ...ref, id: "open", tag: "button", text: "Open", actionRefs: ["show"], ...(artwork ? { children: ["mark"] } : {}) },
+      ...(artwork ? [{
+        ...ref, id: "mark", tag: "img", assetRef: "art",
+        visual: { icon: "Mark", strokeWidth: 1.75 },
+        computed: { style: { width: "22px", height: "22px", color: "#123456" } },
+      }] : []),
       { ...ref, id: "label", tag: "div", text: "Content" },
     ],
     actions: [
@@ -85,13 +90,35 @@ function documentFixture(routeOnly = false) {
     transitions: [
       { ...ref, id: "go", from: "start", ...(routeOnly ? { destinationRouteRef: "profile" } : { to: "sheet" }), actionRef: "show", status: "source", change: "Show" },
     ],
-    assets: [],
+    assets: artwork ? [{
+      ...ref, id: "art", name: "Mark",
+      vector: {
+        viewBox: "0 0 24 24", attrs: { stroke: "currentColor" },
+        children: [{ tag: "rect", attrs: { width: "20", height: "20", x: "2", y: "2" } }],
+      },
+    }] : [],
     dependencies: [],
     layouts: [],
     samples: [],
     styles: [],
   });
 }
+
+test("offline SVG retains its source paint, card-local size and parent action", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  const external = [];
+  page.on("request", (req) => { if (/^https?:/.test(req.url())) external.push(req.url()); });
+  await page.setContent(documentFixture(false, true));
+  const icon = page.locator(".chosen .mount svg");
+  assert.equal(await icon.getAttribute("stroke-width"), "1.75");
+  assert.deepEqual(await icon.evaluate(el => [getComputedStyle(el).width, getComputedStyle(el).stroke]), ["22px", "rgb(18, 52, 86)"]);
+  assert.notEqual(await page.locator("#menu svg").evaluate(el => getComputedStyle(el).color), "rgb(18, 52, 86)");
+  await icon.locator("rect").click();
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "sheet");
+  assert.deepEqual(external, []);
+});
 
 test("direct viewer keeps explicit selection, releases transient states and isolates detail on another page", async (t) => {
   const html = documentFixture();

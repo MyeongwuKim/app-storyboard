@@ -19,6 +19,7 @@ async function copyDirectRuntime() {
   const target = join(stage, "dist/direct");
   const files = [
     "runner/files.mjs", "runner/safe.mjs", "runner/session.mjs", "runner/quality.mjs", "runner/check.mjs",
+    "runner/visual.mjs", "runner/vectors.mjs", "runner/sheets.mjs",
     "renderer/viewer.js", "renderer/render.mjs", "renderer/board.css",
     "renderer/graph.js", "renderer/labels.js", "renderer/camera.js",
     "schemas/storyboard.schema.json",
@@ -51,7 +52,7 @@ try {
   const { ajv, ink, react } = cli.dependencies;
   await writeFile(join(stage, "package.json"), JSON.stringify({ name: cli.name, version: cli.version, type: cli.type,
     bin: cli.bin, engines: root.engines, files: ["bin", "dist", "web", "skills"],
-    dependencies: { ...core.dependencies, ...pluginDependencies, "@dagrejs/dagre": cli.dependencies["@dagrejs/dagre"], ajv, ink, react, vite: cli.dependencies.vite, tailwindcss: cli.dependencies.tailwindcss } }, null, 2) + "\n");
+    dependencies: { ...core.dependencies, ...pluginDependencies, postcss: cli.dependencies.postcss, "@dagrejs/dagre": cli.dependencies["@dagrejs/dagre"], ajv, ink, react, vite: cli.dependencies.vite, tailwindcss: cli.dependencies.tailwindcss } }, null, 2) + "\n");
   const npm = process.env.npm_execpath;
   const args = ["pack", stage, "--ignore-scripts", "--pack-destination", destination];
   execFileSync(npm ? process.execPath : "npm", npm ? [npm, ...args] : args, { stdio: "inherit" });
