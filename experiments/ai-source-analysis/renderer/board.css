@@ -202,6 +202,29 @@ button:focus-visible {
 #pages button > span:last-child {
   min-width: 0;
 }
+#pages .component {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#pages button .route {
+  margin-top: 0;
+  line-height: 1.35;
+}
+#pages button.active {
+  box-shadow: inset 3px 0 var(--teal);
+}
+#pages button.viewed {
+  padding-right: 20px;
+  position: relative;
+}
+#pages button.viewed::after {
+  position: absolute;
+  right: 7px;
+}
 #pages .number {
   flex: none;
   white-space: nowrap;
@@ -220,7 +243,7 @@ button:focus-visible {
   margin-top: 2px;
   overflow-wrap: anywhere;
 }
-#pages small,
+#pages > small,
 #facts h4 {
   display: block;
   letter-spacing: 0.04em;
@@ -237,6 +260,7 @@ button:focus-visible {
   padding: 0;
 }
 #desk {
+  position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -425,11 +449,27 @@ button:focus-visible {
   width: 100%;
   gap: 6px;
 }
+.caption {
+  min-width: 0;
+  line-height: 1.12;
+}
+.caption small {
+  color: #52686d;
+  font:
+    11px/1.25 ui-monospace,
+    monospace;
+}
+.cardhead .caption > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .cardhead b {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 17px;
+  font-size: 16px;
 }
 .cardhead .pill {
   margin-left: auto;
@@ -672,7 +712,87 @@ button:focus-visible {
 #desk {
   container-type: inline-size;
 }
-@container (max-width:760px) {
+#filterMenu {
+  position: absolute;
+  top: 50px;
+  left: clamp(8px, 46%, 400px);
+  width: min(286px, 100% - 16px);
+  max-height: calc(100% - 62px);
+  overflow: auto;
+  padding: 14px;
+  z-index: 6;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 10px 32px #10242520;
+}
+#filterMenu header,
+#journey,
+#types label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#filterMenu header b {
+  margin-right: auto;
+}
+#types {
+  margin: 8px 0;
+  border-block: 1px solid var(--line);
+  padding-block: 6px;
+}
+#types label {
+  cursor: pointer;
+  min-height: 36px;
+}
+#types label:hover {
+  background: #f4f8f7;
+}
+#types input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--teal);
+}
+#filterMenu button,
+#journey button {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: #edf4f3;
+  color: var(--teal);
+  white-space: nowrap;
+}
+#filterMenu #applyFilters,
+#journey .example,
+#journey .return {
+  background: var(--teal);
+  color: white;
+}
+#applyFilters {
+  float: right;
+}
+#journey {
+  padding: 6px 14px;
+  font-size: 13px;
+  color: #654713;
+  border-bottom: 1px solid #efdfbd;
+  background: #fff7e7;
+}
+#journey span {
+  margin-right: auto;
+  overflow-wrap: anywhere;
+}
+#journey button {
+  background: #fff;
+  max-width: 38%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#edges:has(.picked) .edge:not(.picked, :focus, :hover, .tracing) {
+  opacity: 0.15;
+}
+@container (max-width:875px) {
   #tools > button span,
   #keys {
     display: none;
@@ -718,12 +838,51 @@ button:focus-visible {
     bottom: 8px;
   }
 }
-@container (max-width:365px) {
+@container (max-width:610px) {
+  #filterMenu {
+    left: auto;
+    right: 8px;
+  }
+  #journey {
+    padding: 4px 6px;
+    gap: 4px;
+    font-size: 12px;
+  }
+  #journey button {
+    padding: 6px;
+  }
+}
+@container (min-width:380px) and (max-width:425px) {
+  #tools:has(#depth:not([hidden])) {
+    gap: 1px;
+    padding: 0 4px;
+  }
+  #tools:has(#depth:not([hidden])) .seg button {
+    padding: 0 4px;
+  }
+}
+@container (max-width:379px) {
   #tools:has(#depth:not([hidden])) .seg span {
     display: none;
   }
   #tools:has(#depth:not([hidden])) .seg svg {
     display: block;
+  }
+}
+@container (max-width:345px) {
+  #tools .seg span {
+    display: none;
+  }
+  #tools .seg svg {
+    display: block;
+  }
+  #tools > button,
+  #tools .seg button {
+    min-width: 26px;
+    padding-inline: 4px;
+  }
+  #tools {
+    gap: 1px;
   }
 }
 @media (max-width: 1050px) {

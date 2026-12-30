@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createGraph, connector, placeGroups } from '../renderer/graph.js'
+import { createGraph, connector, placeGroups, placeLayers } from '../renderer/graph.js'
 
 test('connected view walks individual states in both directions without leaking unrelated siblings', () => {
   const transitions = [
@@ -45,4 +45,86 @@ test('children stay below their own screen and wires avoid every card including 
         }
       }
     }
+})
+
+test('route examples, layout tabs, returns and overlays retain distinct directions and evidence', () => {
+  const screens = ['a', 'b', 'c'].map((id) => ({
+    id,
+    states: [id + '1'],
+    routeRef: 'r' + id,
+    defaultStateRef: id + '1',
+  }))
+  const transitions = [
+    { from: 'a1', destinationRouteRef: 'rb', actionRef: 'open' },
+    { from: 'b1', to: 'a1', actionRef: 'back' },
+    { from: ['a1', 'b1'], to: 'c1', actionRef: 'tab' },
+    { from: 'b1', to: 'sheet' },
+    { from: 'sheet', to: 'b1' },
+    { from: 'b1', to: 'edit' },
+    { from: 'b1', status: 'unknown' },
+  ]
+  const original = structuredClone(transitions)
+  const graph = createGraph({
+    screens,
+    transitions,
+    states: [
+      { id: 'b1', screenRef: 'b' },
+      { id: 'sheet', screenRef: 'b', overlayRef: 'panel' },
+      { id: 'edit', screenRef: 'b' },
+    ],
+    elements: [{ tag: 'nav', id: 'n', children: ['button'] }],
+    actions: [
+      { id: 'open', handler: 'openDrawer' },
+      { id: 'back', handler: 'navigate(-1)' },
+      { id: 'tab', elementRef: 'button' },
+    ],
+  })
+  const main = new Set(['page', 'state', 'popup'])
+  assert.deepEqual(
+    transitions.map((t) => graph.kind(t, [t.from].flat()[0])),
+    ['page', 'back', 'nav', 'popup', 'back', 'state', 'other'],
+  )
+  assert.deepEqual(graph.near('b1', 1, main), new Set(['a1', 'b1', 'edit', 'sheet']))
+  assert.equal(graph.levels('b1', 1).get('a1'), -1)
+  assert.equal(graph.levels('a1', 1).get('b1'), 1)
+  assert.deepEqual(transitions, original)
+})
+
+test('branches stay on the correct side with open state groups', () => {
+  const layers = new Map([
+    [1, [['right'], ['right2'], ['right3']]],
+    [0, [['center', 'popup']]],
+    [-1, [['left']]],
+  ])
+  const boxes = placeLayers(layers, 390, 940)
+  assert.ok(boxes.get('left').x < boxes.get('center').x)
+  assert.ok(boxes.get('popup').y > boxes.get('center').y)
+  for (const id of ['right', 'right2', 'right3']) assert.ok(boxes.get(id).x > boxes.get('center').x)
+})
+
+test('a local menu can navigate to a subpage and a history return cannot outrank it', () => {
+  const screens = ['menu', 'account'].map((id) => ({ id, routeRef: 'r' + id, defaultStateRef: id + '1' }))
+  const transitions = [
+    { from: 'menu1', to: 'account1', actionRef: 'open' },
+    { from: 'account1', to: 'menu1', actionRef: 'dismiss' },
+  ]
+  const graph = createGraph({
+    screens,
+    transitions,
+    actions: [
+      { id: 'open', elementRef: 'button', handler: 'goPage /preferences/email' },
+      { id: 'dismiss', handler: 'dismiss → goBack animated false' },
+    ],
+    elements: [
+      { tag: 'nav', id: 'n', children: ['button'] },
+      { id: 'button', tag: 'button' },
+    ],
+  })
+  assert.equal(graph.kind(transitions[0], 'menu1'), 'page')
+  assert.equal(graph.kind(transitions[1], 'account1'), 'back')
+  assert.equal(
+    graph.kind({ ...transitions[1], change: 'navigate backPath', actionRef: 'history' }, 'account1'),
+    'back',
+  )
+  assert.equal(graph.levels('account1', 1).get('menu1'), -1)
 })

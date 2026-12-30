@@ -1073,3 +1073,33 @@ React의 지연 로딩 중에도 내비게이션과 `role="status"` 안내가 �
 - `experiments/ai-source-analysis/renderer/viewer.js`의 `choose`, `layoutGroups`, `onCamera`
 - `experiments/ai-source-analysis/renderer/camera.js`
 - `tests/direct-viewer.test.mjs`
+
+## 경로만 확인된 이동과 복귀 연결 때문에 도착 화면이 잘못 읽힌 문제
+
+### 문제
+
+저장한 Closet 보드에서 설정의 푸시 알림을 누르면 근거 패널이 열렸다. 연결 보기에서 푸시 알림을 선택해도 설정이 오른쪽에 놓일 수 있었다. 페이지 이동을 따라가려는 사용자가 출발점과 도착 조건을 구별하기 어려웠다.
+
+### 원인
+
+전환의 `destinationRouteRef`로 페이지는 찾을 수 있지만 `to`가 없으면 특정 조건의 도착 상태는 알 수 없다. 기존 뷰어는 이때 근거만 열었다. 배치에는 진입과 복귀를 구분하지 않은 이웃 목록을 썼다. 별도로 모바일에서는 예시 안내를 띄우기 전 높이로 카드를 맞춰 하단 버튼이 잘렸다.
+
+### 해결
+
+페이지를 가리키는 선과 상태 시뮬레이션을 구분했다. 경로만 확인된 버튼은 기본 예시와 근거 중에서 선택할 수 있게 하고, 예시로 들어가면 출발 상태를 보관한다. 안내가 차지하는 공간을 반영해 모바일 카드를 맞춘다.
+
+연결 보기에서는 종류별 필터를 적용한 뒤 상태 단위로 양방향 탐색을 한다. 같은 깊이에서는 일반 이동을 복귀보다 우선한다. 공통 메뉴를 구분할 때는 레이아웃과 여러 페이지에서 같은 목적지로 쓰는지 확인한다. 한 페이지 안에 있는 메뉴도 `nav`로 구현할 수 있기 때문이다.
+
+### 개선 결과
+
+푸시 알림 기본 예시에서 조건 미반영 안내와 설정 복귀 버튼이 보인다. 연결 보기에서 설정은 푸시 알림 왼쪽에 놓인다. 데일로 설정은 공통 탭을 숨겨도 전용 메뉴 여섯 개가 남는다. Closet 설정의 기본 연결 보기에서 PC 기준 표시 선은 18개에서 7개, 직선 구간 교차는 15곳에서 3곳으로 줄었다. 기본 필터와 배치가 함께 바뀐 결과이며, 모든 연결을 켜면 순환선이 다시 나타난다.
+
+### 검증
+
+`node --test experiments/ai-source-analysis/runner/viewer.test.mjs tests/direct-viewer.test.mjs`로 이동 방향, 상태와 예시 구분, 예시 복귀, 모바일 맞춤을 확인했다. Playwright MCP로 세 앱의 저장 보드를 1440×900과 390×844에서 조작했다. 별도 Chromium 터치 에뮬레이션에서 320×844와 390×844의 하단 버튼을 눌러 확인했다. 실제 앱의 도착 조건과 모바일 실기기는 검증 대상에서 제외했다.
+
+### 관련 코드
+
+- `experiments/ai-source-analysis/renderer/graph.js`의 `kind`, `levels`, `placeLayers`
+- `experiments/ai-source-analysis/renderer/viewer.js`의 `routePrompt`, `openExample`, `connections`
+- `tests/direct-viewer.test.mjs`

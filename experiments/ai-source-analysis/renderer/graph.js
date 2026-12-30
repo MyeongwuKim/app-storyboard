@@ -1,5 +1,12 @@
 // 경로만 확인된 이동은 대표 카드를 찾는 데만 쓴다. 시뮬레이션 대상은 원본 to를 유지한다.
-export function createGraph({ screens, transitions }) {
+export function createGraph({
+  screens,
+  transitions,
+  states = [],
+  actions = [],
+  elements = [],
+  layouts = [],
+}) {
   const routes = new Map(screens.map((s) => [s.routeRef, s.defaultStateRef || s.id]))
   const out = new Map(),
     incoming = new Map()
@@ -8,63 +15,161 @@ export function createGraph({ screens, transitions }) {
     if (!map.has(key)) map.set(key, [])
     map.get(key).push(value)
   }
+  const index = (list) => new Map(list.map((item) => [item.id, item]))
+  const state = index(states),
+    action = index(actions),
+    element = index(elements)
+  const owners = new Map()
+  for (const s of screens) for (const id of [s.defaultStateRef, ...(s.states || [])]) owners.set(id, s.id)
+  const pageOf = (id) => state.get(id)?.screenRef ?? owners.get(id) ?? id
+  const nav = new Set(),
+    layout = new Set(),
+    shared = new Map()
+  function collect(set, id) {
+    if (set.has(id)) return
+    set.add(id)
+    for (const child of element.get(id)?.children || []) collect(set, child)
+  }
+  for (const e of elements)
+    if (e.tag === 'nav' || ['navigation', 'tablist'].includes(e.attrs?.role)) collect(nav, e.id)
+  for (const l of layouts) collect(layout, l.rootRef)
+
+  // 공통 메뉴를 페이지별로 복제한 결과에서는 같은 코드 위치·항목·도착 페이지를 함께 확인한다.
+  function sharedKey(a) {
+    const e = element.get(a?.elementRef)
+    if (!a) return
+    if (nav.has(a.elementRef) && e?.sourceRefs?.length)
+      return JSON.stringify([e.sourceRefs, e.text || a.label])
+    if (nav.has(a.elementRef) || layout.has(a.elementRef) || a.kind === 'navigation') return a.id
+  }
+  const keys = new Map(actions.map((a) => [a.id, sharedKey(a)]))
+  // 같은 레이아웃 안에서 여러 페이지가 같은 목적지로 쓰는 동작만 공통 이동으로 본다.
+  function kind(t, from) {
+    const to = target(t),
+      a = action.get(t.actionRef)
+    if (t.status === 'unknown') return 'other'
+    const here = state.get(from),
+      there = state.get(to)
+    const back = [a?.kind, a?.label, a?.handler, t.change].some(
+      (v) =>
+        v &&
+        /^(?:뒤로(?:\s*가기)?|닫기|돌아가기|back|close|history\.back\(\)|navigate\(\s*-1\s*\))$|^(?:goBack|dismiss|navigate\s+backPath)\b|^←\s*뒤로/i.test(
+          v.trim(),
+        ),
+    )
+    if (back) return 'back'
+    if (!to) return 'other'
+    const same = pageOf(from) === pageOf(to)
+    if (same && here?.overlayRef && there && !there.overlayRef) return 'back'
+    if (same && there?.overlayRef && here?.overlayRef !== there.overlayRef) return 'popup'
+    if (
+      a &&
+      ((nav.has(a.elementRef) && layout.has(a.elementRef)) ||
+        element.get(a.elementRef)?.attrs?.role === 'tab' ||
+        shared.get(keys.get(a.id))?.get(pageOf(to))?.size > 1)
+    )
+      return 'nav'
+    if (!same) return 'page'
+    return from !== to ? 'state' : 'other'
+  }
   for (const t of transitions) {
     const dest = target(t)
     for (const from of [t.from].flat()) {
+      const a = action.get(t.actionRef)
+      const group = keys.get(a?.id)
+      if (dest && group) {
+        if (!shared.has(group)) shared.set(group, new Map())
+        const byDest = shared.get(group),
+          key = pageOf(dest)
+        if (!byDest.has(key)) byDest.set(key, new Set())
+        byDest.get(key).add(pageOf(from))
+      }
       append(out, from, t)
       if (dest) append(incoming, dest, { from, t })
     }
   }
   const flows = (id) => out.get(id) || []
   const previous = (id) => incoming.get(id) || []
-  function near(id, depth) {
-    const seen = new Set([id])
+  // 필터를 적용한 상태 단위의 양방향 탐색. 순환·복귀가 같은 깊이의 본 이동 방향을 뒤집지 않는다.
+  function levels(id, depth, allowed) {
+    const positions = new Map([[id, 0]])
     let frontier = [id]
-    while (depth-- && frontier.length) {
-      const next = new Set()
-      for (const key of frontier) {
-        for (const t of flows(key)) if (target(t)) next.add(target(t))
-        for (const entry of previous(key)) next.add(entry.from)
+    while (depth-- > 0 && frontier.length) {
+      const next = new Map()
+      function visit(key, from, t, outward) {
+        const other = outward ? target(t) : from
+        if (!other || positions.has(other)) return
+        const type = kind(t, from)
+        if (allowed && !allowed.has(type)) return
+        const weight =
+          { page: 0, popup: 0, state: 0, back: 2, nav: 3, other: 4 }[type] * 2 + (outward ? 0 : 1)
+        if (next.has(other) && next.get(other).weight <= weight) return
+        const dir = (outward ? 1 : -1) * (type === 'back' ? -1 : 1)
+        const base = positions.get(key)
+        const level =
+          pageOf(id) === pageOf(other)
+            ? 0
+            : pageOf(key) === pageOf(other)
+              ? base
+              : base + (Math.sign(base) || dir)
+        next.set(other, { level, weight })
       }
-      frontier = [...next].filter((key) => !seen.has(key))
-      for (const key of frontier) seen.add(key)
+      for (const key of frontier) {
+        for (const t of flows(key)) visit(key, key, t, true)
+        for (const { from, t } of previous(key)) visit(key, from, t, false)
+      }
+      frontier = [...next.keys()]
+      for (const [key, { level }] of next) positions.set(key, level)
     }
-    return seen
+    return positions
   }
-  return { flows, previous, target, near }
+  const near = (...args) => new Set(levels(...args).keys())
+  return { flows, previous, target, kind, levels, near }
 }
 
 const gapX = 134,
   gapY = 104
 
-// 연결 보기의 접힌 카드들은 선택 화면을 중심으로 놓는다. 한쪽 끝으로 치우치거나
-// 마지막 한 장 때문에 빈 줄이 생기지 않도록 뷰포트 비율에 맞춰 열 수를 정한다.
-export function placeAround(ids, width, height, aspect) {
-  const w = width + gapX,
-    h = height + gapY
-  const rows = Math.max(1, Math.round(Math.sqrt((ids.length * w) / (h * aspect))))
-  const cols = Math.ceil(ids.length / rows)
-  const cx = Math.floor((cols - 1) / 2),
-    cy = Math.floor((Math.ceil(ids.length / cols) - 1) / 2)
-  const slots = ids
-    .map((_, i) => {
-      const x = i % cols,
-        y = Math.floor(i / cols)
-      return { x, y, distance: Math.abs(x - cx) * w + Math.abs(y - cy) * h }
+// 이전·선택·다음 열을 따로 묶고, 같은 열의 분기는 카드 높이에 맞춰 줄바꿈한다.
+// 모든 열은 같은 격자를 써서 카드 사이의 통로가 다른 열에서도 이어진다.
+export function placeLayers(layers, width, height, wide = false) {
+  const columns = []
+  for (const [level, groups] of [...layers].sort(([a], [b]) => a - b)) {
+    const n = groups.reduce((sum, g) => sum + g.length, 0)
+    // 여러 출발 화면이 한 곳으로 모일 때는 세로 통로를 나눠 써서 한 줄에 몰리지 않게 한다.
+    const lanes = Math.min(groups.length, Math.ceil(Math.sqrt(n / (wide || level < 0 ? 1 : 2))))
+    // 첫 줄은 먼 목적지부터 놓아 위쪽 통로로 향하는 선이 가까운 버튼 선과 덜 겹치게 한다.
+    const row =
+      wide && level > 0 && groups.length > lanes && groups.every((g) => g.length === 1)
+        ? [...groups.slice(0, lanes).reverse(), ...groups.slice(lanes)]
+        : groups
+    const packed = placeGroups(row, width, height, lanes, true)
+    columns.push({
+      packed,
+      w: Math.max(...[...packed.values()].map((b) => b.x)) + width + gapX / 2,
+      h: Math.max(...[...packed.values()].map((b) => b.y)) + height + gapY / 2,
     })
-    .sort((a, b) => a.distance - b.distance)
-  return new Map(
-    ids.map((id, i) => [id, { x: gapX / 2 + slots[i].x * w, y: gapY / 2 + slots[i].y * h, width, height }]),
-  )
+  }
+  const boxes = new Map(),
+    max = Math.max(...columns.map((c) => c.h))
+  let x = 0
+  for (const column of columns) {
+    const y = Math.floor((max - column.h) / 2 / (height + gapY)) * (height + gapY)
+    for (const [id, b] of column.packed) boxes.set(id, { ...b, x: x + b.x, y: y + b.y })
+    x += column.w
+  }
+  return boxes
 }
 
 // Dagre 순서를 유지하면서 대표 화면을 줄바꿈한다. 펼친 그룹은 자기 열에만 공간을 차지한다.
-export function placeGroups(groups, width, height, columns) {
+export function placeGroups(groups, width, height, columns, fixed = false) {
   const boxes = new Map()
   // 상태가 많은 페이지를 한 줄로 늘어뜨리면 전체 맞춤과 미니맵을 읽을 수 없다.
   // 한 그룹의 자식은 부모 바로 아래에서 줄바꿈하고 다른 그룹과 열을 공유하지 않는다.
   const total = groups.reduce((n, ids) => n + ids.length, 0)
-  const lanes = Math.max(columns, Math.ceil(Math.sqrt(total * 2)))
+  const lanes = fixed
+    ? Math.max(columns, ...groups.map((g) => Math.ceil(Math.sqrt((g.length - 1) / 2))))
+    : Math.max(columns, Math.ceil(Math.sqrt(total * 2)))
   const rows = Array(lanes).fill(0)
   for (const group of groups) {
     const span = Math.max(1, Math.ceil(Math.sqrt((group.length - 1) / 2)))

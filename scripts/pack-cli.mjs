@@ -20,7 +20,7 @@ async function copyDirectRuntime() {
   const files = [
     "runner/files.mjs", "runner/safe.mjs", "runner/session.mjs", "runner/quality.mjs", "runner/check.mjs",
     "renderer/viewer.js", "renderer/render.mjs", "renderer/board.css",
-    "renderer/graph.js", "renderer/camera.js",
+    "renderer/graph.js", "renderer/labels.js", "renderer/camera.js",
     "schemas/storyboard.schema.json",
     "prompts/ANALYSIS.md", "prompts/VISUALIZATION.md", "prompts/OUTPUT.md", "prompts/VALIDATION.md",
   ];

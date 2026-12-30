@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 import { render } from "../experiments/ai-source-analysis/renderer/render.mjs";
 
 // 분석기를 실행하지 않고 기존 오프라인 포맷으로 카드와 시뮬레이션을 함께 검사한다.
-function documentFixture() {
+function documentFixture(routeOnly = false) {
   const hash = "0".repeat(64);
   const ref = { sourceRefs: ["src"] };
   const screen = (id, path, states) => ({
@@ -83,7 +83,7 @@ function documentFixture() {
       },
     ],
     transitions: [
-      { ...ref, id: "go", from: "start", to: "sheet", actionRef: "show", status: "source", change: "Show" },
+      { ...ref, id: "go", from: "start", ...(routeOnly ? { destinationRouteRef: "profile" } : { to: "sheet" }), actionRef: "show", status: "source", change: "Show" },
     ],
     assets: [],
     dependencies: [],
@@ -122,4 +122,36 @@ test("direct viewer keeps explicit selection, releases transient states and isol
   assert.equal(await page.locator(".card").count(), 2);
   await page.waitForSelector("#edges [data-transition=go]");
   assert.deepEqual(errors, []);
+});
+
+test("a route without a destination state offers an explicit example, fits the banner and returns to its source", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true, offline: true,
+  });
+  page.setDefaultTimeout(4000);
+  await page.setContent(documentFixture(true));
+  await page.tap("#linked");
+  await page.tap("#center");
+  await page.tap(".chosen [data-act]");
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "start");
+  assert.equal(await page.isVisible("#detail"), false);
+  await page.tap("#journey .example");
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "me");
+  assert.match(await page.innerText("#journey"), /조건 미반영/);
+  await page.waitForFunction(() => {
+    const rect = document.querySelector(".chosen").getBoundingClientRect();
+    const view = document.querySelector("#viewport").getBoundingClientRect();
+    return rect.top >= view.top && rect.bottom <= view.bottom;
+  });
+  assert.ok(await page.locator(".card[data-id=start]").evaluate(el => el.offsetLeft < document.querySelector(".chosen").offsetLeft));
+  await page.tap("#journey .return");
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "start");
+  assert.equal(await page.isVisible("#journey"), false);
+  await page.tap("#filters");
+  await page.tap('#types input[value="page"]');
+  assert.equal(await page.locator(".card").count(), 1);
+  await page.tap("#allFlows");
+  assert.equal(await page.locator(".card").count(), 2);
 });

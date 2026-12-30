@@ -22,8 +22,26 @@ const statuses = {
   inferred: 'AI 추론',
 }
 const pathOf = (s) => get(s.routeRef).path
-const { flows, previous, near, target } = createGraph(data)
-const order = JSON.parse($('order').content.textContent).map((i) => data.screens[i])
+const { flows, target, levels, kind: flowKind } = createGraph(data)
+const arrangement = JSON.parse($('order').content.textContent)
+const order = arrangement.order.map((i) => data.screens[i])
+const titles = screenTitles(data)
+const titleOf = (s) => titles.get(s.id)
+const componentOf = (s) => get(s.componentRef)?.name || s.name
+const subtitle = (s) =>
+  [pathOf(s), componentOf(s) !== titleOf(s) ? componentOf(s) : ''].filter(Boolean).join(' · ')
+const categories = {
+  page: '페이지 이동',
+  nav: '공통 메뉴·탭',
+  popup: '팝업·모달·시트',
+  state: '내부 상태',
+  back: '뒤로·닫기',
+  other: '미확인·기타',
+}
+const primary = ['page', 'popup', 'state']
+const filters = { board: new Set(Object.keys(categories)), linked: new Set(primary) }
+let distances
+
 // 경로 근거는 도착 화면의 재구성 진행 여부와 독립적이다.
 const routePage = (t) => data.screens.find((s) => s.routeRef === t.destinationRouteRef)
 const destination = (t) => get(t.to)
@@ -72,10 +90,7 @@ function report(parent, r) {
   )
   for (const issue of progress.issues) add(d, 'div', issue, 'code')
 }
-const ranked = data.screens.slice().sort((a, b) => {
-  const weight = (s) => (s.states.length ? 100 + flows(s.defaultStateRef).length + s.states.length : 0)
-  return weight(b) - weight(a)
-})
+const ranked = order
 let page = ranked[0],
   current = get(page.defaultStateRef)
 const expanded = new Set(),
@@ -174,7 +189,7 @@ function routeFact(parent, r) {
 function inspectAction(t, where) {
   const a = get(t.actionRef)
   panel(a.label)
-  add(facts, 'h4', statuses[t.status] + ' · ' + a.kind)
+  add(facts, 'h4', statuses[t.status] + ' · ' + categories[flowKind(t, where.id)] + ' · ' + a.kind)
   add(facts, 'p', where.name + ' → ' + destLabel(t))
   add(facts, 'div', [a.trigger, a.handler].join(' · '), 'code')
   add(facts, 'p', [a.condition, t.condition, t.change, t.reason].filter(Boolean).join('\n'))
@@ -183,12 +198,7 @@ function inspectAction(t, where) {
   if (t.destinationRouteRef && !destination(t)) {
     add(facts, 'p', '경로 근거만 있음 · 해당 조건의 화면 상태 미구성')
     const example = routePage(t)
-    if (example?.defaultStateRef)
-      button(facts, '대상 페이지의 기본 예시 보기', () => {
-        pane.hidden = true
-        select(example, get(example.defaultStateRef))
-        notify('기본 예시 · 선택한 조건은 반영되지 않았습니다')
-      })
+    if (example?.defaultStateRef) button(facts, '대상 페이지의 기본 예시 보기', () => openExample(t, where))
     routeFact(facts, get(t.destinationRouteRef))
   }
   if (destination(t) && t.status !== 'unknown') button(facts, '상태 시뮬레이션  →', () => simulate(t), 'jump')
@@ -202,7 +212,8 @@ function label(s, state) {
   return s.status === 'partial' && state.status === 'sample' ? '부분 · 예시 데이터' : text
 }
 function details(s, state) {
-  panel(s.name)
+  panel(titleOf(s))
+  add(facts, 'div', subtitle(s), 'code')
   report(facts, get(s.routeRef))
   add(facts, 'h4', label(s, state) + ' · ' + pathOf(s))
   add(
@@ -213,8 +224,12 @@ function details(s, state) {
   if (state) {
     const list = add(facts, 'details', undefined, 'states')
     add(list, 'summary', '화면 상태 ' + s.states.length + ' · ' + state.name)
-    for (const id of s.states)
-      button(list, (id === state.id ? '● ' : '○ ') + get(id).name, () => select(s, get(id)))
+    for (const id of s.states) {
+      const item = get(id)
+      const type = id === s.defaultStateRef ? '대표 화면' : item.overlayRef ? '팝업·시트' : '내부 상태'
+      const choice = button(list, (id === state.id ? '● ' : '○ ') + item.name, () => select(s, item))
+      add(choice, 'small', type + ' · ' + label(s, item))
+    }
     add(facts, 'h4', '동작과 이동 근거')
     const transitions = flows(state.id)
     if (!transitions.length) add(facts, 'p', '분석된 연결이 없습니다.')
@@ -263,6 +278,47 @@ function details(s, state) {
     if (ref) component(ref)
   }
 }
+// 경로만 확인된 전환은 별도 안내에서만 예시를 열고, 원래 상태로 복귀할 수 있게 한다.
+const journey = $('journey')
+function clearJourney() {
+  journey.hidden = true
+  journey.replaceChildren()
+}
+function routePrompt(t, from, preview = false) {
+  clearJourney()
+  pane.hidden = true
+  const example = routePage(t)
+  const message = add(
+    journey,
+    'span',
+    preview ? '기본 예시 · 조건 미반영' : '경로만 확인 · ' + (example ? titleOf(example) : pathLabel(t)),
+  )
+  message.title = [pathLabel(t), t.condition, t.reason].filter(Boolean).join(' · ')
+  if (preview) {
+    const origin = get(from.screenRef)
+    button(
+      journey,
+      '← ' + titleOf(origin),
+      () => {
+        pane.hidden = true
+        select(origin, from)
+      },
+      'return',
+    )
+  } else if (example?.defaultStateRef)
+    button(journey, '기본 예시 보기', () => openExample(t, from), 'example')
+  button(journey, '근거', () => inspectAction(t, from))
+  button(journey, '✕', clearJourney).setAttribute('aria-label', '안내 닫기')
+  journey.hidden = false
+  // 안내가 차지하는 높이까지 반영한 후 모바일 카드의 제목과 하단 조작부를 맞춘다.
+  if (compact.matches || preview) centerSelected()
+}
+function openExample(t, from) {
+  const s = routePage(t)
+  pane.hidden = true
+  select(s, get(s.defaultStateRef))
+  routePrompt(t, from, true)
+}
 function simulate(t) {
   const state = destination(t)
   if (!state) return
@@ -277,6 +333,7 @@ function activate(e, state, el) {
   if (options.length === 1) {
     const t = options[0]
     if (t.status === 'source' && destination(t) && !t.condition && !get(t.actionRef).condition) simulate(t)
+    else if (!t.to && t.destinationRouteRef && t.status !== 'unknown') routePrompt(t, state)
     else inspectAction(t, state)
   } else {
     panel('동작 결과')
@@ -371,7 +428,9 @@ function sidebar() {
   const q = $('find').value.trim().toLowerCase()
   for (const present of [true, false]) {
     const subset = ranked.filter(
-      (s) => !!s.states.length === present && (s.name + ' ' + pathOf(s)).toLowerCase().includes(q),
+      (s) =>
+        !!s.states.length === present &&
+        [titleOf(s), s.name, subtitle(s)].join(' ').toLowerCase().includes(q),
     )
     if (!subset.length) continue
     add(out, 'small', (present ? '화면 재구성' : '구조만 확인') + '  ' + subset.length)
@@ -391,7 +450,9 @@ function sidebar() {
       b.dataset.page = s.id
       add(b, 'span', String(ranked.indexOf(s) + 1).padStart(2, '0'), 'number')
       const title = add(b, 'span')
-      add(title, 'b', s.name)
+      add(title, 'b', titleOf(s))
+      b.title = titleOf(s) + ' · ' + subtitle(s)
+      if (componentOf(s) !== titleOf(s)) add(title, 'small', componentOf(s), 'component')
       add(title, 'span', pathOf(s), 'route')
     }
   }
@@ -433,6 +494,7 @@ function syncSelection() {
 
 function choose(s, state) {
   if (page === s && current === state) return
+  clearJourney()
   const old = boxes.get(state?.id || s.id)
   const transient = current && current.id !== page.defaultStateRef && !expanded.has(page.id)
   page = s
@@ -444,7 +506,8 @@ function choose(s, state) {
   } else highlight()
 }
 
-function select(s, state) {
+function select(s, state, keepJourney = false) {
+  if (!keepJourney) clearJourney()
   page = s
   current = state
   draw()
@@ -453,6 +516,7 @@ function select(s, state) {
 }
 
 function highlight() {
+  updateFilters()
   selectedEdge = undefined
   syncSelection()
   for (const [id, el] of cardMap) el.classList.toggle('chosen', id === selectedId())
@@ -480,8 +544,10 @@ function makeCard(s, id) {
   )
   head.ondblclick = centerSelected
   add(head, 'span', String(ranked.indexOf(s) + 1).padStart(2, '0'), 'number')
-  head.title = s.name + (state ? ' · ' + state.name : '')
-  add(head, 'b', state && id !== s.defaultStateRef ? '↳ ' + state.name : s.name)
+  head.title = [titleOf(s), state?.name, subtitle(s)].filter(Boolean).join(' · ')
+  const caption = add(head, 'span', undefined, 'caption')
+  add(caption, 'b', state && id !== s.defaultStateRef ? '↳ ' + state.name : titleOf(s))
+  add(caption, 'small', subtitle(s))
   add(head, 'span', label(s, state), state ? 'pill good' : 'pill')
   const inspect = () => {
     choose(s, state)
@@ -515,6 +581,7 @@ function makeCard(s, id) {
         closePanel()
         // 펼치기로 연결 보기의 기준 페이지나 탐색 깊이가 바뀌지 않게 한다.
         if (mode === 'board') {
+          if (page !== s || current?.id !== ids[0]) clearJourney()
           page = s
           current = get(ids[0])
         }
@@ -526,7 +593,7 @@ function makeCard(s, id) {
       },
       'more',
     )
-    more.setAttribute('aria-label', s.name + ' 상태')
+    more.setAttribute('aria-label', titleOf(s) + ' 상태')
   }
   return card
 }
@@ -534,7 +601,8 @@ function makeCard(s, id) {
 // 접힌 상태는 대표 화면 한 장과 수량으로 남긴다. 연결 보기에서는 실제 깊이 안의 상태만 쓴다.
 function visibleGroups() {
   if (mode === 'focus') return new Map([[page.id, [selectedId()]]])
-  const subset = mode === 'linked' ? near(selectedId(), Number($('depth').value)) : null
+  distances = mode === 'linked' ? levels(selectedId(), Number($('depth').value), filters.linked) : null
+  const subset = distances
   const grouped = new Map()
   for (const s of order) {
     const first = s.defaultStateRef || s.id
@@ -544,35 +612,56 @@ function visibleGroups() {
   return grouped
 }
 
-// 첫 행부터 주 흐름을 읽을 수 있도록 기준 페이지의 바로 이웃을 가까이 배치한다.
-// 전체 보기에서는 선택할 때마다 페이지들의 위치가 바뀌지 않는다.
+// 같은 페이지의 접힌 상태는 대표 카드에 모으고, 명시적으로 선택한 상태는 접지 않는다.
 function layoutGroups() {
-  const root = mode === 'board' ? ranked[0] : page
-  const from = mode === 'linked' ? selectedId() : root.defaultStateRef
-  const next = new Set(flows(from).map((t) => owner(target(t))?.id))
-  const previousPages = new Set(previous(from).map(({ from }) => owner(from).id))
-  const adjacent = new Set(root.states.flatMap((id) => flows(id).map((t) => owner(target(t))?.id)))
-  const weight = (id) => (next.has(id) ? 3 : adjacent.has(id) ? 2 : previousPages.has(id) ? 1 : 0)
-  const list = [...groups.keys()].filter((id) => id !== root.id)
-  list.sort((a, b) => weight(b) - weight(a))
-  list.splice(mode === 'board' && list.length >= 2 ? 1 : 0, 0, root.id)
   visible = new Map()
-  const rows = list.map((key) => {
-    const ids = groups.get(key)
-    const shown = expanded.has(key) ? ids : ids.filter((id, i) => !i || id === selectedId())
-    for (const id of ids) visible.set(id, shown.includes(id) ? id : shown[0])
-    return shown
-  })
-  const columns = Math.min(list.length, Math.max(3, Math.ceil(Math.sqrt(list.length * 1.7))))
-  boxes =
-    mode === 'linked' && rows.every((ids) => ids.length === 1)
-      ? placeAround(
-          rows.flat(),
-          project.width,
-          project.height + 96,
-          Math.max(1, view.clientWidth) / Math.max(1, view.clientHeight),
-        )
-      : placeGroups(rows, project.width, project.height + 96, columns)
+  const rows = new Map()
+  for (const [key, ids] of groups) {
+    const show = expanded.has(key)
+    const shown = show ? ids : ids.filter((id, i) => !i || id === selectedId())
+    for (const id of ids) visible.set(id, show || id === selectedId() ? id : shown[0])
+    rows.set(key, shown)
+  }
+  const w = project.width,
+    h = project.height + 96
+  if (mode === 'linked') {
+    const layers = new Map(),
+      seen = new Set()
+    for (const [id, level] of distances) {
+      const key = owner(id).id
+      if (seen.has(key)) continue
+      seen.add(key)
+      if (!layers.has(level)) layers.set(level, [])
+      layers.get(level).push(rows.get(key))
+    }
+    boxes = placeLayers(layers, w, h, !compact.matches)
+  } else if (
+    mode === 'board' &&
+    arrangement.columns.length &&
+    [...rows.values()].every((row) => row.length === 1)
+  ) {
+    boxes = new Map()
+    // 긴 하위 메뉴 하나가 전체 맞춤 배율을 결정하지 않도록 페이지 묶음을 옆 열에 이어 놓는다.
+    const maxRows = Math.max(2, Math.ceil(Math.sqrt(rows.size / (compact.matches ? 1 : 2.5))))
+    let left = 0
+    for (const family of arrangement.columns) {
+      const span = Math.ceil(family.length / maxRows)
+      family.forEach((i, j) => {
+        const col = left + (j % span),
+          row = Math.floor(j / span)
+        boxes.set(rows.get(data.screens[i].id)[0], {
+          x: gapX / 2 + col * (w + gapX),
+          y: gapY / 2 + row * (h + gapY),
+          width: w,
+          height: h,
+        })
+      })
+      left += span
+    }
+  } else {
+    const columns = Math.min(rows.size, Math.max(3, Math.ceil(Math.sqrt(rows.size * 1.7))))
+    boxes = placeGroups([...rows.values()], w, h, columns)
+  }
   bounds = { x: 0, y: 0, width: 0, height: 0 }
   for (const b of boxes.values()) {
     bounds.width = Math.max(bounds.width, b.x + b.width + gapX / 2)
@@ -600,6 +689,10 @@ function draw() {
     if (!more) continue
     const open = expanded.has(s.id)
     more.hidden = mode !== 'focus' && (child || ids.length < 2)
+    if (!more.hidden) {
+      const overlays = ids.filter((key) => get(key)?.overlayRef).length
+      more.title = '팝업·시트 ' + overlays + ' · 기타 상태 ' + (ids.length - overlays)
+    }
     more.textContent = mode === 'focus' ? '상태 선택' : open ? '⌃ 상태 접기' : '⌄ 상태 ' + (ids.length - 1)
     more.setAttribute('aria-expanded', String(open))
   }
@@ -609,11 +702,11 @@ function draw() {
   $('depth').hidden = mode !== 'linked'
   $('wires').setAttribute('aria-pressed', String(wires))
   $('wires').hidden = $('expand').hidden = mode === 'focus'
-  const folding = [...groups.keys()].some((id) => expanded.has(id))
-  const label = folding ? '상태 접기' : '상태 펼치기'
+  const folding = allExpanded()
+  const label = folding ? '모두 접기' : '모두 펼치기'
   $('expand').querySelector('span').textContent = label
-  $('expand').title = label
-  $('expand').setAttribute('aria-label', label)
+  $('expand').title = '상태 ' + label
+  $('expand').setAttribute('aria-label', '상태 ' + label)
   $('expand').setAttribute('aria-pressed', String(folding))
   $('expand').disabled = ![...groups.values()].some((ids) => ids.length > 1)
   drawMap()
@@ -707,7 +800,7 @@ function onCamera() {
   const s = owner(next)
   pageButtons.get(s?.id)?.classList.add('viewed')
   $('viewing').textContent = s
-    ? s.name + (s.defaultStateRef && next !== s.defaultStateRef ? ' / ' + get(next).name : '')
+    ? '중심 · ' + titleOf(s) + (s.defaultStateRef && next !== s.defaultStateRef ? ' / ' + get(next).name : '')
     : '보드 밖'
   $('viewing').title = '현재 화면 중심 · ' + $('viewing').textContent
 }
@@ -716,27 +809,32 @@ function onCamera() {
 function connections() {
   const bundles = new Map()
   function include(from, t) {
+    if (!filters[mode].has(flowKind(t, from))) return
     const src = visible.get(from),
       dest = visible.get(target(t))
     if (!src || !dest || src === dest) return
-    const key = JSON.stringify([src, dest])
+    // 출발지와 목적지가 같아도 상태 시뮬레이션과 경로 예시의 근거는 섞지 않는다.
+    const key = JSON.stringify([src, dest, t.status, Boolean(t.to)])
     if (!bundles.has(key)) bundles.set(key, { key, src, dest, items: [] })
     bundles.get(key).items.push({ from, t })
   }
   if (mode === 'linked') {
-    // 같은 단계의 탭·되돌아가기 순환은 생략한다. 첫 단계는 양방향을 유지하고
-    // 이후 단계는 가장 먼저 도달한 상위 카드별로 묶어 한 경로씩만 대표한다.
-    const anchor = selectedId()
-    const parent = new Map([[anchor, null]])
-    for (const id of near(anchor, Number($('depth').value))) {
-      for (const entry of [...flows(id).map((t) => ({ from: id, t })), ...previous(id)]) {
-        const { from, t } = entry
-        const other = id === from ? target(t) : from
-        if (!other || !visible.has(other) || other === id) continue
-        if (!parent.has(other)) parent.set(other, id)
-        if (parent.get(other) === id) include(from, t)
+    // 주요 흐름에서는 같은 단계의 이웃 사이를 잇는 우회선만 덜어낸다.
+    // '모두'를 선택하면 해당 깊이 안의 순환·형제 연결도 각각 조회할 수 있다.
+    const all = filters.linked.size === Object.keys(categories).length
+    for (const [id, level] of distances)
+      for (const t of flows(id)) {
+        const dest = target(t)
+        if (
+          !all &&
+          id !== selectedId() &&
+          dest !== selectedId() &&
+          Math.abs(level) === Math.abs(distances.get(dest)) &&
+          owner(id) !== owner(dest)
+        )
+          continue
+        include(id, t)
       }
-    }
   } else {
     for (const t of flows(selectedId())) include(selectedId(), t)
   }
@@ -747,24 +845,30 @@ function priority(edge) {
   return edge.src === selectedId() ? 0 : edge.dest === selectedId() ? 1 : 2
 }
 
-function inspectEdge(edge) {
+function inspectEdge(edge, entry = edge.items[0]) {
   selectedEdge = edge.key
-  const [{ t, from }] = edge.items
+  const { t, from } = entry
   inspectAction(t, get(from))
   if (edge.items.length > 1) {
     const choices = document.createElement('details')
     add(choices, 'summary', '묶인 이동 ' + edge.items.length + '개 · 조건과 근거 보기')
     for (const entry of edge.items) {
       const action = get(entry.t.actionRef)
-      const b = button(choices, action.label, () => inspectAction(entry.t, get(entry.from)))
+      const b = button(choices, action.label, () => inspectEdge(edge, entry))
       add(
         b,
         'small',
-        [get(entry.from).name + ' → ' + destLabel(entry.t), entry.t.condition || action.condition]
+        [
+          get(entry.from).name + ' → ' + destLabel(entry.t),
+          categories[flowKind(entry.t, entry.from)],
+          statuses[entry.t.status],
+          entry.t.condition || action.condition,
+        ]
           .filter(Boolean)
           .join(' · '),
       )
     }
+    choices.open = true
     facts.prepend(choices)
   }
   schedule()
@@ -802,14 +906,16 @@ function visibleRect(button, box) {
   return { left, right, top, bottom }
 }
 
-function ports(edge) {
+function ports(edge, cache) {
   const card = cardMap.get(edge.src)
-  const keys = new Map()
-  for (const el of card.querySelectorAll('[data-act]')) {
-    const key = el.dataset.key
-    if (!keys.has(key)) keys.set(key, [])
-    keys.get(key).push(el)
-  }
+  const keys = cache.get(card) || new Map()
+  if (!cache.has(card))
+    for (const el of card.querySelectorAll('[data-act]')) {
+      const key = el.dataset.key
+      if (!keys.has(key)) keys.set(key, [])
+      keys.get(key).push(el)
+    }
+  cache.set(card, keys)
   const origins = new Set()
   for (const { from, t } of edge.items) {
     if (from !== edge.src) continue
@@ -852,7 +958,8 @@ function drawEdges() {
   for (const el of $('cards').querySelectorAll('.origin,.related')) el.classList.remove('origin', 'related')
   if (!wires || mode === 'focus') return
   const used = []
-  const edges = connections().map((edge) => ({ ...edge, ...ports(edge) }))
+  const cache = new Map()
+  const edges = connections().map((edge) => ({ ...edge, ...ports(edge, cache) }))
   for (const edge of edges) {
     const { key, src, dest, items } = edge
     const { from, t } = items[0]
@@ -861,7 +968,7 @@ function drawEdges() {
     const { y, origins } = edge
     const rank = priority(edge)
     const selected = key === selectedEdge
-    const kind = !t.to ? 'routeOnly' : t.status
+    const kind = !t.to && t.status !== 'unknown' ? 'routeOnly' : t.status
     const color = { source: '#0874c4', unknown: '#78888c', inferred: '#b66815', routeOnly: '#336ea2' }[kind]
     // 같은 화면으로 복귀하는 이동은 접근 방향별로 도착점을 공유한다.
     const endY =
@@ -886,6 +993,9 @@ function drawEdges() {
       role: 'button',
       tabindex: 0,
       'aria-label': label,
+      'data-kind': flowKind(t, from),
+      'data-src': src,
+      'data-dest': dest,
     })
     svg(group, 'title', {}).textContent = label
     svg(group, 'path', {
@@ -941,6 +1051,67 @@ function closePanel() {
   selectedEdge = undefined
   schedule()
 }
+// 전체 보기와 연결 보기는 서로 다른 필터 선택을 유지한다. 목적지가 없는 기록은 목록으로 확인한다.
+const menu = $('filterMenu')
+function toggleMenu(open) {
+  menu.hidden = !open
+  $('filters').setAttribute('aria-expanded', String(open))
+}
+function setFilters(types) {
+  filters[mode] = new Set(types)
+  closePanel()
+  if (mode === 'linked') {
+    const before = boxes
+    draw()
+    if (
+      before.size !== boxes.size ||
+      [...boxes].some(([id, b]) => before.get(id)?.x !== b.x || before.get(id).y !== b.y)
+    )
+      fit()
+  } else updateFilters()
+}
+function updateFilters() {
+  $('filters').hidden = mode === 'focus'
+  if (mode === 'focus') return
+  const types = filters[mode]
+  for (const el of $('types').querySelectorAll('input')) el.checked = types.has(el.value)
+  const active = types.size !== Object.keys(categories).length
+  $('filters').setAttribute('aria-pressed', String(active))
+  $('filters').querySelector('span').textContent = active ? '연결 필터 · ' + types.size : '연결 필터'
+  const unresolved = flows(selectedId()).filter(
+    (t) => types.has(flowKind(t, selectedId())) && (!target(t) || target(t) === selectedId()),
+  )
+  $('unresolved').hidden = !unresolved.length
+  $('unresolved').textContent = '제자리·목적지 없음 ' + unresolved.length + '개'
+  $('unresolved').onclick = () => {
+    toggleMenu(false)
+    panel('제자리·목적지 없는 동작')
+    for (const t of unresolved)
+      button(facts, get(t.actionRef).label + ' · ' + (target(t) ? '제자리' : '목적지 없음'), () =>
+        inspectAction(t, current),
+      )
+  }
+}
+for (const [type, name] of Object.entries(categories)) {
+  const label = add($('types'), 'label')
+  const check = add(label, 'input')
+  check.type = 'checkbox'
+  check.value = type
+  add(label, 'span', name)
+  check.onchange = () => setFilters([...$('types').querySelectorAll('input:checked')].map((el) => el.value))
+}
+$('filters').setAttribute('aria-controls', 'filterMenu')
+toggleMenu(false)
+$('filters').onclick = () => toggleMenu(menu.hidden)
+$('mainFlows').onclick = () => setFilters(primary)
+$('allFlows').onclick = () => setFilters(Object.keys(categories))
+$('applyFilters').onclick = () => {
+  toggleMenu(false)
+  $('filters').focus()
+}
+document.addEventListener('pointerdown', (e) => {
+  if (!menu.hidden && !e.target.closest('#filters,#filterMenu')) toggleMenu(false)
+})
 $('close').onclick = closePanel
 $('info').onclick = info
 $('menu').onclick = () => {
@@ -951,23 +1122,31 @@ $('menu').onclick = () => {
 view.addEventListener('pointerdown', () => $('index').classList.remove('open'))
 for (const id of ['board', 'linked', 'focus'])
   $(id).onclick = () => {
+    toggleMenu(false)
     mode = id
     closePanel()
-    select(page, current)
+    select(page, current, true)
     if (id === 'linked') fit()
   }
 $('depth').onchange = () => {
   draw()
   fit()
 }
+function allExpanded() {
+  const expandable = [...groups].filter(([, ids]) => ids.length > 1)
+  return expandable.length > 0 && expandable.every(([key]) => expanded.has(key))
+}
 $('expand').onclick = () => {
   closePanel()
-  const folding = [...groups.keys()].some((id) => expanded.has(id))
+  const folding = allExpanded()
   for (const [key, ids] of groups) {
     if (folding) expanded.delete(key)
     else if (ids.length > 1) expanded.add(key)
   }
-  if (folding && mode === 'board') current = get(page.defaultStateRef)
+  if (folding && mode === 'board' && current?.id !== page.defaultStateRef) {
+    clearJourney()
+    current = get(page.defaultStateRef)
+  }
   draw()
   centerSelected()
 }
@@ -1000,6 +1179,8 @@ document.addEventListener('keydown', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (!menu.hidden) return toggleMenu(false)
+    if (!journey.hidden && pane.hidden) return clearJourney()
     if (pane.hidden && !$('index').classList.contains('open') && current?.overlayRef && !e.repeat) {
       const overlay = cardMap.get(current.id)?.querySelector('.mount')?.lastElementChild
       if (overlay) {
@@ -1035,8 +1216,7 @@ new ResizeObserver(() => {
   width += dw
   height += dh
   if (dh || dw) {
-    if (mode === 'focus') centerSelected()
-    else camera.panBy(dw / 2, dh / 2)
+    camera.panBy(dw / 2, dh / 2)
   }
 }).observe(view)
 docked.addEventListener('change', () => {
