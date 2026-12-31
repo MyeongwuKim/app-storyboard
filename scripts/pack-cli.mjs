@@ -41,6 +41,8 @@ try {
     alias, bundle: true, packages: "external", platform: "node", format: "esm", target: "node22" });
   await Promise.all([
     copyDirectRuntime(),
+    build({entryPoints:[join(workspace,"packages/cli/dist/direct-claude.js")],outfile:join(stage,"dist/direct-claude.js"),
+      alias,bundle:true,packages:"external",platform:"node",format:"esm",target:"node22"}),
     writeFile(join(stage, "dist/source-engine.json"), JSON.stringify(await sourceEngineModules())),
     writeFile(join(stage, "dist/relationships-engine.json"), JSON.stringify(await sourceEngineModules("relationships"))),
     writeFile(join(stage, "dist/fixtures-engine.json"), JSON.stringify(await sourceEngineModules("fixtures"))),

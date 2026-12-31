@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { spawnSync } from "node:child_process";
 import { runCodex } from "./direct-codex.js";
 
 interface UpdatePlan {
@@ -77,8 +78,8 @@ export function normalizeDirectUnit(raw: string): string {
   return changed ? JSON.stringify(unit) : raw;
 }
 
-// Codex가 쓰는 임시 폴더에서 단위와 읽기 증거만 가져온다. 완료 인증과 HTML은 가져오지 않는다.
-async function analyze(store: string, work: string, runner: string, session: Session, report: Report, deadline: number) {
+// 분석 제공자가 쓰는 임시 폴더에서 단위와 읽기 증거만 가져온다. 완료 인증과 HTML은 가져오지 않는다.
+async function analyze(store: string, work: string, runner: string, session: Session, report: Report, deadline: number, provider: string) {
   const scratch = mkdtempSync(join(store, "author-"));
   const units = join(scratch, "units");
   mkdirSync(units);
@@ -87,18 +88,18 @@ async function analyze(store: string, work: string, runner: string, session: Ses
   for (const name of readdirSync(join(work, "units")).filter(n => n.endsWith(".json")))
     copyFileSync(join(work, "units", name), join(units, name));
   const instructions = join(dirname(runner), "prompts");
-  console.error("Codex · analysis · " + scratch);
+  console.error(provider + " · analysis · " + scratch);
   const poll = setInterval(() => {
     try {
       checkPrivate(scratch);
       const status = session.inspect(scratch);
-      console.error("Codex · " + status.pages.filter(p => p.stage === "source").length + "/" +
+      console.error(provider + " · " + status.pages.filter(p => p.stage === "source").length + "/" +
         status.pages.length + " pages with source · " + readdirSync(units).length + " units");
       if (status.pages.length) console.error(JSON.stringify(status.pages.map(p => [p.routeRef, p.stage])));
     } catch { /* 작성 중인 단위는 저장이 끝난 후 다시 확인한다. */ }
   }, 15000);
   try {
-    await runCodex(store, scratch, "analysis", [
+    const prompt = [
       "You are the direct React source analyst. Work only in the current directory (WORK).",
       "Read ANALYSIS.md, VISUALIZATION.md, OUTPUT.md, VALIDATION.md in " + JSON.stringify(instructions) + ".",
       "Use only node " + JSON.stringify(join(runner, "files.mjs")) + " . list|search|read for original source access.",
@@ -111,7 +112,11 @@ async function analyze(store: string, work: string, runner: string, session: Ses
       "Follow source styles including static CSS-in-JS, library themes and overrides. Record unresolved runtime styling separately. Use synthetic data and exclude contact details.",
       "Recheck affected units and dependencies. Leave unchanged units intact. Independent QA follows separately.",
       JSON.stringify({ reusable: report.reuse, affected: report.stale, changes: report.plan.changes, screens: report.plan.pages })
-    ].join("\n"), deadline);
+    ].join("\n");
+    if (provider === "claude") {
+      const {runClaude} = await import("./direct-claude.js");
+      await runClaude(store,scratch,prompt,deadline,runner);
+    } else await runCodex(store,scratch,"analysis",prompt,deadline);
   } finally {
     clearInterval(poll);
   }
@@ -249,15 +254,28 @@ async function verify(store: string, work: string, runner: string, session: Sess
 // 개발 트리와 배포 패키지 모두 동일한 1.1 모듈과 계약 파일을 사용한다.
 export async function directCommand(args: string[], cwd: string): Promise<void> {
   const { values: v } = parseArgs({ args, options: {
+    provider: {type:"string"}, "provider-status":{type:"boolean"},
     project: { type: "string" }, output: { type: "string" }, prepare: { type: "boolean" },
     assemble: { type: "boolean" }, status: { type: "boolean" }, verify: { type: "boolean" },
     watch: { type: "boolean" }, export: { type: "string" }
   } });
+  const provider = v.provider ?? "codex";
+  if (!["codex","claude"].includes(provider)) throw Error("Unsupported provider. Choose codex or claude.");
+  if (v["provider-status"]) {
+    const check = () => {
+      const result = spawnSync(process.env.APP_STORYBOARD_CODEX || "codex",["login","status"],{timeout:5000,stdio:"ignore"});
+      return {installed:!result.error,authenticated:result.error ? null : result.status === 0};
+    };
+    const status = provider === "claude" ? await (await import("./direct-claude.js")).claudeStatus() : check();
+    console.log(JSON.stringify({provider,...status}));
+    return;
+  }
+  if (provider === "claude" && v.verify) throw Error("Independent Playwright QA is unavailable with Claude Code. No provider fallback.");
   if (!v.project || [v.prepare, v.assemble, v.status, v.verify, v.watch, v.export !== undefined].filter(Boolean).length > 1)
     throw Error("Set --project and choose at most one direct operation.");
   const root = realpathSync(resolve(cwd, v.project));
   if (!lstatSync(root).isDirectory()) throw Error("Expected a React project directory");
-  const model = process.env.STORYBOARD_MODEL || "Codex";
+  const model = provider === "claude" ? "Claude:" + (process.env.STORYBOARD_CLAUDE_MODEL || "default") : process.env.STORYBOARD_MODEL || "Codex";
   const key = createHash("sha256").update(JSON.stringify([root, model])).digest("hex").slice(0, 20);
   const store = outside(root, v.output ? resolve(cwd, v.output) : join(homedir(), ".app-storyboard", "direct", key));
   const packaged = fileURLToPath(new URL("./direct/", import.meta.url));
@@ -321,9 +339,9 @@ export async function directCommand(args: string[], cwd: string): Promise<void> 
         throw Error("Cache changed. Check --status before continuing.");
       console.error("Direct · 재분석 " + planned.affected.length + " · 재사용 " + planned.reuse.length +
         " · 영향 화면 " + planned.pages.length + " · 변경 파일 " + planned.changes.length);
-      if (cold) work = await analyze(store, work, runner, session, report, deadline);
+      if (cold) work = await analyze(store, work, runner, session, report, deadline, provider);
       if (v.assemble || restore || refresh) session.finish(work);
-      if (cold || v.verify) {
+      if (provider === "codex" && (cold || v.verify)) {
         const receipt = join(work, "completed.json");
         if (existsSync(receipt)) renameSync(receipt, join(work, "previous-" + randomUUID() + ".json"));
         try {
@@ -341,7 +359,7 @@ export async function directCommand(args: string[], cwd: string): Promise<void> 
   }
   const html = join(work, "storyboard.html");
   const board = join(work, "storyboard.json");
-  if (report.draftHit && !report.hit) incomplete ??= "Draft only. Check page issues and use --verify for independent QA.";
+  if (report.draftHit && !report.hit) incomplete ??= provider === "claude" ? "Claude draft only. Independent QA unavailable." : "Draft only. Check page issues and use --verify for independent QA.";
   if (v.export !== undefined) {
     if (!report.draftHit || !report.htmlCurrent) throw Error("No current draft to export.");
     const out = outside(root, resolve(cwd, v.export));

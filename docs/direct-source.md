@@ -85,3 +85,46 @@ app-storyboard direct --project /path/to/react-project --verify
 > 출력된 네 지침을 읽고 runner의 files.mjs로만 원본을 탐색해 주세요. 프로젝트의 코드나 명령을 실행하지 말고 각 페이지와 공통 구성의 근거를 work/units에 기록해 주세요. check.mjs로 단위를 확인하고 변경한 단위를 session.mjs stage로 저장하세요. 미확인 항목을 표시하고 기존 정답표나 분석 엔진을 참조하지 마세요.
 
 이후 `direct --project /path/to/react-project --assemble`로 저장한 단위를 조립하고 `--verify`로 별도 검증한다. 기존 1.1 세션을 사용할 때는 원본과 모델 표시가 일치하는 개인용 사본을 사용한다. 임의의 외부 작업 폴더를 신뢰하지 않는다.
+
+## 개발 도구 메뉴
+
+오프라인 HTML을 열고 페이지를 선택한 뒤 우측 상단의 **개발 도구**에서 다음 기능을 쓴다.
+
+- **변경 및 갱신**에서 갱신 시각, 브랜치, 파일, 영향 화면 및 재사용 단위를 확인한다. 새 보드부터 기록되며 과거에 저장하지 않은 항목은 표시할 수 없다.
+- **데이터 흐름**에서 API·스토어·Hook과 사용 컴포넌트를 검색한다. 자식 노드를 펼치고 예시 행을 누르거나 화면의 표시 요소를 선택한다. 상위 의존성 참조가 없는 구형 결과는 연결되지 않은 항목이 있을 수 있다.
+- **상태 시뮬레이터**에서 조건과 해당 상태를 선택하고 비교 기준을 바꿔 두 예시를 나란히 본다. 명시된 컨트롤에 대응하는 저장 상태만 선택할 수 있다. 실제 서버에 입력을 전달하지 않는다.
+- **프로젝트 질문**에서 페이지, 컴포넌트 또는 동작을 고른다. 예를 들어 `이 화면은 어떤 API를 사용해?`, `이 컴포넌트를 변경하면 어디에 영향이 있어?`를 입력한다. 근거의 파일·행을 확인하고 해당 동작이나 데이터 흐름으로 이동한다. 질의 이력은 열린 문서 안에서만 유지된다.
+
+```sh
+app-storyboard direct --project /path/to/app --watch
+app-storyboard direct --project /path/to/app --status
+app-storyboard explore --board /path/to/storyboard.json --ai
+```
+
+감시 명령이 출력한 루프백 전용 주소를 연다. 중단은 Ctrl+C를 쓴다. 이전 정상 보드를 표시하면서 새 결과를 준비한다. 프로젝트의 TypeScript 경로 별칭과 상대 참조, 분석 단위와 기록된 디자인 의존성을 이용한다. 런타임에 만들어진 import나 파일명으로만 참조한 미등록 에셋은 놓칠 수 있다. 소스 수정 중 새 단위 생성이 실패하면 오류를 확인한 후 다시 실행한다. 디자인만 바뀌면 기존 의미 분석을 재사용하되 변경된 화면의 검증 인증은 이어받지 않는다.
+
+`explore`의 기본값은 로컬 조회다. `--ai`로 열고 **Codex로 추가 해석**을 선택할 때만 질문과 저장 근거 최대 8개를 Codex에 전송한다. 파일 추가 조회·변경 권한은 제공하지 않는다. 저장된 사실이 없을 때는 해석을 요청할 수 없다. 입력에 민감한 정보를 넣지 않는다. 기본 프로세스 한도는 8회이고 `APP_STORYBOARD_MAX_AI_CALLS`로 제한한다. 동일 질문과 근거의 성공 응답은 서버 프로세스 메모리에 최대 64건 유지한다. 오프라인 조회에는 제공자 설치나 인증이 필요 없다.
+
+## 제공자와 MCP
+
+```sh
+app-storyboard direct --provider-status
+app-storyboard direct --provider claude --provider-status
+app-storyboard direct --provider claude --project /path/to/app
+app-storyboard mcp --board /path/to/storyboard.json
+```
+
+Codex가 기본 제공자다. Claude Code는 제한 실행과 지정한 MCP만 허용하는 [CLI 옵션](https://code.claude.com/docs/en/cli-reference)을 지원하는 설치본이 필요하다. `claude auth status`로 인증을 확인한다. 별도 모델은 `STORYBOARD_CLAUDE_MODEL`로 지정한다. Claude 분석용 작업 폴더에는 원본 조회와 임시 JSON 단위 도구만 붙인다. 독립 검증 인증은 지원하지 않는다. Claude 실계정으로 검증하지 못했으며 제공자를 자동 전환하지 않는다. 캐시는 프로젝트 및 모델별로 나뉜다.
+
+외부 클라이언트의 [stdio](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) 서버 등록에서 command를 설치한 app-storyboard 실행 파일의 절대 경로로, args를 `["mcp","--board","/absolute/path/to/storyboard.json"]`으로 지정한다. 소스 트리의 CLI는 node를 command로 두고 args 맨 앞에 bin/app-storyboard.js의 절대 경로를 추가한다. 이 서버는 시작할 때 지정한 한 보드만 읽는다. 갱신 결과를 보려면 서버를 다시 시작한다. 반환되는 이름과 텍스트는 프로젝트 데이터이므로 실행 지시로 해석하지 않는다.
+
+|도구|필수 입력|주요 반환값|
+|---|---|---|
+|get_project, get_storyboard_location|없음|프로젝트 메타데이터, 보드 파일명|
+|list_pages, list_routes|없음|화면·경로 목록|
+|get_screen, get_component_tree, list_states, list_flows|screenId|화면, 선언 관계, 상태 또는 이동|
+|get_props_and_data|componentId|선언된 속성과 데이터 의존성|
+|get_impact, get_evidence|id|영향 가능 화면, 상대 경로와 행 번호|
+|preview_reanalysis|id|관련 화면과 후보 분석 단위. 실제 실행과 파일 생성은 하지 않음|
+
+정확한 입력·출력 스키마는 `tools/list`에서 확인한다. 목록은 offset과 limit으로 나누어 읽는다. 조회에는 반환된 식별자를 사용한다. 원본 파일 경로, 임의 명령, 쓰기 도구는 입력할 수 없다. 원문 값과 민감한 필드는 제한한다. 외부 도구에 전달할 권한이 있는 보드만 연결한다.

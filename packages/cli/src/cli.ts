@@ -42,8 +42,10 @@ const help = [
   "app-storyboard analyze [--session <alias>] [--guest | --reauth | --forget-session] [--storage-state <test-session.json|->]",
   "app-storyboard analyze --verbose",
   "app-storyboard analyze --viewport <mobile|desktop|tablet|WIDTHxHEIGHT>",
+  "app-storyboard mcp --board <storyboard.json>",
+  "app-storyboard direct --provider-status [--provider codex|claude]",
   "app-storyboard explore --board <storyboard.json> [--port <number>] [--ai]",
-  "app-storyboard direct --project <directory> [--output <private directory>] [--watch | --prepare | --assemble | --status | --verify | --export <new.html>]",
+  "app-storyboard direct --project <directory> [--provider codex|claude] [--output <private directory>] [--watch | --prepare | --assemble | --status | --verify | --export <new.html>]",
   "direct uses authenticated Codex for source reconstruction and independent Playwright MCP QA. --prepare starts a session without calling AI.",
   "app-storyboard source [--project <directory>] [--app <name|path>] [--output <directory>] [--no-ai] [--no-preview] [--preview-limit <n>] [--capture <isolated run>] [--no-view]",
   "source uses Codex for component and flow interpretation. Isolated previews run by default. --no-preview skips rendering. view --result opens the saved board offline.",
@@ -78,6 +80,10 @@ async function main(workflow?: AnalysisWorkflow): Promise<AnalysisSummary | void
   }
 
   const cwd = process.cwd();
+  if (command === "mcp") {
+    const { mcpCommand } = await import("./direct-mcp.js");
+    return mcpCommand(args, cwd);
+  }
   if (command === "explore") {
     const { exploreCommand } = await import("./direct-explore.js");
     return exploreCommand(args,cwd);
@@ -772,7 +778,8 @@ async function showAnalysis(directory: string, noView?: boolean, workflow?: Anal
   return summary;
 }
 
-const run = (process.argv.includes("--goal-ai") || process.env.APP_STORYBOARD_MAX_AI_CALLS !== undefined ||
+// 상주 서버는 요청별로 집계한다. 시작할 때 측정을 끝내면 실행 중 호출 수가 0으로 남는다.
+const run = !["mcp","explore"].includes(process.argv[2]) && (process.argv.includes("--goal-ai") || process.env.APP_STORYBOARD_MAX_AI_CALLS !== undefined ||
   ["source", "analyze", "wireframe", "refresh-images"].includes(process.argv[2])) && !process.argv.includes("--help") ? () => measureAnalysis(main) : main;
 async function runCommand() {
   const interactive = ["analyze","refresh-images"].includes(process.argv[2]) && process.stdin.isTTY && process.stderr.isTTY && process.stdout.isTTY &&

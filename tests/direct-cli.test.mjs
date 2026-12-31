@@ -129,3 +129,28 @@ test("a direct draft preserves citations and submit semantics without creating a
   const unchanged = JSON.stringify(result, null, 2);
   assert.equal(normalizeDirectUnit(unchanged), unchanged);
 });
+
+test("providers never share analysis or fall back silently", async t => {
+  const { run } = await fixture(t);
+  const codex = await run("--prepare");
+  const claude = await run("--provider","claude","--prepare");
+  assert.notEqual(codex.store,claude.store);
+  assert.match(JSON.parse(await readFile(join(claude.store,"session.json"))).model,/Claude/);
+  await assert.rejects(run("--provider","unknown","--prepare"),/unsupported provider/i);
+  await assert.rejects(run("--provider","claude","--verify"),/independent/i);
+});
+
+test("file tools mask private literals and retain evidence positions", async t => {
+  const { project,run } = await fixture(t);
+  const { work, runner } = await run("--prepare");
+  await writeFile(join(project,"App.jsx"), 'const config = {apiKey: "test-value-abc"}\nconst mail = "person@example.org"\nconst Home = () => <main/>');
+  const {stdout} = await exec(process.execPath,[join(runner,"files.mjs"),work,"read","App.jsx"]);
+  assert.doesNotMatch(stdout,/test-value-abc|person@/);
+  assert.match(stdout,/3 const Home/);
+  await writeFile(join(project,"config.yaml"),"apiKey: sample-test\nsecret: |\n  hidden-block");
+  await writeFile(join(project,"storage.json"),'{"cookies":[],"origins":[]}');
+  const read = (...args) => exec(process.execPath,[join(runner,"files.mjs"),work,...args]);
+  await assert.rejects(read("read","config.yaml"),/Excluded sensitive/);
+  await assert.rejects(read("read","storage.json"),/Excluded sensitive/);
+  assert.match((await read("search","Home")).stdout,/3 const Home/);
+});

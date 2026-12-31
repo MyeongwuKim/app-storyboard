@@ -68,7 +68,7 @@ export function reserveAiCall() {
   const budget = measurement.getStore()?.budget ?? (standalone ??= aiBudget());
   if (budget.limit !== undefined && budget.used >= budget.limit) {
     if (!budget.blocked) {
-      budget.blocked = new Error(`AI call limit reached (APP_STORYBOARD_MAX_AI_CALLS=${budget.limit}). No more Codex processes will start in this analysis.`);
+      budget.blocked = new Error(`AI call limit reached (APP_STORYBOARD_MAX_AI_CALLS=${budget.limit}). No more AI processes will start in this analysis.`);
       analysisLog(budget.blocked.message, true);
     }
     throw budget.blocked;
@@ -137,7 +137,7 @@ function addUsage(previous: Usage | undefined, value: Usage) {
     outputTokens: (previous?.outputTokens ?? 0) + value.outputTokens };
 }
 
-/** Codex가 사용량을 보고한 호출만 합산한다. 캐시 입력은 전체 입력 토큰에 포함된 수치다. */
+/** 제공자가 사용량을 보고한 호출만 합산한다. 캐시 입력은 전체 입력 토큰에 포함된 수치다. */
 export function recordUsage(stage: Stage, usage: Omit<Usage, "calls">) {
   const state = measurement.getStore();
   if (!state) return;
