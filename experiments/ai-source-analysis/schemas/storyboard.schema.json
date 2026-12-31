@@ -95,6 +95,9 @@
         "name": {"type": "string", "minLength": 1},
         "kind": {"type": "string", "minLength": 1},
         "fields": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 0},
+        "reason": {"type":"string","minLength":1},
+        "upstreamRefs": {"type":"array","items":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]*$"},"uniqueItems":true},
+        "status": {"enum":["source","inferred","unknown"]},
         "componentRefs": {
           "type": "array",
           "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},

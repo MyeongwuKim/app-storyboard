@@ -43,6 +43,12 @@ function collect(work) {
   const session = json(path.join(work, 'session.json'))
   const cache = optional(path.join(work, 'draft.json'), null)
   // 기존 지문 형식은 그대로 읽는다. 새 분석부터 목록 변경과 개별 화면의 인용을 분리한다.
+  // 1.1의 추가 필드는 선택 사항이다. 이 명시적 버전 조합만 기존 입력 지문과 호환된다.
+  const oldBoard = path.join(work, 'storyboard.json')
+  const prior = cache && fs.existsSync(oldBoard) && hash(fs.readFileSync(oldBoard)) === cache.hash
+    ? (cache.inputContract || json(oldBoard).metadata?.contractHash) : null
+  const inputContract = contract === '3af208ee531fa1dd8c8ceb74b5849159aee6f26170bd01b9949ffdf9b3e414f6' &&
+    prior === '7ace5fded1e8e7b21f4bc241a2c1fcf6a1af9f468b6abc5b3aee0df62598c4ee' ? prior : contract
   const scoped = !cache || !!cache.scoped
   const projectIndex = indexProject(session.root, cache?.index)
   const ids = new Map(),
@@ -127,7 +133,7 @@ function collect(work) {
     })
     const listing = u.project && !scoped ? digest(list(session.root)) : null
     const fingerprint = digest([
-      contract,
+      inputContract,
       session.model,
       session.mode,
       session.settings || {},
@@ -213,6 +219,7 @@ function collect(work) {
     board,
     inputs,
     projectIndex,
+    inputContract,
     reviewKey,
     scoped,
     cache,
@@ -294,7 +301,7 @@ function usage(work, session, inputs, sources) {
 }
 // 초안은 부분 재사용할 수 있지만 원본 대조와 브라우저 검증을 통과해야 완료된다.
 export function finish(work, previousPlan) {
-  const { board, inputs, projectIndex, scoped, session, units, report, cache, saved, designKey } = collect(work)
+  const { board, inputs, projectIndex, inputContract, scoped, session, units, report, cache, saved, designKey } = collect(work)
   const html = path.join(work, 'storyboard.html')
   if (report.draftHit) {
     // 이전 버전의 초안에는 직접 인용한 파일만 있다. 최초 재사용 시점부터 간접 입력을 추적한다.
@@ -327,7 +334,7 @@ export function finish(work, previousPlan) {
     mode: session.mode,
     started: session.started,
     finished: new Date().toISOString(),
-    contractHash: contract,
+    contractHash: report.designOnly ? json(saved).metadata.contractHash : contract,
     units,
     sourceHashes,
     componentHashes,
@@ -372,6 +379,7 @@ export function finish(work, previousPlan) {
   write(path.join(work, 'draft.json'), {
     designKey,
     index: projectIndex,
+    inputContract,
     scoped,
     explorer,
     keys: Object.fromEntries(units.map((u) => [u.id, u.key])),

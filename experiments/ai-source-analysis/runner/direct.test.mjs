@@ -371,3 +371,20 @@ test('page evidence in the inventory does not invalidate a sibling page', t => {
   fs.writeFileSync(path.join(root,'theme.css'), 'div{}')
   assert.deepEqual(inspect(work).stale,['page'])
 })
+
+test('explicit upstream dependencies must exist and point to data, never an element', () => {
+  const b = structuredClone(sample)
+  b.dependencies = [
+    { ...ref,id:'query',kind:'API',name:'GET /items',fields:['item'],componentRefs:['page'] },
+    { ...ref,id:'filtered',kind:'Hook',name:'useItems',fields:['item'],componentRefs:['page'],upstreamRefs:['query'],status:'source' },
+  ]
+  validate(b,true)
+  b.dependencies[1].status = 'unknown'
+  assert.throws(() => validate(b,true), /Missing reason/)
+  b.dependencies[1].reason = 'The active provider depends on the runtime'
+  validate(b,true)
+  for (const id of ['unknown','open','filtered']) {
+    b.dependencies[1].upstreamRefs = [id]
+    assert.throws(() => validate(b,true))
+  }
+})

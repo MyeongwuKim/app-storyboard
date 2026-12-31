@@ -199,7 +199,7 @@ export function planChanges(previous, index, units = [], board = {}) {
   for (const group of ['components', 'routes', 'layouts', 'screens', 'states', 'elements', 'actions',
     'dependencies', 'samples', 'styles', 'assets', 'transitions']) {
     for (const row of board[group] || []) {
-      for (const ref of [...(row.sourceRefs || []), ...(row.children || []).filter(id => !entries.has(id)), ...(row.states || []),
+      for (const ref of [...(row.sourceRefs || []), ...(row.upstreamRefs || []), ...(row.children || []).filter(id => !entries.has(id)), ...(row.states || []),
         ...(row.actionRefs || []), ...(row.styleRefs || []), row.componentRef, row.layoutRef,
         row.rootRef, row.routeRef, row.overlayRef, row.assetRef, row.repeatRef, row.dependencyRef])
         if (ref) link(owners, ref, row.id)

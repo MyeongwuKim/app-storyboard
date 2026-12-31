@@ -51,6 +51,7 @@ function setupWorkbench() {
     trigger.setAttribute('aria-expanded', String(open))
   }
   for (const [id, label, run] of [
+    ['flow', '데이터 흐름', () => showDataFlow()],
     ['updates', '변경 및 갱신', showChanges],
   ]) {
     button(list, label, () => {toggle(false);run()}).id = 'dev-' + id

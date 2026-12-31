@@ -1,0 +1,76 @@
+#detail[data-dev="flow"] #facts { padding: 0 14px; flex: 1; min-height: 0 }
+#detail[data-dev="flow"] .devPane {
+  display: grid;
+  height: 100%;
+  grid-template-rows: auto auto minmax(0, 1.2fr) minmax(0, 1fr);
+}
+.flowTools { display: flex; align-items: center; gap: 3px; padding: 8px 0 }
+.flowTools input {
+  min-width: 0;
+  flex: 1;
+  padding: 7px;
+  font-size: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+#facts .flowTools button { border: none; width: auto; padding: 6px; font-size: 12px }
+#flowDetails, #flowGraph { overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; min-width: 0 }
+#flowDetails { padding: 12px 3px 26px; border-top: 1px solid var(--line); line-height: 1.55 }
+#flowDetails h3 { margin: 0 0 6px; color: var(--teal); font-size: 15px }
+#flowDetails h4, #flowGraph h4 { margin: 10px 0 5px }
+#flowGraph { background: #f6f9f9; border-radius: 8px; padding: 2px 10px 14px; margin-bottom: 10px }
+.flowNode { position: relative; margin-top: 6px; min-width: 160px }
+#flowGraph .flowLine button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid #dbe4e4;
+  border-radius: 7px;
+  background: white;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+#flowGraph .flowLine button:hover { border-color: #79a8a4 }
+#flowGraph .flowLine button[aria-current] { background: #ecffde; border-color: var(--teal) }
+.flowLine b { font-weight: 550 }
+#flowGraph .flowLine small { margin: 0 0 0 auto; flex: none; font-size: 11px }
+.flowLine span {
+  flex: none;
+  border-radius: 4px;
+  padding: 2px 4px;
+  background: #e9eef1;
+  color: #475861;
+  font-size: 10px;
+}
+.flowLine [data-kind="API"] span { background: #dfeafe; color: #225aa5 }
+.flowLine [data-kind="Hook"] span { background: #eee8ff; color: #6536b3 }
+.flowLine [data-kind="Store"] span { background: #ffebdc; color: #994d0c }
+.flowLine [data-kind="예시"] span { background: #fff3d4; color: #815b00 }
+.flowLine [data-kind="행"] span, .flowLine [data-kind="인스턴스"] span { background: #d8f4ed; color: #136354 }
+.flowChildren { margin-left: 10px; padding-left: 12px; border-left: 1px solid #a4bdbb }
+#flowGraph summary {
+  position: absolute;
+  left: 0;
+  width: 25px;
+  text-align: center;
+  border: 0;
+  padding: 0;
+  font-size: 13px;
+  color: var(--teal);
+}
+.flowNode:has(> details) > .flowLine { padding-left: 24px }
+#flowGraph .flowEdge { display: block; font-size: 10px; margin-bottom: 3px }
+.flowEdge::before { content: '⟶'; margin: 0 5px 0 -13px; color: #638783 }
+@media (max-width: 1050px) {
+  #workspace:has(#detail[data-dev="flow"]) { flex-direction: column }
+  #workspace:has(#detail[data-dev="flow"]) #desk { min-height: 0 }
+  #workspace #detail[data-dev="flow"] { position: static; width: 100%; height: 56%; box-shadow: none; border-top: 1px solid var(--line) }
+  #detail[data-dev="flow"] > header { padding: 3px 12px }
+  #detail[data-dev="flow"] .devPane { padding-top: 5px }
+  #detail[data-dev="flow"] .devPath { padding-bottom: 4px }
+}
+#flowGraph .flowLine .flowRelated { background: #f0faf9; border-color: #5da7a0 }
+#flowGraph summary { top: 8px }
+#flowGraph .flowEdge ~ details > summary { top: 25px }
+#flowDetails > small { display: block }

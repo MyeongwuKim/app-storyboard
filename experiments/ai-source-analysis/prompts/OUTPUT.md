@@ -8,7 +8,7 @@ Write WORK/units/<id>.json incrementally. Each document is {"id":"...","dependsO
 - routes path,componentRef?,layoutRef?,redirect?,condition?,reason? (path may be symbolic)
 - layouts name,rootRef (element ID with tag slot at content position)
 - components name,children?:component ID[],props?:string[],rootRef?:element ID,reason?
-- dependencies name,kind (free description),fields:string[],componentRefs:component ID[]
+- dependencies name,kind (free description),fields:string[],componentRefs:component ID[], upstreamRefs?:dependency ID[], status?:source | inferred | unknown, reason? (required for unknown). Separate the actual API, Hook, Store, Context and derived transformations when supported. Point upstream to direct producers only and name consuming components. Cite transfer and declaration lines, record element.props at the call site separately from the component prop names. Omit unsupported connections and never copy credentials, headers or actual payloads.
 - samples name,dependencyRef,data:array of 1–2 flat records with string, boolean or number values. Fictional only.
 - styles css:CSS object
 - assets name,data (legacy local PNG,JPEG or WebP). Prefer the visual references below; never generate raw asset bytes or SVG geometry.

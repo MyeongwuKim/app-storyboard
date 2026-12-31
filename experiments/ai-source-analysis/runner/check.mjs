@@ -57,6 +57,7 @@ export function validate(board, partial = false) {
     layoutRef: 'layouts',
     rootRef: 'elements',
     dependencyRef: 'dependencies',
+    upstreamRefs: 'dependencies',
     styleRefs: 'styles',
     actionRefs: 'actions',
     repeatRef: 'samples',
@@ -81,6 +82,7 @@ export function validate(board, partial = false) {
         for (const key of [value].flat())
           demand(owners.get(key) === expected, id + '.' + k + ' → ' + key + ' expected ' + expected)
     }
+    if (r.upstreamRefs) demand(!r.upstreamRefs.includes(id), 'Self dependency ' + id)
     if (r.status === 'original') throw Error('Direct analysis cannot attest runtime rendering ' + id)
     if (['partial', 'structure', 'unknown'].includes(r.status)) demand(r.reason, 'Missing reason ' + id)
   }
