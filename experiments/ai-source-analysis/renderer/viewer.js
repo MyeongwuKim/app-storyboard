@@ -131,6 +131,7 @@ function notify(text) {
   timer = setTimeout(() => ($('notice').hidden = true), 2600)
 }
 function panel(title) {
+  pane.removeAttribute("data-dev")
   $('heading').textContent = title
   pane.hidden = false
   facts.replaceChildren()
@@ -1256,6 +1257,7 @@ function drawEdges() {
 }
 
 function closePanel() {
+  pane.removeAttribute('data-dev')
   pane.hidden = true
   selectedEdge = undefined
   schedule()
@@ -1423,6 +1425,7 @@ function updateOrigin(e) {
 }
 $('cards').addEventListener('scroll', updateOrigin, true)
 $('cards').addEventListener('load', updateOrigin, true)
+setupWorkbench()
 document.title = project.name + ' · 소스 스토리보드'
 $('title').textContent = project.name
 $('count').textContent = ranked.length

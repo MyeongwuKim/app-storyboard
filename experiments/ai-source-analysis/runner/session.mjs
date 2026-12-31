@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { hash, json, write, writeArtifact, resolveFile, list } from './files.mjs'
+import { indexProject, planChanges } from './impact.mjs'
 import { groups, checkUnit, validate } from './check.mjs'
 
 const contract = hash(
@@ -41,6 +42,9 @@ export function init(work, project, model, revision = 'local') {
 function collect(work) {
   const session = json(path.join(work, 'session.json'))
   const cache = optional(path.join(work, 'draft.json'), null)
+  // 기존 지문 형식은 그대로 읽는다. 새 분석부터 목록 변경과 개별 화면의 인용을 분리한다.
+  const scoped = !cache || !!cache.scoped
+  const projectIndex = indexProject(session.root, cache?.index)
   const ids = new Map(),
     refs = new Map(),
     inputs = new Map()
@@ -94,6 +98,7 @@ function collect(work) {
     for (const g of groups)
       for (const row of u[g] || [])
         for (const r of row.sourceRefs || []) {
+          if (scoped && u.project && g === 'screens' && !u.sources?.some(s => s.id === r)) continue
           if (refs.has(r)) files.add(refs.get(r).file)
         }
     const names = [...files].sort()
@@ -120,7 +125,7 @@ function collect(work) {
       const input = fileKey(n)
       return visualFiles.has(n) && automatic.has(n) && !manual.has(n) && input.hash ? 'design' : input.hash
     })
-    const listing = u.project ? digest(list(session.root)) : null
+    const listing = u.project && !scoped ? digest(list(session.root)) : null
     const fingerprint = digest([
       contract,
       session.model,
@@ -138,16 +143,24 @@ function collect(work) {
     return entry
   }
   const units = [...ids.keys()].map(key)
+  // 명시한 단위 키 외에도 직접 인용하지 않은 import 대상의 변경을 반영한다.
+  const impact = planChanges(cache?.index, projectIndex, units, board)
+  const indirect = new Set(impact.affected)
+  // 새 파일이 라우트를 제공하는지는 목록 담당 단위에서 확인한다. 무관한 형제까지 전파하지 않는다.
+  if (impact.changes.some(c => !c.design && c.kind !== 'modified'))
+    for (const u of ids.values()) if (u.project) indirect.add(u.id)
+  // 단위 키가 그대로라도 가져온 함수가 변경됐으면 이전의 수동 검토를 재사용하지 않는다.
+  const reviewKey = digest(impact.changes.filter(c => !c.design).map(c => [c, projectIndex.files[c.file]?.hash]))
   const reuse = [],
     stale = [],
     checkpoints = [],
     invalidCheckpoints = []
   for (const u of units) {
-    if (cache?.keys?.[u.id] === u.key) reuse.push(u.id)
+    if (cache?.keys?.[u.id] === u.key && !indirect.has(u.id)) reuse.push(u.id)
     else {
       stale.push(u.id)
       const check = optional(path.join(work, 'checkpoint-' + u.id + '.json'), null)
-      if (check?.key === u.key) checkpoints.push(u.id)
+      if (check?.key === u.key && (!indirect.has(u.id) || check.reviewKey === reviewKey)) checkpoints.push(u.id)
       else if (check) invalidCheckpoints.push(u.id)
     }
   }
@@ -161,11 +174,22 @@ function collect(work) {
     hash(fs.readFileSync(saved)) === cache.hash &&
     json(saved).metadata.revision === session.revision
   const designOnly = sourceHit && cache.designKey !== designKey
+  // 이미 안전 검사를 거친 자산 지문끼리 비교한다. 바이너리를 텍스트 읽기 허용 목록에 넣지 않는다.
+  if (designOnly) {
+    const resources = b => new Map((b.design?.resources || []).filter(r => r.file && r.hash)
+      .map(r => [r.file, r.hash]))
+    const before = resources(json(saved)), after = resources(board)
+    const known = new Set(impact.changes.map(change => change.file))
+    for (const file of new Set([...before.keys(), ...after.keys()])) {
+      if (!known.has(file) && before.get(file) !== after.get(file))
+        impact.changes.push({kind: !after.has(file) ? 'removed' : !before.has(file) ? 'added' : 'modified', file, design:true})
+    }
+  }
   const draftHit = sourceHit && !designOnly
   // 인증은 분석 입력과 HTML이 모두 유지되는 동안에만 유효하다.
   const receipt = optional(path.join(work, 'completed.json'), null)
   const artifact = draftHit ? validate(json(saved)) : null
-  const htmlHash = artifact ? hash(render(artifact)) : null
+  const htmlHash = artifact ? hash(render(artifact, cache.explorer)) : null
   const html = path.join(work, 'storyboard.html')
   const htmlCurrent = !!(htmlHash && fs.existsSync(html) && hash(fs.readFileSync(html)) === htmlHash)
   const hit = !!(
@@ -188,11 +212,18 @@ function collect(work) {
     session,
     board,
     inputs,
+    projectIndex,
+    reviewKey,
+    scoped,
     cache,
     units,
     saved,
     designKey,
     report: {
+      needsIndex: draftHit && !cache.index,
+      inputKey: digest(projectIndex.files),
+      plan: { ...impact, affected: stale, reuse, branch: projectIndex.branch, commit: projectIndex.commit,
+        lastUpdate: cache?.explorer?.plan?.updated ?? null },
       reuse,
       stale,
       removed,
@@ -211,10 +242,10 @@ function collect(work) {
 }
 export const inspect = (work) => collect(work).report
 export function stage(work, id) {
-  const { units, inputs } = collect(work)
+  const { units, inputs, reviewKey } = collect(work)
   const unit = units.find((u) => u.id === id)
   if (!unit || unit.files.some((f) => !inputs.get(f).hash)) throw Error('Missing unit or input ' + id)
-  write(path.join(work, 'checkpoint-' + unit.id + '.json'), unit)
+  write(path.join(work, 'checkpoint-' + unit.id + '.json'), { ...unit, reviewKey })
 }
 function log(work) {
   const file = path.join(work, 'reads.ndjson')
@@ -262,12 +293,14 @@ function usage(work, session, inputs, sources) {
   }
 }
 // 초안은 부분 재사용할 수 있지만 원본 대조와 브라우저 검증을 통과해야 완료된다.
-export function finish(work) {
-  const { board, inputs, session, units, report, cache, saved, designKey } = collect(work)
+export function finish(work, previousPlan) {
+  const { board, inputs, projectIndex, scoped, session, units, report, cache, saved, designKey } = collect(work)
   const html = path.join(work, 'storyboard.html')
   if (report.draftHit) {
+    // 이전 버전의 초안에는 직접 인용한 파일만 있다. 최초 재사용 시점부터 간접 입력을 추적한다.
+    if (!cache.index) write(path.join(work, 'draft.json'), { ...cache, index: projectIndex })
     const savedBoard = validate(json(saved))
-    if (!report.htmlCurrent) writeArtifact(html, render(savedBoard))
+    if (!report.htmlCurrent) writeArtifact(html, render(savedBoard, cache.explorer))
     return savedBoard
   }
   if (
@@ -305,7 +338,12 @@ export function finish(work) {
     progress: progress(board),
   }
   const result = validate({ schemaVersion: '1.1', metadata, ...board })
-  const markup = render(result)
+  // 계획은 뷰어용 부가 정보다. 기존 1.1 분석 데이터와 독립 검증 기준을 변경하지 않는다.
+  const plan = previousPlan || report.plan
+  const explorer = { plan: { ...plan, updated: metadata.finished,
+    commit: projectIndex.commit, branch: projectIndex.branch,
+    affected: units.filter(u => !plan.reuse.includes(u.id)).map(u => u.id) } }
+  const markup = render(result, explorer)
   if (report.designOnly) {
     // 자동 수집으로 다시 읽은 디자인 파일의 근거만 별도 기록한다. 후속 JSX 변경 시
     // 기존 분석자가 읽은 소스와 이 기록을 구분하고 AI 조회량에서는 제외한다.
@@ -333,6 +371,9 @@ export function finish(work) {
   writeArtifact(html, markup)
   write(path.join(work, 'draft.json'), {
     designKey,
+    index: projectIndex,
+    scoped,
+    explorer,
     keys: Object.fromEntries(units.map((u) => [u.id, u.key])),
     hash: hash(fs.readFileSync(saved)),
   })

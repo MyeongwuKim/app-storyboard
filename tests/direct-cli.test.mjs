@@ -92,14 +92,22 @@ test("a session draft reopens and exports offline but cannot be exported after a
   assert.deepEqual(await readFile(out), await readFile(draft.html));
   await assert.rejects(run("--export", out), /EEXIST/);
   await writeFile(join(project, "theme.css"), ".button { color: blue }");
-  assert.equal((await run("--status")).designOnly, true);
+  const pending = await run("--status");
+  assert.equal(pending.designOnly, true);
+  assert.deepEqual(pending.plan.changes.map(c => [c.kind, c.file]), [["modified","theme.css"]]);
+  assert.deepEqual(pending.plan.reuse, ["page"]);
   const refresh = await run();
   assert.notEqual(refresh.boardHash, draft.boardHash);
   assert.equal(refresh.hit, false);
   assert.equal(JSON.parse(await readFile(refresh.board, "utf8")).elements[0].computed.style.color, "blue");
   assert.equal((await run()).boardHash, refresh.boardHash);
   await writeFile(join(project, "App.jsx"), "export const App = () => null");
-  assert.deepEqual((await run("--status")).stale, ["page"]);
+  const modified = await run("--status");
+  assert.deepEqual(modified.stale, ["page"]);
+  assert.ok(modified.plan.pages.includes("home"));
+  const lastGood = await readFile(refresh.html);
+  await assert.rejects(run(), /AI call limit reached/);
+  assert.deepEqual(await readFile(refresh.html), lastGood);
   await assert.rejects(run("--export", join(root, "changed.html")), /draft/i);
 });
 

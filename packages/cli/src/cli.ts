@@ -42,7 +42,7 @@ const help = [
   "app-storyboard analyze [--session <alias>] [--guest | --reauth | --forget-session] [--storage-state <test-session.json|->]",
   "app-storyboard analyze --verbose",
   "app-storyboard analyze --viewport <mobile|desktop|tablet|WIDTHxHEIGHT>",
-  "app-storyboard direct --project <directory> [--output <private directory>] [--prepare | --assemble | --status | --verify | --export <new.html>]",
+  "app-storyboard direct --project <directory> [--output <private directory>] [--watch | --prepare | --assemble | --status | --verify | --export <new.html>]",
   "direct uses authenticated Codex for source reconstruction and independent Playwright MCP QA. --prepare starts a session without calling AI.",
   "app-storyboard source [--project <directory>] [--app <name|path>] [--output <directory>] [--no-ai] [--no-preview] [--preview-limit <n>] [--capture <isolated run>] [--no-view]",
   "source uses Codex for component and flow interpretation. Isolated previews run by default. --no-preview skips rendering. view --result opens the saved board offline.",
