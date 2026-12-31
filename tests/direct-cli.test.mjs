@@ -276,6 +276,7 @@ process.stdin.on("end",async()=>{
  fs.writeFileSync("truth.json",JSON.stringify(truth))
  statuses.push(await get())
  fs.writeFileSync("statuses.json",JSON.stringify(statuses))
+ fs.writeFileSync("isolation.json",JSON.stringify(process.argv.slice(2)))
 })
 `);
   const {readdir}=await import("node:fs/promises");
@@ -283,5 +284,12 @@ process.stdin.on("end",async()=>{
   await assert.rejects(run("--verify"),/Missing independent Playwright/);
   const review=(await readdir(resumed.work)).find(name=>name.startsWith("review-")&&!prior.has(name));
   assert.deepEqual(JSON.parse(await readFile(join(resumed.work,review,"statuses.json"),"utf8")),[403,403,403,200,403]);
+  const args=JSON.parse(await readFile(join(resumed.work,review,"isolation.json"),"utf8"));
+  const progress=JSON.parse(await readFile(join(resumed.work,review+".progress.json"),"utf8"));
+  assert.equal(progress.stage,"unverified");
+  assert.equal(progress.boardHash,resumed.boardHash);
+  assert.ok(progress.saved.includes("truth.json"));
+  assert.ok(args.includes("--ignore-user-config"));
+  assert.ok(args.some(arg=>arg.includes("--isolated")&&arg.includes("--executable-path")&&arg.includes("--allowed-origins")&&!arg.includes("cdp-endpoint")));
   assert.equal((await run("--status")).hit,false);
 });
