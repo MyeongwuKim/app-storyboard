@@ -20,7 +20,7 @@ interface Report {
   stale: string[]; reuse: string[]; removed: string[]; orphanActions: string[];
 }
 interface Session {
-  verifySample(work:string):void;
+  verifySample(work:string, root:string):void;
   resume(store:string,work:string,normalize:typeof normalizeDirectUnit,target?:string): {interrupted:boolean;continued:string[];repair:unknown[];pending:string[]};
   init(work: string, root: string, model: string): void;
   inspect(work: string): Report;
@@ -243,6 +243,8 @@ async function verify(store: string, work: string, runner: string, session: Sess
   const route = "/" + randomUUID() + ".html";
   const bytes = readFileSync(join(work, "storyboard.html"));
   let opened = false;
+  const projectRoot = read(join(work,"session.json")).root;
+  if (typeof projectRoot !== "string") throw Error("Missing review project.");
   let frozen: string | undefined;
   const server = createServer((req, res) => {
     if (req.method !== "GET" || req.url !== route) {
@@ -253,11 +255,12 @@ async function verify(store: string, work: string, runner: string, session: Sess
     try {
       checkPrivate(scratch);
       const truth = readFileSync(join(scratch,"truth.json"));
-      session.verifySample(scratch);
-      if(!frozen){
-        frozen=createHash("sha256").update(truth).digest("hex");
+      session.verifySample(scratch, projectRoot);
+      const digest = createHash("sha256").update(truth).digest("hex");
+      if (!frozen) {
         copyFileSync(join(work,"storyboard.json"),join(scratch,"prediction.json"),1);
-      } else if(frozen!==createHash("sha256").update(truth).digest("hex")) throw Error();
+        frozen = digest;
+      } else if (frozen !== digest) throw Error();
     } catch {
       res.writeHead(403).end();
       return;
@@ -285,6 +288,7 @@ async function verify(store: string, work: string, runner: string, session: Sess
       "Mark missing, partial, unverified or failed checks false. Do not certify the board yourself."
     ].join("\n"), deadline, url);
     checkPrivate(scratch);
+    session.verifySample(scratch, projectRoot);
     const evidence = (name: string) => join(scratch, name);
     const captured = (name: string, w: number, h: number) => {
       const png = readFileSync(evidence(name));

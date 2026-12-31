@@ -75,7 +75,7 @@ function* history(work, start) {
 }
 
 // 통계는 파일·해시·행 기준이며 이전 버전으로 돌아간 경우도 같은 내용으로 집계한다.
-function boundary(work, fallback=0) {
+export function boundary(work, fallback=0) {
   const marker=path.join(work,'read-start.json')
   if(!fs.existsSync(marker))return fallback
   const start=json(marker)

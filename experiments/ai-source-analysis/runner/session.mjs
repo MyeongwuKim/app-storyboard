@@ -6,7 +6,7 @@ import { render } from '../renderer/render.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
-import { readStats, hash, json, write, writeArtifact, resolveFile, list } from './files.mjs'
+import { boundary, readStats, hash, json, write, writeArtifact, resolveFile, list } from './files.mjs'
 import { indexProject, planChanges } from './impact.mjs'
 import { groups, checkUnit, validate } from './check.mjs'
 
@@ -295,7 +295,7 @@ function usage(work, session, inputs, sources) {
     }
   }
   if (gaps.length) throw Error('Unread citation ' + gaps.slice(0,12).join(', '))
-  const current = calls.slice(session.previousReads ?? 0).filter((c) => c.op !== 'design-refresh')
+  const current = calls.slice(boundary(work,session.previousReads ?? 0)).filter((c) => c.op !== 'design-refresh')
   const recent = current.flatMap((r) => r.visited)
   return {
     sessions: session.sessions ?? 1,
@@ -311,8 +311,8 @@ function usage(work, session, inputs, sources) {
   }
 }
 // 예측을 공개하기 전에 각 표본에 실제로 읽은 원본 행이 있는지 별도 세션에서 확인한다.
-export function verifySample(work) {
-  const {root}=json(path.join(work,'session.json'))
+export function verifySample(work,root) {
+  if(typeof root!=='string'||root!==json(path.join(work,'session.json')).root)throw Error('Unexpected QA root')
   const samples=json(path.join(work,'truth.json'))?.samples
   if(!Array.isArray(samples)||!samples.length)throw Error('Expected independent samples')
   const visits=log(work).filter(c=>['read','read-new','search'].includes(c.op)).flatMap(c=>c.visited)

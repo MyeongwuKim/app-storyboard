@@ -250,5 +250,7 @@ process.stdin.on("end",()=>{
   assert.equal(resumed.draftHit,true);
   assert.equal(resumed.hit,false);
   assert.equal(resumed.sourceReads.readLines,0);
+  const board=JSON.parse(await (await import("node:fs/promises")).readFile(resumed.board,"utf8"));
+  assert.equal(board.metadata.usage.readOperations,0);
   assert.equal((await run()).boardHash,resumed.boardHash);
 });
