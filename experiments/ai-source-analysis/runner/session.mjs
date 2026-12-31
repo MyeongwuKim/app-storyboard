@@ -8,7 +8,7 @@ import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { boundary, readStats, hash, json, write, writeArtifact, resolveFile, list } from './files.mjs'
 import { indexProject, planChanges } from './impact.mjs'
-import { groups, checkUnit, validate } from './check.mjs'
+import { groups, prepareUnit, validate } from './check.mjs'
 
 const contract = hash(
   JSON.stringify(
@@ -63,7 +63,7 @@ function collect(work) {
     .filter((n) => n.endsWith('.json'))
     .sort()) {
     const u = json(path.join(dir, f))
-    checkUnit(u)
+    prepareUnit(u)
     if (f !== u.id + '.json') throw Error('Wrong unit filename ' + f)
     ids.set(u.id, u)
     if (u.project) {

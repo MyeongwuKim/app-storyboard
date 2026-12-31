@@ -36,6 +36,17 @@ function shape(rule, value) {
 export function checkUnit(value) {
   shape(unit, value)
 }
+// 스타일 수집기가 같은 파일을 처음 한 번만 적용하는 순서를 따른다.
+// 유효한 기존 단위의 지문은 유지하고 고유 참조가 한도를 넘으면 그대로 거부한다.
+export function prepareUnit(value) {
+  const max = schema.$defs.Visual.properties.sheets.maxItems
+  if (Array.isArray(value?.elements)) for (const el of value.elements) {
+    const refs = el?.visual?.sheets
+    if (Array.isArray(refs) && refs.length > max && refs.every(id => typeof id === 'string'))
+      el.visual.sheets = [...new Set(refs)]
+  }
+  checkUnit(value)
+}
 const demand = (ok, msg) => {
   if (!ok) throw Error(msg)
 }

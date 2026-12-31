@@ -90,3 +90,14 @@ test('QA needs matching independent read evidence before prediction release',asy
   fs.writeFileSync(path.join(dir,file),'Changed')
   assert.throws(()=>verifySample(dir,dir))
 })
+
+test('overlong repeated style imports preserve first-use order without permitting extra distinct sheets',async()=>{
+  const {prepareUnit,checkUnit}=await import('./check.mjs')
+  const visual={sheets:Array(10).fill(['main','shared','theme']).flat()}
+  const unit={id:'a',files:['a'],dependsOn:[],elements:[{id:'e',tag:'div',sourceRefs:['s'],visual}]}
+  assert.throws(()=>checkUnit(unit),/sheets/)
+  prepareUnit(unit)
+  assert.deepEqual(visual.sheets,['main','shared','theme'])
+  visual.sheets=Array.from({length:25},(_,i)=>'style'+i)
+  assert.throws(()=>prepareUnit(unit),/sheets/)
+})

@@ -52,7 +52,7 @@ async function serve(work: string, runner: string, deadline: number) {
   const reader = join(runner, "files.mjs");
   const { writeArtifact } = await import(pathToFileURL(reader).href);
   const { checkDraft } = await import(pathToFileURL(join(runner,"session.mjs")).href);
-  const { checkUnit } = await import(pathToFileURL(join(runner, "check.mjs")).href);
+  const { prepareUnit } = await import(pathToFileURL(join(runner, "check.mjs")).href);
   function call(name: string, input: Record<string, unknown>) {
     if (Date.now() >= deadline) throw Error();
     const { op, args, unit } = input;
@@ -87,7 +87,7 @@ async function serve(work: string, runner: string, deadline: number) {
     if (op === "read" || op === "repair") return readFileSync(file, "utf8");
     if (op === "remove") unlinkSync(file);
     else if (op === "write") {
-      checkUnit(unit);
+      prepareUnit(unit);
       writeArtifact(file, JSON.stringify(unit));
     } else throw Error();
     return "ok";

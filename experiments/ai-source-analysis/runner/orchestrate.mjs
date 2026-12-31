@@ -32,7 +32,7 @@ export function serviceMap(work,board) {
 }
 
 import {write,writeArtifact} from './files.mjs'
-import {checkUnit} from './check.mjs'
+import {prepareUnit} from './check.mjs'
 
 // 실행자가 관리하는 지문은 모델의 출력 폴더 밖에 둔다. 작업 중인 파일은 기존 보드에 합치지 않는다.
 export function resumePlan(store,work,index,contract,normalize,target) {
@@ -68,7 +68,7 @@ export function resumePlan(store,work,index,contract,normalize,target) {
       const dir=submitted.has(name)?units:repair
       try{
         const raw=normalize(fs.readFileSync(path.join(dir,name),'utf8')), unit=JSON.parse(raw)
-        checkUnit(unit)
+        prepareUnit(unit)
         if(name!==unit.id+'.json')throw Error('unit name')
         const files=new Set([...unit.files,...(unit.sources||[]).map(s=>s.file)])
         if(!files.size)throw Error('no source')
