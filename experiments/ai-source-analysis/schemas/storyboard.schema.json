@@ -339,6 +339,7 @@
           "minItems": 1,
           "uniqueItems": true
         },
+        "disabled": {"type":"boolean"},
         "tag": {
           "type": "string",
           "enum": ["div", "main", "header", "footer", "nav", "section", "article", "aside", "span", "p", "strong", "small", "b", "h1", "h2", "h3", "h4", "label", "button", "input", "textarea", "select", "option", "img", "ul", "ol", "li", "table", "thead", "tbody", "tr", "td", "th", "time", "hr", "br", "i", "slot"]
@@ -411,6 +412,7 @@
         "screenRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
         "rootRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
         "status": {"$ref": "#/$defs/AnalysisStatus"},
+        "controls": {"type":"object","maxProperties":32,"propertyNames":{"pattern":"^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$"},"additionalProperties":{"anyOf":[{"type":"string","maxLength":256},{"type":"boolean"},{"type":"number"}]}},
         "overlayRef": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
         "condition": {"type": "string", "minLength": 1},
         "reason": {"type": "string", "minLength": 1}

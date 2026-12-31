@@ -149,3 +149,38 @@ test("direct watch tracks only loaded local binary assets and dependencies once 
   await delay(1200);
   assert.equal(await count(), 3);
 });
+
+test("direct watch notices a repaired image after a failed resource replaces a loaded one", async t => {
+  const logo = "assets/logo.png";
+  const { root, url } = await watch(t, async (root, store) => {
+    if (!existsSync(join(root, "assets"))) {
+      mkdirSync(join(root, "assets"));
+      writeFileSync(join(root, logo), "initial");
+    }
+    const contents = existsSync(join(root, logo)) ? readFileSync(join(root, logo), "utf8") : "missing";
+    const resources = [
+      contents === "missing" ? { status: "failed", reason: "Unavailable or unsupported local resource" }
+        : contents === "broken"
+        ? { file: logo, status: "failed", reason: "Unsupported asset format" }
+        : { file: logo, status: "loaded", hash: hash(contents) },
+      { file: "assets/unknown.png", status: "failed", reason: "Unsupported asset format" },
+    ];
+    const payload = Buffer.from(JSON.stringify({ design: { resources } })).toString("base64");
+    const html = '<template id="input">' + payload + '</template><h1>' + contents + '</h1>';
+    writeFileSync(join(store, "storyboard.html"), html);
+    return hash(html);
+  });
+  const count = async () => (await (await fetch(url + "status")).json()).runs;
+  for (const [content, expected] of [["broken", 2], ["repaired", 3], ["missing", 4], ["restored", 5]]) {
+    if (content === "missing") rmSync(join(root, logo));
+    else writeFileSync(join(root, logo), content);
+    for (let i = 0; i < 25 && await count() < expected; i++) await delay(100);
+    assert.equal(await count(), expected);
+    assert.ok((await (await fetch(url + "storyboard.html")).text()).endsWith("<h1>" + content + "</h1>"));
+    if (content === "broken") {
+      writeFileSync(join(root, "assets/unknown.png"), content);
+      await delay(1200);
+      assert.equal(await count(), expected);
+    }
+  }
+});

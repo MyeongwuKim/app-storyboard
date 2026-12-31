@@ -105,14 +105,14 @@ export function render(input, explorer = {}) {
   const context = Buffer.from(JSON.stringify(explorer)).toString('base64')
   const payload = Buffer.from(JSON.stringify(validate(input))).toString('base64')
   const read = (name) => fs.readFileSync(new URL(name, import.meta.url), 'utf8')
-  const app = ['graph.js', 'labels.js', 'camera.js', 'explorer.js', 'layers.js', 'data-flow.js', 'workbench.js', 'viewer.js']
+  const app = ['graph.js', 'labels.js', 'camera.js', 'explorer.js', 'layers.js', 'data-flow.js', 'simulator.js', 'workbench.js', 'viewer.js']
     .map(read)
     .join('\n;\n')
   const signature = createHash('sha256').update(app).digest('base64')
   return `<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; connect-src 'none'; form-action 'none'; script-src 'sha256-${signature}'; style-src 'unsafe-inline'; font-src data:; img-src data:">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Source storyboard</title>
-<style>${read('board.css')}\n${read('explorer.css')}\n${read('layers.css')}\n${read('data-flow.css')}\n${read('workbench.css')}</style></head>
+<style>${read('board.css')}\n${read('explorer.css')}\n${read('layers.css')}\n${read('data-flow.css')}\n${read('simulator.css')}\n${read('workbench.css')}</style></head>
 <body>
 <header id="bar">${tool('menu', '페이지 목록')}
 <svg width="30" height="30" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="9" fill="#165c54"/><path d="M8 9h6v14H8zm10 0h6v6h-6zm0 9h6v5h-6z" fill="#d8ffba"/></svg>

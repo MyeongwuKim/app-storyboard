@@ -56,10 +56,10 @@ function readArtifact(path: string, maxBytes: number) {
 }
 
 type DesignFile = { file: string; hash: string };
-type Resource = DesignFile & { status: string; dependencies?: DesignFile[] };
+type Resource = (DesignFile & { status: "loaded"; dependencies?: DesignFile[] }) | { status: "failed"; file?: string };
 
 // 해시 검사를 통과한 뷰어에 내장된 자료만 사용한다. 별도 JSON이나 원본 폴더에서 자산을 추측하지 않는다.
-function binaryNames(html: Buffer, allowedName: (name: string) => boolean) {
+function binaryNames(html: Buffer, allowedName: (name: string) => boolean, approved: ReadonlyMap<string, string>) {
   const tag = '<template id="input">';
   const start = html.indexOf(tag);
   if (start < 0) return [];
@@ -69,13 +69,22 @@ function binaryNames(html: Buffer, allowedName: (name: string) => boolean) {
   const input = JSON.parse(Buffer.from(html.toString("ascii", offset, end), "base64").toString());
   const resources: Resource[] = input.design?.resources ?? [];
   const names = new Set<string>();
+  let unresolved = false;
   for (const resource of resources) {
+    // 읽기에 실패한 경로는 직전 보드에서 이미 감시하던 파일일 때만 복구를 기다린다.
+    if (resource.status === "failed") {
+      if (!resource.file) unresolved = true;
+      else if (approved.has(resource.file)) names.add(resource.file);
+      continue;
+    }
     if (resource.status !== "loaded") continue;
     for (const { file, hash } of [resource, ...resource.dependencies ?? []]) {
       if (/^[a-f0-9]{64}$/.test(hash) && /\.(?:png|webp|jpe?g|woff2?)$/i.test(file) &&
           !/[:\0?#]/.test(file) && allowedName(file + ".css")) names.add(file);
     }
   }
+  // 삭제 등으로 경로를 해석하지 못했다면 기존 경로 중 현재 파일을 확인할 수 없는 것만 유지한다.
+  if (unresolved) for (const [name, stamp] of approved) if (!stamp) names.add(name);
   return [...names].sort();
 }
 
@@ -92,7 +101,7 @@ function binaryStamp(root: string, name: string) {
   return [file.ino, file.mtimeNs, file.size].join("/");
 }
 
-function snapshot(store: string, expected: string, allowedName: (name: string) => boolean) {
+function snapshot(store: string, expected: string, allowedName: (name: string) => boolean, approved: ReadonlyMap<string, string>) {
   const pointer = join(store, "current");
   let directory = store;
   if (lstatSync(pointer, { throwIfNoEntry: false })) {
@@ -106,7 +115,7 @@ function snapshot(store: string, expected: string, allowedName: (name: string) =
   const signature = html.subarray(0, 1024).toString().match(/script-src ('sha256-[A-Za-z0-9+/]{43}=')/);
   const csp = policy + "sandbox allow-scripts; frame-ancestors 'self'; img-src data:; font-src data:; script-src " +
     (signature?.[1] ?? "'none'");
-  return { html, hash, csp, binaries: binaryNames(html, allowedName) };
+  return { html, hash, csp, binaries: binaryNames(html, allowedName, approved) };
 }
 
 /**
@@ -180,7 +189,7 @@ export async function watchDirect(root: string, store: string, update: () => Pro
           previous = next;
           state = "updating";
           runs++;
-          const refreshed = snapshot(store, await update(), allowedName);
+          const refreshed = snapshot(store, await update(), allowedName, stamps);
           previous = stamp(refreshed.binaries);
           board = refreshed;
           state = "ready";

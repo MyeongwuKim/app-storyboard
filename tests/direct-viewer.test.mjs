@@ -115,6 +115,11 @@ function documentFixture(routeOnly = false, artwork = false, navigation = false,
     board.actions[0].kind = "anchor";
     board.transitions[0].to = "start";
   }
+  if (branch === "disabled") board.elements[0].disabled = true;
+  if (branch === "controls") {
+    board.states[0].controls = {open: false, filter: "all", search: ""};
+    board.states[1].controls = {open: true, filter: "new", search: "draft"};
+  }
   return render(board);
 }
 
@@ -305,4 +310,48 @@ test("fragment simulation uses an exact inert target within its own card and lea
   assert.ok(await page.locator(".chosen [data-key=article]").evaluate(el => el.scrollTop > 300));
   assert.equal(await page.locator("#section-title").count(), 0);
   assert.equal(page.url(), "about:blank");
+});
+
+test("state controls select only documented examples and show two non-executable previews", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const p = await browser.newPage({offline:true});
+  await p.setContent(documentFixture(false,false,false,"controls"));
+  await p.click("#develop");
+  await p.click("#dev-sim");
+  await p.check('[data-control="open"]');
+  assert.equal(await p.getAttribute(".chosen","data-id"), "sheet");
+  await p.click("#simCompare");
+  assert.equal(await p.locator("#simDialog [data-preview-id] .mount").count(),2);
+  assert.equal(await p.locator("#simDialog [data-preview-id=start] h3").innerText(),"start");
+  assert.equal(await p.locator("#simDialog [data-preview-id=start] .mount").innerText(),"Open");
+  const diff = await p.locator(".simWindow").first().evaluate(el => {
+    const box = el.getBoundingClientRect(), child = el.firstElementChild.getBoundingClientRect();
+    return Math.abs(box.x + box.width/2 - child.x - child.width/2);
+  });
+  assert.ok(diff < 2);
+  await p.click("#simClose");
+  await p.setViewportSize({width:820,height:780});
+  assert.ok(await p.locator("#viewport").evaluate(el => el.offsetHeight > 180));
+  assert.ok(await p.locator("#detail").evaluate(el => el.getBoundingClientRect().bottom <= innerHeight + 1));
+  await p.click("#simReset");
+  assert.equal(await p.getAttribute(".chosen","data-id"), "start");
+  await p.fill('[data-control="search"]',"not present");
+  await p.press('[data-control="search"]',"Enter");
+  assert.equal(await p.getAttribute(".chosen","data-id"), "start");
+  await p.fill('[data-control="search"]',"draft");
+  await p.press('[data-control="search"]',"Enter");
+  assert.equal(await p.getAttribute(".chosen","data-id"), "sheet");
+});
+
+test("a disabled action does not simulate even when the state can be previewed", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const p = await browser.newPage({offline:true});
+  await p.setContent(documentFixture(false,false,false,"disabled"));
+  assert.equal(await p.locator(".chosen [data-act]").isDisabled(),true);
+  await p.click("#develop");
+  await p.click("#dev-sim");
+  const b = p.locator("#facts .devPane button").filter({hasText:"→"}).first();
+  assert.equal(await b.isDisabled(),true);
 });
