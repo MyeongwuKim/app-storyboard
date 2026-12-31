@@ -4,14 +4,16 @@
 
 ## 처음 실행하기
 
-Node.js 22.12 이상과 인증된 Codex CLI가 필요하다. 독립 검증에는 Codex의 로컬 설정에 `playwright`라는 이름으로 등록한 Playwright MCP와 격리된 테스트 브라우저가 필요하다. 이 작업에서는 Node 24.22.3, Codex CLI 0.180.0으로 확인했다. QA 세션은 사용자의 Codex 설정을 읽으므로 신뢰할 수 있는 Playwright MCP만 연결한 전용 프로필을 권한다.
+Node.js 22.12 이상과 인증된 Codex CLI가 필요하다. 독립 검증은 사용자 설정의 공유 CDP 주소를 사용하지 않는다. CLI가 선택한 Chromium으로 매번 격리된 Playwright MCP를 시작한다. 설치된 신뢰할 수 있는 `playwright-mcp` 실행 파일의 절대 경로를 `APP_STORYBOARD_PLAYWRIGHT_MCP`에 지정할 수 있다. 미지정 시 `npx --offline --yes @playwright/mcp@latest`를 사용하므로 로컬 캐시가 필요하다. Node 24.22.3과 Playwright MCP 0.0.88에서 확인했다.
 
 ```sh
 npm ci
 npm run build
 codex login
 codex login status
-codex mcp list
+npx playwright install chromium
+# 신뢰할 수 있는 Playwright MCP가 PATH에 설치된 경우
+export APP_STORYBOARD_PLAYWRIGHT_MCP="$(command -v playwright-mcp)"
 node packages/cli/bin/app-storyboard.js direct --project /path/to/react-project
 ```
 
@@ -88,6 +90,10 @@ app-storyboard direct --project /path/to/react-project --verify
 `--prepare`는 세션을 초기화하고 `work`, `runner`, `instructions`를 알려 준다. 직접 분석이나 유료 호출은 시작하지 않는다. 인증된 Codex에 아래 작업을 요청한다.
 
 > 출력된 네 지침을 읽고 runner의 files.mjs로만 원본을 탐색해 주세요. 프로젝트의 코드나 명령을 실행하지 말고 각 페이지와 공통 구성의 근거를 work/units에 기록해 주세요. check.mjs로 단위를 확인하고 변경한 단위를 session.mjs stage로 저장하세요. 미확인 항목을 표시하고 기존 정답표나 분석 엔진을 참조하지 마세요.
+
+작성 중 단위 하나를 저장할 때는 `node /path/to/runner/session.mjs save /path/to/work < candidate.json`을 사용한다. JSON과 단위 스키마를 검사하고 직전 정상본을 `previous/`에 보관한 뒤 임시 파일을 원자적으로 교체한다. 단위 간 연결과 인용은 조립 전에 따로 검사한다. 제공자가 이 명령을 거치지 않고 직접 쓰는 작업은 강제 보호할 수 없다. 손상된 조각은 입력 지문이 일치할 때만 `fragments/`로 옮기며 조립하지 않는다.
+
+독립 검증이 중단되면 보드 폴더의 `review-*.progress.json`에서 단계와 남은 증거 목록을 확인한다. 미검증은 검증 실패와 실행 불가를 모두 포함한다. 실제 결함과 관측하지 못한 항목은 해당 검토 폴더의 `assessment.json`에서 구분한다. 검증만 필요한 경우 `direct --project /path/to/react-project --verify`를 사용한다.
 
 작성 중에는 `node /path/to/runner/session.mjs check /path/to/work`로 단위 간 참조와 인용한 줄의 실제 열람 기록을 확인한다. 이 명령은 HTML을 만들거나 검증 완료로 저장하지 않는다. 누락이 있으면 해당 원본을 대조하고 잘못된 인용이나 설명을 수정한다. 중단된 작업은 기존 정상 보드를 덮어쓰지 말고 본인의 비공개 세션 사본에서 확인한다. 사본을 조립할 때는 `--output /path/to/private-work`로 해당 위치를 지정한다.
 

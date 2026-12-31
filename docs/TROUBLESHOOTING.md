@@ -1240,3 +1240,31 @@ React의 지연 로딩 중에도 내비게이션과 `role="status"` 안내가 �
 - `packages/cli/src/direct-command.ts`
 - `experiments/ai-source-analysis/runner/files.mjs`
 - `experiments/ai-source-analysis/runner/session.mjs`
+
+## 분석 도중 저장이 끊기면 정상 초안도 조립에서 빠지는 문제
+
+### 문제
+
+기존 Closet 실행에서 분석 단위 하나가 JSON 배열 중간에서 끝났다. 다른 22개 단위가 참조 검토 대상으로 남아 HTML이 생성되지 않았다.
+
+### 원인
+
+작성 중 파일에 직접 덮어쓰면 주기적인 사본 사이에 저장한 정상 내용이 사라질 수 있다. 재실행은 문법이 깨진 파일을 제외하기 때문에 다시 중단하면 복구에 필요한 출처 ID까지 찾기 어려웠다.
+
+### 해결
+
+표준 입력으로 받은 단위를 검사한 뒤 직전 정상본과 새 파일을 각각 원자적으로 교체한다. 읽을 수 없는 파일은 최근 사본부터 지문과 인용을 다시 검사한다. 사본이 없으면 입력이 동일할 때만 손상된 텍스트를 조립 폴더 밖에 보존한다.
+
+### 개선 결과
+
+실제 Codex 실행을 60초에 중단한 뒤 한 번 재개해 23개 단위를 조립했다. 정상 초안 22개와 손상 조각 1개가 유지됐고, 기존 원본 프로젝트에는 쓰지 않았다. 이 실험은 기존 단위에서의 복구이며 신규 분석의 시간 초과를 예방했다는 뜻은 아니다.
+
+### 검증
+
+`node --test experiments/ai-source-analysis/runner/orchestrate.test.mjs tests/direct-cli.test.mjs`에서 연속 중단, 정상본 선택, 추가·변경된 원본, 손상된 파일과 검증 표본의 변경을 검사한다.
+
+### 관련 코드
+
+- `experiments/ai-source-analysis/runner/orchestrate.mjs`
+- `experiments/ai-source-analysis/runner/session.mjs`
+- `packages/cli/src/direct-command.ts`

@@ -80,3 +80,11 @@ APP_STORYBOARD_MAX_AI_CALLS=0 node packages/cli/bin/app-storyboard.js direct --p
 열람 도구 집계의 반복 행은 Closet 19631/43716, developerFolio 55/4761, RealWorld 0/2409다. 기존 read만 센 값과 새 검색을 포함한 값은 직접 비교하지 않는다. 기존 방식 대비 전체 비용 절감과 대규모 프로젝트 자동 성공 목표는 달성하지 못했다. 재조회는 AI 호출을 차단한 상태에서 각각 developerFolio 469ms, RealWorld 350ms였다. JSON과 HTML 해시가 모두 같았다.
 
 로컬 증거는 `.app-storyboard/phase3/`의 `qa/truth.md`, `qa/{baseline,closet,folio,realworld}.md`, `qa/runs.json`, `qa/legacy/report.json`, `qa/interaction.json`, `compare-qa.json`, `shots/`, `logs/`에 보관했다. 원본 프로젝트와 생성된 보드는 GitHub에 올리지 않았다.
+
+## PR #3 안정화 후속 검증
+
+- 021708f에서 실패 원인과 호출 상한을 기록했다. 2787715에서 단위 저장 및 조각 복구를 추가했고 독립 검토에서 지적한 오래된 조각과 사본 우선순위 문제는 1447b8f에서 회귀 검사와 함께 수정했다.
+- 0b27385에서 로컬 이미지·시트 수집과 누락 자산 표시를 고쳤다. 54447f6에서 브라우저 세션을 분리하고 검증 도중 남긴 증거를 보존했다. 독립 소스 표본·브라우저 결과와 중단 복구 원인은 [안정화 기록](PHASE3_STABILIZATION.md)에 정리했다.
+- 기존 최초 실행은 조립 2/3, 이번 복구는 Closet 1/1이다. 기존 22개 단위를 회수했다. 기존 표본의 F1은 Closet 90.91%, developerFolio 88.89%, RealWorld 100%다. 새 독립 표본은 각각 85.71%, 80%, 100%다. 저장본 7개 × 두 환경 14/14에서 기존 보기 조작을 확인했다.
+- 제품의 엄격한 독립 검증은 0/3이다. 실패와 증거 부족을 구분해 초안으로 유지한다. 신규 프로젝트 최초 분석은 선행 조건에 따라 보류했다. 별도 전체 재분석은 하지 않았다.
+- npm run typecheck, npm run build, node scripts/pack-cli.mjs, node --test experiments/ai-source-analysis/runner/*.test.mjs(89/89), npm test(487/487, 건너뜀 0)를 통과했다. 로그는 .app-storyboard/phase3/logs/fullStab.log에 있다. 지원 lint 스크립트는 없다.
