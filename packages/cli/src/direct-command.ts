@@ -21,7 +21,7 @@ interface Report {
 }
 interface Session {
   verifySample(work:string, root:string):void;
-  resume(store:string,work:string,normalize:typeof normalizeDirectUnit,target?:string): {interrupted:boolean;continued:string[];repair:unknown[];pending:string[]};
+  resume(store:string,work:string,normalize:typeof normalizeDirectUnit,target?:string): {interrupted:boolean;continued:string[];repair:{name:string; reason:string}[];pending:string[]};
   init(work: string, root: string, model: string): void;
   inspect(work: string): Report;
   finish(work: string, previousPlan?: UpdatePlan): unknown;
@@ -80,6 +80,33 @@ export function normalizeDirectUnit(raw: string): string {
   return changed ? JSON.stringify(unit) : raw;
 }
 
+// 미저장 단위의 작성 여부는 추측하지 않는다. 쓰기 중인 불완전 파일은 실패와 구분한다.
+function unitProgress(store: string, report: Report, recovery?: ReturnType<Session["resume"]>) {
+  const units = new Map<string, string>();
+  for (const id of report.reuse)
+    units.set(id, report.hit ? "verified" : report.draftHit ? "awaiting-review" : "analyzed");
+  for (const id of report.stale) units.set(id, "stale");
+  for (const id of recovery?.continued ?? []) units.set(id, "analyzed");
+  const active = recovery?.interrupted && writerAlive(join(store, "writer.lock"));
+  for (const {name, reason} of recovery?.repair ?? [])
+    units.set(name.replace(/\.json$/, ""), active ? "analyzing" : reason.includes("dependency") ? "stale" : "failed");
+  return [
+    ...Array.from(units, ([id,stage]) => ({id,stage})),
+    ...(recovery?.pending ?? []).map(routeRef => ({routeRef, stage:"pending"})),
+  ];
+}
+
+function writerAlive(lock: string) {
+  try {
+    const pid = Number(readFileSync(lock,"utf8"));
+    if (!Number.isSafeInteger(pid) || pid < 1) return true;
+    process.kill(pid,0);
+    return true;
+  } catch (error) {
+    return !["ENOENT","ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
 // 이미 종료한 작성자의 PID가 확인될 때만 재획득한다. 동시 복구 요청은 하나만 통과한다.
 export function claimWriter(lock:string) {
   const create=()=>writeFileSync(lock,String(process.pid),{flag:"wx",mode:0o600});
@@ -89,12 +116,7 @@ export function claimWriter(lock:string) {
   const guard=lock+".recover";
   writeFileSync(guard,"",{flag:"wx",mode:0o600});
   try {
-    const pid=Number(readFileSync(lock,"utf8"));
-    let dead=false;
-    if(Number.isSafeInteger(pid)&&pid>0){
-      try {process.kill(pid,0)} catch(error){dead=(error as NodeJS.ErrnoException).code==="ESRCH"}
-    }
-    if(!dead)throw Error("Another direct writer owns "+lock);
+    if(writerAlive(lock))throw Error("Another direct writer owns "+lock);
     renameSync(lock,lock+"."+randomUUID());
     create();
   }finally{unlinkSync(guard)}
@@ -427,7 +449,7 @@ export async function directCommand(args: string[], cwd: string, publish: (messa
   const pages = report.draftHit ? read(board).routes : [];
   const paths = new Map(pages.map((p: { id: string; path: string }) => [p.id, p.path]));
   const recovery = v.status && existsSync(join(store,"pending.json")) ? session.resume(store,work,normalizeDirectUnit) : undefined;
-  console.log(JSON.stringify({ store, work, recovery, ...report, planned, incomplete, html: report.htmlCurrent ? html : null,
+  console.log(JSON.stringify({ store, work, recovery, unitProgress: unitProgress(store, report, recovery), ...report, planned, incomplete, html: report.htmlCurrent ? html : null,
     board: report.draftHit ? board : null, pages: report.pages.map(p => ({ ...p, path: paths.get(p.routeRef) })),
     ...(v.prepare && { runner, instructions: ["ANALYSIS", "VISUALIZATION", "OUTPUT", "VALIDATION"]
       .map(file => join(assets, "prompts", file + ".md")) })

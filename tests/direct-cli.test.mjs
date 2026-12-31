@@ -243,6 +243,7 @@ process.stdin.on("end",()=>{
   assert.deepEqual(info.recovery.pending,["r"]);
   assert.equal(info.recovery.repair.length,1);
   assert.equal(info.draftHit,false);
+  assert.deepEqual(info.unitProgress.map(x=>x.stage).sort(),["analyzed","failed","pending"]);
   await writeFile(join(output,"writer.lock"),String(process.pid));
   await assert.rejects(run(),/writer owns/);
   await writeFile(join(output,"writer.lock"),"99999999");
@@ -250,7 +251,37 @@ process.stdin.on("end",()=>{
   assert.equal(resumed.draftHit,true);
   assert.equal(resumed.hit,false);
   assert.equal(resumed.sourceReads.readLines,0);
-  const board=JSON.parse(await (await import("node:fs/promises")).readFile(resumed.board,"utf8"));
+  assert.deepEqual(resumed.unitProgress.map(x=>x.stage),["awaiting-review","awaiting-review"]);
+  const board=JSON.parse(await readFile(resumed.board,"utf8"));
   assert.equal(board.metadata.usage.readOperations,0);
   assert.equal((await run()).boardHash,resumed.boardHash);
+
+  // 검증 세션에서 원본 열람 전, 예측본 복사 실패 후, 표본 변경 후의 공개를 각각 거부한다.
+  await writeFile(provider,`#!/usr/bin/env node
+const fs=require("node:fs")
+let text=""
+process.stdin.on("data",chunk=>text+=chunk)
+process.stdin.on("end",async()=>{
+ const url=text.match(/http:\\/\\/127[.]0[.]0[.]1:[0-9]+\\/[^ ]+[.]html/)[0]
+ const get=async()=>{const response=await fetch(url);await response.text();return response.status}
+ const truth={samples:[{file:"App.jsx",line:1,expected:"App"}]}
+ fs.writeFileSync("truth.json",JSON.stringify(truth))
+ const statuses=[await get()]
+ require("node:child_process").execFileSync(process.execPath,[${JSON.stringify(reader)},".","read","App.jsx"])
+ fs.writeFileSync("prediction.json","occupied")
+ statuses.push(await get(),await get())
+ fs.unlinkSync("prediction.json")
+ statuses.push(await get())
+ truth.samples[0].expected="edited"
+ fs.writeFileSync("truth.json",JSON.stringify(truth))
+ statuses.push(await get())
+ fs.writeFileSync("statuses.json",JSON.stringify(statuses))
+})
+`);
+  const {readdir}=await import("node:fs/promises");
+  const prior=new Set(await readdir(resumed.work));
+  await assert.rejects(run("--verify"),/Missing independent Playwright/);
+  const review=(await readdir(resumed.work)).find(name=>name.startsWith("review-")&&!prior.has(name));
+  assert.deepEqual(JSON.parse(await readFile(join(resumed.work,review,"statuses.json"),"utf8")),[403,403,403,200,403]);
+  assert.equal((await run("--status")).hit,false);
 });
