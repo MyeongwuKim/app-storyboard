@@ -30,3 +30,88 @@ export function serviceMap(work,board) {
   })
   return {purpose:raw.purpose,groups,journeys}
 }
+
+import {write,writeArtifact} from './files.mjs'
+import {checkUnit} from './check.mjs'
+
+// 실행자가 관리하는 지문은 모델의 출력 폴더 밖에 둔다. 작업 중인 파일은 기존 보드에 합치지 않는다.
+export function resumePlan(store,work,index,contract,normalize,target) {
+  const pointer=path.join(store,'pending.json')
+  const prior=fs.existsSync(pointer)?json(pointer):null
+  const result={continued:[],repair:[],pending:[],interrupted:false}
+  const source=prior && /^author-[\w-]+$/.test(prior.folder)?path.join(store,prior.folder):null
+  if(source && prior.contract===contract && prior.base===path.basename(work) &&
+      fs.existsSync(path.join(source,'session.json')) &&
+      fs.readFileSync(path.join(work,'session.json')).equals(fs.readFileSync(path.join(source,'session.json')))){
+    result.interrupted=true
+    const log=path.join(source,'reads.ndjson')
+    const lines=new Map(), saved=[]
+    for(const raw of fs.existsSync(log)?fs.readFileSync(log,'utf8').split('\n'):[]){
+      if(!raw)continue
+      let row
+      try{row=JSON.parse(raw)}catch{continue}
+      if(!Array.isArray(row.visited))continue
+      row.visited=row.visited.filter(v=>v?.hash && index.files[v.file]?.hash===v.hash && Array.isArray(v.lines))
+      for(const v of row.visited){
+        if(!lines.has(v.file))lines.set(v.file,new Set())
+        for(const n of v.lines)lines.get(v.file).add(n)
+      }
+      saved.push(JSON.stringify(row))
+    }
+    const valid=new Map(), routes=new Set(), shown=new Set()
+    const dir=path.join(source,'units')
+    for(const name of fs.readdirSync(dir).filter(n=>n.endsWith('.json'))){
+      try{
+        const raw=normalize(fs.readFileSync(path.join(dir,name),'utf8')), unit=JSON.parse(raw)
+        checkUnit(unit)
+        if(name!==unit.id+'.json')throw Error('unit name')
+        const files=new Set([...unit.files,...(unit.sources||[]).map(s=>s.file)])
+        if(!files.size)throw Error('no source')
+        for(const f of files){
+          const entry=index.files[f]
+          if(!entry || JSON.stringify(entry)!==JSON.stringify(prior.files[f]))throw Error('changed dependency')
+          for(const child of entry.imports)files.add(child)
+        }
+        for(const s of unit.sources||[]){
+          const read=lines.get(s.file)
+          for(let n=s.line;n<=(s.end??s.line);n++)if(!read?.has(n))throw Error('missing citation '+s.file+':'+n)
+        }
+        valid.set(unit.id,{unit,raw})
+      }catch(e){
+        const reason=/^(missing citation |changed dependency|no source)/.test(e.message)?e.message:'invalid unit'
+        result.repair.push({name,reason})
+      }
+    }
+    // 다른 단위가 선언한 인용도 재사용 조건이다. 누락되거나 모호한 출처는 재검토한다.
+    const owners=new Map()
+    for(const [id,{unit}] of valid)for(const ref of unit.sources||[])
+      owners.set(ref.id,owners.has(ref.id)?null:id)
+    for(const {unit} of valid){
+      const deps=new Set(unit.dependsOn)
+      for(const rows of Object.values(unit))if(Array.isArray(rows))
+        for(const row of rows)for(const ref of row?.sourceRefs||[])deps.add(owners.get(ref))
+      unit.dependsOn=[...deps]
+    }
+    let changed
+    do{
+      changed=false
+      for(const [id,{unit}] of valid)if(unit.dependsOn.some(d=>!valid.has(d))){
+        valid.delete(id);changed=true;result.repair.push({name:id+'.json',reason:'dependency needs review'})
+      }
+    }while(changed)
+    for(const [id,{unit,raw}] of valid){
+      result.continued.push(id)
+      for(const r of unit.routes||[])if(!r.redirect)routes.add(r.id)
+      for(const s of unit.screens||[])shown.add(s.routeRef)
+      if(target)writeArtifact(path.join(target,'units',id+'.json'),raw)
+    }
+    result.pending=[...routes].filter(r=>!shown.has(r))
+    if(target){
+      if(saved.length)writeArtifact(path.join(target,'reads.ndjson'),saved.join('\n')+'\n')
+      const map=path.join(source,'map.json')
+      if(fs.existsSync(map))fs.copyFileSync(map,path.join(target,'map.json'))
+    }
+  }
+  if(target)write(pointer,{base:path.basename(work),folder:path.basename(target),contract,files:index.files})
+  return result
+}

@@ -75,7 +75,13 @@ function* history(work, start) {
 }
 
 // 통계는 파일·해시·행 기준이며 이전 버전으로 돌아간 경우도 같은 내용으로 집계한다.
-export function readStats(work, start = 0) {
+function boundary(work, fallback=0) {
+  const marker=path.join(work,'read-start.json')
+  if(!fs.existsSync(marker))return fallback
+  const start=json(marker)
+  return Number.isSafeInteger(start)&&start>=0 ? start : fallback
+}
+export function readStats(work, start = boundary(work)) {
   const stats = { operations: 0, readLines: 0, uniqueLines: 0, repeatedLines: 0, skippedLines: 0, returnedBytes: 0 }
   const seen = new Map()
   for (const entry of history(work, start)) {
@@ -110,7 +116,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     visited = []
   const seen = op === 'read-new' ? new Map() : null
   let skipped = 0
-  if (seen) for (const entry of history(work, previousReads ?? 0)) {
+  if (seen) for (const entry of history(work, boundary(work, previousReads ?? 0))) {
     for (const visit of entry.visited) {
       const lines = latest(seen, visit.file, visit.hash)
       for (const n of visit.lines) lines.add(n)

@@ -1,0 +1,49 @@
+import {test} from 'node:test'
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import assert from 'node:assert/strict'
+import {resumePlan,serviceMap} from './orchestrate.mjs'
+import {write} from './files.mjs'
+function base(t){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'resume-'))
+  t.after(()=>fs.rmSync(dir,{force:true,recursive:true}))
+  return dir
+}
+test('a partial unit is not evidence, and a change through an import invalidates only the dependent branch',t=>{
+  const dir=base(t)
+  const session={root:'demo',model:'test'}
+  write(path.join(dir,'session.json'),session)
+  const scratch=name=>{
+    const d=path.join(dir,'author-'+name)
+    fs.mkdirSync(path.join(d,'units'),{recursive:true})
+    write(path.join(d,'session.json'),session)
+    return d
+  }
+  const index={files:{a:{hash:'1',imports:['c']},b:{hash:'2',imports:[]},c:{hash:'3',imports:[]}}}
+  const plan=(d)=>resumePlan(dir,dir,index,'1',s=>s,d)
+  const first=scratch('first')
+  plan(first)
+  for(const f of ['a','b'])write(path.join(first,'units',f+'.json'),{id:f,files:[f],dependsOn:[],sources:[{id:'src'+f,file:f,line:1}]})
+  fs.writeFileSync(path.join(first,'units','broken.json'),'{')
+  fs.writeFileSync(path.join(first,'reads.ndjson'),JSON.stringify({op:'read',visited:[{file:'a',hash:'1',lines:[1]},{file:'b',hash:'2',lines:[1]}]})+'\n{')
+  assert.deepEqual(plan().continued,['a','b'])
+  index.files.c.hash='4'
+  const second=scratch('second')
+  const result=plan(second)
+  assert.equal(result.repair.length,2)
+  assert.deepEqual(fs.readdirSync(path.join(second,'units')),['b.json'])
+  assert.deepEqual(resumePlan(dir,dir,index,'2',s=>s).continued,[])
+})
+test('journeys require contiguous states and reject unconfirmed steps',t=>{
+  const dir=base(t)
+  const board={screens:[{id:'screen'}],transitions:[{id:'a',from:'one',to:'two'},{id:'b',from:['two'],to:'three'}]}
+  const map={purpose:'example',groups:[{name:'one',screenRefs:['screen']}],journeys:[{goal:'end',transitionRefs:['a','b']}]}
+  write(path.join(dir,'map.json'),map)
+  assert.deepEqual(serviceMap(dir,board),map)
+  board.transitions[1].from='one'
+  assert.throws(()=>serviceMap(dir,board),/Unlinked/)
+  board.transitions[1].from='two'
+  board.transitions[1].status='unknown'
+  assert.throws(()=>serviceMap(dir,board),/Unlinked/)
+})
