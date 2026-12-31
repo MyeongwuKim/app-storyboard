@@ -1,0 +1,8 @@
+#detail[data-dev=ask] :is(select,textarea){box-sizing:border-box;width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);font:inherit;color:inherit;background:white;margin:6px 0;resize:vertical}
+#detail[data-dev=ask] .devPane>small{line-height:1.55;margin:8px 0}
+.askControls{display:flex;gap:5px;flex-wrap:wrap}
+#detail[data-dev=ask] .askControls button{width:auto;min-width:36px;font-size:12px;padding:6px 9px;background:#eff5f4}
+#detail[data-dev=ask] button:disabled{opacity:.5;cursor:default}
+.askFact{padding:14px 0;border-top:1px solid var(--line)}
+.askFact p{margin:5px 0}
+.askFact .code{padding:4px 8px;margin:2px 0}

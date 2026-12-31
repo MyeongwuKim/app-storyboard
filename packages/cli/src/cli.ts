@@ -42,6 +42,7 @@ const help = [
   "app-storyboard analyze [--session <alias>] [--guest | --reauth | --forget-session] [--storage-state <test-session.json|->]",
   "app-storyboard analyze --verbose",
   "app-storyboard analyze --viewport <mobile|desktop|tablet|WIDTHxHEIGHT>",
+  "app-storyboard explore --board <storyboard.json> [--port <number>] [--ai]",
   "app-storyboard direct --project <directory> [--output <private directory>] [--watch | --prepare | --assemble | --status | --verify | --export <new.html>]",
   "direct uses authenticated Codex for source reconstruction and independent Playwright MCP QA. --prepare starts a session without calling AI.",
   "app-storyboard source [--project <directory>] [--app <name|path>] [--output <directory>] [--no-ai] [--no-preview] [--preview-limit <n>] [--capture <isolated run>] [--no-view]",
@@ -77,6 +78,10 @@ async function main(workflow?: AnalysisWorkflow): Promise<AnalysisSummary | void
   }
 
   const cwd = process.cwd();
+  if (command === "explore") {
+    const { exploreCommand } = await import("./direct-explore.js");
+    return exploreCommand(args,cwd);
+  }
   if (command === "direct") {
     const { directCommand } = await import("./direct-command.js");
     return directCommand(args, cwd);

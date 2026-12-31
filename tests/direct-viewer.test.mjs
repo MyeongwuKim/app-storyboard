@@ -355,3 +355,19 @@ test("a disabled action does not simulate even when the state can be previewed",
   const b = p.locator("#facts .devPane button").filter({hasText:"→"}).first();
   assert.equal(await b.isDisabled(),true);
 });
+
+test("project questions cite saved evidence offline and open the selected flow", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const p = await browser.newPage({offline:true});
+  p.setDefaultTimeout(2400);
+  await p.setContent(documentFixture());
+  await p.click("#develop");
+  await p.click("#dev-ask");
+  await p.fill("#askText","이 버튼을 누르면 어디로 이동해?");
+  await p.click("#askLocal");
+  assert.equal(await p.isDisabled("#askAI"),true);
+  assert.match(await p.locator(".askFact .code").first().innerText(), /L1/);
+  await p.click(".askFact button");
+  assert.equal(await p.getAttribute("#linked","aria-pressed"), "true");
+});

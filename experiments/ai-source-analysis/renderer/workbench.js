@@ -53,6 +53,7 @@ function setupWorkbench() {
   for (const [id, label, run] of [
     ['flow', '데이터 흐름', () => showDataFlow()],
     ['sim', '상태 시뮬레이터', () => showSimulator()],
+    ['ask', '프로젝트 질문', () => showQuestions()],
     ['updates', '변경 및 갱신', showChanges],
   ]) {
     button(list, label, () => {toggle(false);run()}).id = 'dev-' + id

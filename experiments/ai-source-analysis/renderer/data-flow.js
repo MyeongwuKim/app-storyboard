@@ -1,3 +1,9 @@
+function descendants(start) {
+  const ids = new Set([start])
+  for (const id of ids) for (const child of get(id).children || []) ids.add(child)
+  return ids
+}
+
 /**
  * 개발 도구 → 데이터 흐름. 현재 화면의 의존성과 선언 계층을 별도로 탐색한다.
  * focusId는 의존성·샘플·요소·컴포넌트 ID, instance는 현재 DOM 노드 또는 0부터 시작하는 표시 순번이다.
@@ -59,12 +65,6 @@ function showDataFlow(focusId, instance) {
   }
   function updateFold() {
     fold.textContent = branches.some(b => b.open) ? '접기' : '펼치기'
-  }
-
-  function descendants(start) {
-    const ids = new Set([start])
-    for (const id of ids) for (const child of get(id).children || []) ids.add(child)
-    return ids
   }
 
   // 선언에 적힌 종류를 표시한다. 같은 파일을 참조하거나 이름이 비슷해도 간선을 추가하지 않는다.
