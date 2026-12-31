@@ -34,6 +34,8 @@ export async function runCodex(work: string, sandbox: string, role: "analysis" |
     if (event.type === "turn.completed" && event.usage) {
       usage = Object.fromEntries(["input_tokens","cached_input_tokens","output_tokens"]
         .filter(k => Number.isSafeInteger(event.usage[k])).map(k => [k, event.usage[k]]));
+      if (usage.input_tokens !== undefined && usage.cached_input_tokens !== undefined && usage.input_tokens >= usage.cached_input_tokens)
+        usage.uncached_input_tokens = usage.input_tokens - usage.cached_input_tokens;
       if (usage.input_tokens !== undefined && usage.output_tokens !== undefined)
         recordUsage(stage, { inputTokens: usage.input_tokens, cachedInputTokens: usage.cached_input_tokens ?? 0, outputTokens: usage.output_tokens });
     }

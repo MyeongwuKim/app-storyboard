@@ -6,7 +6,7 @@ import { render } from '../renderer/render.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
-import { hash, json, write, writeArtifact, resolveFile, list } from './files.mjs'
+import { readStats, hash, json, write, writeArtifact, resolveFile, list } from './files.mjs'
 import { indexProject, planChanges } from './impact.mjs'
 import { groups, checkUnit, validate } from './check.mjs'
 
@@ -229,6 +229,7 @@ function collect(work) {
     saved,
     designKey,
     report: {
+      sourceReads: readStats(work),
       needsIndex: draftHit && !cache.index,
       inputKey: digest(projectIndex.files),
       plan: { ...impact, affected: stale, reuse, branch: projectIndex.branch, commit: projectIndex.commit,
