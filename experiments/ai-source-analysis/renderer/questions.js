@@ -24,6 +24,7 @@ function questionIndex(board) {
     if (Array.isArray(list)) for (const r of list) records.set(r.id, r)
   }
   const get = id => records.get(id)
+  const screens = new Set(board.screens.map(s=>s.componentRef))
   const roots = new Map()
   for (const c of board.components) {
     if (c.rootRef) roots.set(c.rootRef, roots.has(c.rootRef) ? null : c.id)
@@ -70,17 +71,23 @@ function questionIndex(board) {
         evidence.add(get(t.actionRef))
       }
     }
+    // 레이아웃에 선언된 다른 라우트의 자식까지 현재 페이지의 의존성으로 포함하지 않는다.
+    function branch(id) {
+      const ids = new Set([id])
+      for (const member of ids) for (const child of get(member)?.children || []) {
+        if (!screens.has(child) || components.has(child)) ids.add(child)
+      }
+      return ids
+    }
+    // 특정 상태 질의에는 공통 셸에서 확인되는 요소만 쓴다. 변경 영향에는 비활성 자식 선언도 포함한다.
+    const starts = stateRef ? [screen.componentRef] : [...components]
+    for (const start of starts) for (const id of branch(start)) components.add(id)
     if (onlyComponent) {
-      for (const id of components) for (const child of get(id)?.children || []) components.add(child)
-      const linked = components.has(onlyComponent)
-      components.clear()
-      if (linked) components.add(onlyComponent)
+      const local = components.has(onlyComponent) ? branch(onlyComponent) : new Set()
+      for (const id of components) if (!local.has(id)) components.delete(id)
       deps.clear()
     }
-    for (const id of components) {
-      evidence.add(get(id))
-      for (const child of get(id)?.children || []) components.add(child)
-    }
+    for (const id of components) evidence.add(get(id))
     for (const d of board.dependencies) {
       const consumer = d.componentRefs.find(id => components.has(id))
       if (consumer) deps.set(d.id, [get(consumer)])
@@ -199,12 +206,19 @@ export function answerBoard(board, context = {}, namesOnly = false) {
           { ...refs, screenRef: s.id, stateRef: owner.id }, [e])
       }
     }
-    if (items.length === 1) add('전달값 · 기록 없음', refs, [component], true)
+    if (items.length === 1) add('렌더링 값 · 기록 없음', refs, [component], true)
+    const local = screen && scope(screen,selected?.id)
+    for (const d of board.dependencies) {
+      if (!/props?/i.test(d.kind) || !d.componentRefs.includes(component.id)) continue
+      if (local && !d.componentRefs.every(id=>local.components.has(id))) continue
+      add(join(['전달 근거',d.name,d.fields.join(', ')]),
+        {...refs,screenRef:screen?.id,dependencyRef:d.id},[d,component])
+    }
   } else if (questionAPI) {
     kind = 'api'
     title = '연결된 API'
     if (!screen) return missing('API를 확인할 화면을 지정하세요.')
-    for (const [id, path] of scope(screen, undefined, component?.id).deps) {
+    for (const [id, path] of scope(screen, selected?.id, component?.id).deps) {
       const d = get(id)
       if (api(d)) add(join([d.name, d.kind, ...path.map(r => r.name), d.reason]),
         { screenRef: screen.id, dependencyRef: id }, [d, ...path])

@@ -104,7 +104,7 @@ function documentFixture(routeOnly = false, artwork = false, navigation = false,
     samples: [],
     styles: [],
   };
-  if (branch === "fragment") {
+  if (branch === "fragment" || branch === "document") {
     board.states[0].rootRef = "article";
     board.elements[0].props = { href: "#section-title" };
     board.elements.push(
@@ -112,6 +112,15 @@ function documentFixture(routeOnly = false, artwork = false, navigation = false,
       { ...ref, id: "space", tag: "div", style: { height: "700px" } },
       { ...ref, id: "target", tag: "h2", text: "Section", props: { id: "section-title" } }
     );
+    if (branch === "document") {
+      const article = board.elements.find(e => e.id === "article");
+      delete article.style;
+      article.children.unshift("off", "on");
+      board.elements.find(e => e.id === "space").style.height = "1500px";
+      for (const id of ["on", "off"]) board.elements.push({
+        ...ref, id, tag: "input", attrs: { type: "checkbox" }, props: { checked: String(id === "on") }
+      });
+    }
     board.actions[0].kind = "anchor";
     board.transitions[0].to = "start";
   }
@@ -310,6 +319,28 @@ test("fragment simulation uses an exact inert target within its own card and lea
   assert.ok(await page.locator(".chosen [data-key=article]").evaluate(el => el.scrollTop > 300));
   assert.equal(await page.locator("#section-title").count(), 0);
   assert.equal(page.url(), "about:blank");
+});
+
+test("document fragments scroll the screen viewport without changing the outer document", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const p = await browser.newPage({offline:true});
+  await p.setContent(documentFixture(false,false,false,"document"));
+  await p.click(".chosen [data-act]");
+  const visible = await p.locator(".chosen .mount").evaluate(el => {
+    const section = el.querySelector('[data-key="target"]').getBoundingClientRect();
+    return el.scrollTop > 300 && section.top >= el.getBoundingClientRect().top && section.bottom <= el.getBoundingClientRect().bottom + 1;
+  });
+  assert.ok(visible);
+  assert.equal(p.url(), "about:blank");
+});
+
+test("read-only checkboxes reflect concrete boolean props on reconstructed screens", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const p = await browser.newPage({offline:true});
+  await p.setContent(documentFixture(false,false,false,"document"));
+  assert.deepEqual(await p.locator(".chosen input").evaluateAll(inputs => inputs.map(el => el.checked)),[false,true]);
 });
 
 test("state controls select only documented examples and show two non-executable previews", async t => {

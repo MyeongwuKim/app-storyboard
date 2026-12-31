@@ -151,3 +151,26 @@ test("a component question cannot send its sibling API as evidence", () => {
   const scoped = answerBoard(board,{question:'API',screenRef:'Orders',componentRef:'sibling'})
   assert.deepEqual(scoped.items.map(i=>i.dependencyRef),['otherApi'])
 })
+
+test('a shared layout is not evidence for API calls on its other routes', () => {
+  const board = fixture()
+  board.components.find(c=>c.id==='heading').children = ['cOrders','cHistory']
+  board.dependencies.push({id:'historyApi', name:'GET /history',kind:'REST',sourceRefs:['ui'],componentRefs:['cHistory']})
+  assert.deepEqual(answerBoard(board,{question:'API',screenRef:'Orders'}).items.map(i=>i.dependencyRef),['fetch'])
+  assert.deepEqual(impactOf(board,'historyApi'),['History'])
+})
+
+test('Props dependencies cite the handoff independently of missing runtime values', () => {
+  const board = fixture()
+  delete board.elements.find(e=>e.id==='row').props
+  board.dependencies.push({id:'handoff',name:'List → OrderCell',kind:'Props',fields:['title'],sourceRefs:['ui'],componentRefs:['list','cell']})
+  const result = answerBoard(board,{question:'OrderCell Props',screenRef:'Orders'})
+  assert.match(result.items.find(i=>i.dependencyRef==='handoff').label,/title/)
+  assert(result.unresolved)
+})
+
+test('non-route descendants of a shared header remain visible in change impact', () => {
+  const board = fixture()
+  board.components.find(c=>c.id==='heading').children = ['unrelated','cLogin']
+  assert.deepEqual(impactOf(board,'other'),['Orders','History'])
+})

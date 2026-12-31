@@ -1185,3 +1185,30 @@ React의 지연 로딩 중에도 내비게이션과 `role="status"` 안내가 �
 - `experiments/ai-source-analysis/renderer/graph.js`의 `createGraph`
 - `experiments/ai-source-analysis/renderer/viewer.js`의 `activate`, `routePrompt`
 - `tests/direct-viewer.test.mjs`
+
+## 공통 셸을 통과한 질문이 다른 페이지의 API까지 보여 준 문제
+
+### 문제
+
+오늘 할 일 화면에서 사용하는 API를 물었을 때 캘린더와 검색 화면의 조회까지 나왔다. 프로젝트 보드에서도 설정 페이지의 응답이 섞였다. 반대로 행 컴포넌트에서 실제로 전달받는 Props는 저장된 렌더링 값이 없으면 확인하기 어려웠다.
+
+### 원인
+
+레이아웃이 여러 페이지를 자식으로 참조한다. 화면에서 발견한 모든 컴포넌트의 하위 선언을 방문하면 공통 셸에서 다른 라우트로 넘어간다. Props 조회는 호출 근거와 렌더링 값을 구분하지 않았다.
+
+### 해결
+
+현재 상태의 화면 루트와 표시된 컴포넌트를 기준으로 의존성을 찾는다. 다른 페이지의 루트는 해당 화면에서 실제로 연결된 경우에만 따라간다. 변경 영향 조회에는 레이아웃의 비활성 자식도 포함한다. Props 선언과 전달 근거, 렌더링 값은 별도로 표시한다.
+
+### 개선 결과
+
+독립 표본에서 다른 페이지의 조회가 빠졌다. 네 앱 모두에서 호출부에 기록된 필드를 확인할 수 있었다. API 응답 값이나 전달값을 기록하지 않은 분석본은 여전히 값이 미확인으로 남는다.
+
+### 검증
+
+`node --test tests/direct-questions.test.mjs`와 오프라인 Chromium 1440×900, 390×844에서 화면 선택, API 근거 이동, 질문 이력 복원과 행 강조를 확인했다. 원본 조회 5개와 Props 호출부 4개를 대조했다. 운영 요청은 실행하지 않았다.
+
+### 관련 코드
+
+- `experiments/ai-source-analysis/renderer/questions.js`
+- `tests/direct-questions.test.mjs`

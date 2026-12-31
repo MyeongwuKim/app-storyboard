@@ -359,9 +359,10 @@ function revealFragment(action, state) {
   const scale = mount.getBoundingClientRect().height / project.height
   if (!(scale > 0)) return false
   // scrollIntoView가 바깥 캔버스까지 이동시키지 않도록 실제 내부 스크롤 영역에만 적용한다.
-  for (let p = node.parentElement; p && p !== mount; p = p.parentElement) {
-    if (p.scrollHeight <= p.clientHeight || !/^(auto|scroll)$/.test(getComputedStyle(p).overflowY)) continue
-    p.scrollTop += (node.getBoundingClientRect().top - p.getBoundingClientRect().top) / scale
+  for (let p = node.parentElement; p; p = p.parentElement) {
+    if (p.scrollHeight > p.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(p).overflowY))
+      p.scrollTop += (node.getBoundingClientRect().top - p.getBoundingClientRect().top) / scale
+    if (p === mount) break
   }
   const rect = node.getBoundingClientRect()
   let top = rect.top,
@@ -575,6 +576,8 @@ function mount(parent, id, state, slot, row = {}) {
     if (inactive(e) && ['button','input','select','textarea'].includes(e.tag)) el.disabled = true
     if (e.tag === 'button') el.type = 'button'
     if (['input', 'textarea'].includes(e.tag)) {
+      // 체크 상태는 해당 인스턴스에 기록된 값만 적용한다. 표현식은 평가하지 않는다.
+      if (el.type === 'checkbox' || el.type === 'radio') el.checked = bind(e.props?.checked ?? '') === 'true'
       el.readOnly = true
       el.autocomplete = 'off'
     }
