@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 import { render } from "../experiments/ai-source-analysis/renderer/render.mjs";
 
 // 분석기를 실행하지 않고 기존 오프라인 포맷으로 카드와 시뮬레이션을 함께 검사한다.
-function documentFixture(routeOnly = false, artwork = false, navigation = false, branch = "") {
+function documentFixture(routeOnly = false, artwork = false, navigation = false, branch = "", explorer = {}) {
   const hash = "0".repeat(64);
   const ref = { sourceRefs: ["src"] };
   const screen = (id, path, states) => ({
@@ -129,8 +129,54 @@ function documentFixture(routeOnly = false, artwork = false, navigation = false,
     board.states[0].controls = {open: false, filter: "all", search: ""};
     board.states[1].controls = {open: true, filter: "new", search: "draft"};
   }
-  return render(board);
+  return render(board, explorer);
 }
+
+test("service groups use real targets and AI journeys distinguish examples from confirmed states", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const width of [1440,390]) {
+    const p = await browser.newPage({offline:true,viewport:{width,height:width === 390 ? 844 : 900},hasTouch:width===390});
+    p.setDefaultTimeout(2200);
+    const map = {
+      purpose:"<b>Test</b>", groups:[{name:"Feed",screenRefs:["one"]},{name:"User",screenRefs:["two"]}],
+      journeys:[{goal:"Visit profile",transitionRefs:["go","gone"]}]
+    };
+    await p.setContent(documentFixture(true,false,true,"",{map}));
+    const open = async () => {
+      await p.click("#develop");
+      await p.click("#dev-map");
+    };
+    await open();
+    assert.match(await p.innerText("#facts"), /<b>Test<\/b>/);
+    assert.ok(await p.locator("#facts").evaluate(el => el.scrollWidth <= el.clientWidth));
+    await p.click(".serviceJourney summary");
+    await p.waitForSelector(".serviceJourney .stepEvidence");
+    assert.match(await p.innerText("#facts"), /미연결/);
+    assert.match(await p.innerText("#facts"), /경로만/);
+    await p.click(".serviceJourney .stepEvidence");
+    assert.match(await p.innerText("#facts"), /App.jsx/);
+    await open();
+    await p.click(".serviceEdge summary");
+    await p.click(".serviceEdge .stepTarget");
+    assert.equal(await p.locator(".chosen").first().getAttribute("data-id"),"me");
+    await p.close();
+  }
+});
+
+test("legacy maps do not invent goals or links for disconnected states", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const p = await browser.newPage({offline:true});
+  p.setDefaultTimeout(2200);
+  await p.setContent(documentFixture());
+  await p.click("#develop");
+  await p.click("#dev-map");
+  assert.equal(await p.locator(".servicePage").count(),3);
+  assert.equal(await p.locator(".serviceJourney,.serviceEdge").count(),0);
+  await p.click(".servicePage");
+  assert.equal(await p.locator(".chosen").first().getAttribute("data-id"),"start");
+});
 
 test("offline SVG retains its source paint, card-local size and parent action", async (t) => {
   const browser = await chromium.launch();
