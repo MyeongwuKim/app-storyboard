@@ -104,6 +104,15 @@ function documentFixture(routeOnly = false, artwork = false, navigation = false,
     samples: [],
     styles: [],
   };
+  if (branch === "missing") {
+    delete board.elements[0].text;
+    board.elements[0].children = ["glyph"];
+    board.elements.push(
+      { ...ref, id: "glyph", tag: "i", visual: { classes: "icon-outline" } },
+      { ...ref, id: "portrait", tag: "img", attrs: { alt: "Guest" }, style: { width: "32px", height: "32px", borderRadius: "50%" } },
+    );
+    board.states[1].rootRef = "portrait";
+  }
   if (branch === "fragment" || branch === "document") {
     board.states[0].rootRef = "article";
     board.elements[0].props = { href: "#section-title" };
@@ -447,4 +456,21 @@ test("project questions cite saved evidence offline and open the selected flow",
   assert.match(await p.locator(".askFact .code").first().innerText(), /L1/);
   await p.click(".askFact button");
   assert.equal(await p.getAttribute("#linked","aria-pressed"), "true");
+});
+
+test("missing photos retain their layout, alt and failed asset evidence offline", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline:true });
+  await page.setContent(documentFixture(false, false, false, "missing"));
+  const action = page.locator(".chosen .mount button");
+  assert.equal(await action.getAttribute("aria-label"), "Show");
+  assert.equal(await action.locator("i").getAttribute("data-missing-label"), "Show");
+  await action.click();
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "sheet");
+  const portrait = page.locator(".chosen .mount img");
+  assert.deepEqual(await portrait.evaluate(el => [
+    el.alt, el.naturalWidth, el.getAttribute("src"), getComputedStyle(el).width,
+    getComputedStyle(el).height, el.title, getComputedStyle(el).backgroundImage.includes("repeating-linear-gradient"),
+  ]), ["Guest", 0, null, "32px", "32px", "이미지 미확인 · Guest", true]);
 });

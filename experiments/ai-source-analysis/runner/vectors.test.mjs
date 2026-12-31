@@ -359,3 +359,16 @@ test('an inline illustration keeps its aspect ratio mode and resolved paint with
   assert.equal(vector.children[0].attrs.fill, '#345')
   assert.throws(() => readVector(root, 'src/App.tsx', 'svg@1', { '--tone': 'url(#x)' }))
 })
+
+test('inline SVG metadata and literal RGB paint normalize without expanding the vector allowlist', t => {
+  const { read } = fixture(t, {
+    'src/App.tsx': `const card = <div>
+      <svg version="1.1" viewBox="0 0 12 12" fill="rgb(0, 104, 255)"><path d="M2 3L10 2.1z"/></svg>
+      <svg version="bad" viewBox="0 0 12 12"><circle r="1"/></svg>
+      <svg viewBox="0 0 12 12" fill="rgb(256,0,0)"><circle r="1"/></svg>
+      <svg viewBox="0 0 12 12" fill="rgb(0,0,0) url(#x)"><circle r="1"/></svg>
+    </div>`,
+  })
+  assert.deepEqual(read('svg@2').vector, { viewBox:'0 0 12 12', attrs:{fill:'#0068ff'}, children:[line] })
+  for (const n of [3, 4, 5]) assert.throws(() => read('svg@' + n))
+})

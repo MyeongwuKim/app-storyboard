@@ -130,6 +130,22 @@ export function styleSources(root, localPath, digest, record, refs, packages) {
         // 패키지 메타데이터를 열기 전에 중첩 및 요청 수 한도를 적용한다.
         if (depth > 16 || seen.size + stack.size >= 96 || packages.size >= 256)
           return fail(parent, 'Cyclic or excessive CSS imports')
+        // 로컬 SCSS에서 확장자와 밑줄을 생략한 import는 유일한 후보만 사용한다.
+        if (/\.scss$/i.test(parent) && !packages.has(parent) && /^(?:\.{1,2}\/)*(?:[\w-]+\/)*[\w-]+(?:\.scss)?$/.test(request)) {
+          const stem = request.replace(/\.scss$/, '')
+          const candidates = new Set([stem, stem.replace(/(^|\/)(?!_)([\w-]+)$/, '$1_$2')])
+          const valid = []
+          for (const name of candidates) {
+            const file = localPath(root, parent, './' + name + '.scss')
+            try {
+              resolveFile(root, file)
+              valid.push(file)
+            } catch { /* 누락되었거나 프로젝트 범위를 벗어난 후보는 읽지 않는다. */ }
+          }
+          if (valid.length !== 1) return fail(parent, 'Missing or ambiguous SCSS import')
+          visit(parent, valid[0], depth)
+          return valid[0]
+        }
         if (!sheet.test(request) || /[\\?#:\0]/.test(request) || request.startsWith('//'))
           return fail(parent, 'External or unsupported CSS import')
         if (!/^[./~]/.test(request) && request.includes('/') && !packages.has(parent)) {
@@ -183,9 +199,13 @@ export function styleSources(root, localPath, digest, record, refs, packages) {
           record({ kind: 'sheet', importer: parent, file, hash: digest(file), status: 'loaded' })
           if (seen.has(file)) return
           stack.add(file)
-          for (const dep of source.deps) resolve(file, dep, depth + 1)
+          const partials = new Map()
+          for (const dep of source.deps) {
+            const imported = resolve(file, dep, depth + 1)
+            if (imported && seen.has(imported)) partials.set(dep, imported)
+          }
           stack.delete(file)
-          sources.push(source)
+          sources.push({ ...source, partials })
           seen.add(file)
         } catch {
           fail(parent, 'Missing, excluded or malformed stylesheet')

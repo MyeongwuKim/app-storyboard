@@ -306,3 +306,62 @@ test('a package stylesheet cannot traverse into a nested dependency', (t) => {
   assert.equal(board.elements[0].computed.style.color, 'red')
   assert.ok(board.design.resources.some((r) => r.reason === 'Invalid package CSS'))
 })
+
+test('relative SCSS partials bind only where imported and refresh when the token changes', t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'visual-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(root,'ui'))
+  const palette = path.join(root,'_palette.scss')
+  fs.writeFileSync(palette, '$ink:#124578;')
+  fs.writeFileSync(path.join(root,'ui/links.scss'), '@import "../palette"; .social i {background-color:$ink;}')
+  fs.writeFileSync(path.join(root,'other.scss'), '.social i {color:$ink;}')
+  const inspect = () => {
+    const board = {
+      project:{width:1200,height:800},assets:[],
+      sources:[{id:'links',file:'ui/links.scss'},{id:'other',file:'other.scss'}],
+      elements:[{id:'icon',tag:'i',sourceRefs:['links','other'],visual:{sheets:['links','other'],ancestors:['social']}}],
+    }
+    prepareVisuals(root,board)
+    return board
+  }
+  const result = inspect()
+  assert.equal(result.elements[0].computed.style.backgroundColor,'#124578')
+  assert.equal(result.elements[0].computed.style.color,undefined)
+  assert.ok(result.design.resources.some(r=>r.file==='_palette.scss' && r.importer==='ui/links.scss' && r.status==='loaded'))
+  fs.writeFileSync(palette, '$ink:#112233;')
+  assert.equal(inspect().elements[0].computed.style.backgroundColor,'#112233')
+  fs.writeFileSync(path.join(root,'palette.scss'),'$ink:#222222;')
+  assert.match(inspect().elements[0].computed.issue,/CSS/)
+})
+
+test('local images passed via props require an exact cited static require and respect asset restrictions', t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'images-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  for (const folder of ['ui', 'assets', 'assets/users']) fs.mkdirSync(path.join(root, folder))
+  fs.writeFileSync(path.join(root, 'ui/Card.jsx'), 'const card = <img src={item.picture}/>;')
+  fs.writeFileSync(path.join(root, 'catalog.js'), [
+    'throw Error("do not execute");',
+    'const a = {picture:require("./assets/book.png")};',
+    '// require("./assets/fake.png")',
+    'const b = require("./assets/users/photo.png");',
+  ].join('\n'))
+  for (const img of ['book', 'fake', 'users/photo'])
+    fs.writeFileSync(path.join(root, 'assets', img + '.png'), Buffer.from('89504e470d0a1a0a', 'hex'))
+  const board = {
+    sources: [
+      { id: 'card', file: 'ui/Card.jsx', line: 1 },
+      { id: 'items', file: 'catalog.js', line: 2, end: 4 },
+      { id: 'other', file: 'catalog.js', line: 1 },
+    ],
+    assets: [],
+    elements: [['book','items'],['book','other'],['fake','items'],['users/photo','items']].map(([name, ref], i) => ({
+      id:'img'+i, tag:'img', sourceRefs:['card',ref],
+      visual:{sourceRef:'card',image:'../assets/'+name+'.png'},
+    })),
+  }
+  const result = prepareVisuals(root, board)
+  assert.ok(board.elements[0].assetRef)
+  assert.deepEqual(result.issues.map(r => r.element), ['img1','img2','img3'])
+  assert.deepEqual(board.design.resources.find(r=>r.status==='loaded').dependencies.map(r=>r.file),
+    ['ui/Card.jsx','catalog.js','assets/book.png'])
+})

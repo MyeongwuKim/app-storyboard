@@ -572,7 +572,10 @@ function mount(parent, id, state, slot, row = {}) {
     if (vector && el.style.height && !el.style.width) el.removeAttribute('width')
     if (e.computed?.fontRefs?.length && !e.fontRef) bindFaces(el, e.computed.fontRefs)
     for (const [k, v] of Object.entries(e.attrs || {})) el.setAttribute(k, bind(v))
-    if (!vector && e.tag === 'img' && e.assetRef) el.src = get(e.assetRef).data
+    if (!vector && e.tag === 'img') {
+      if (e.assetRef) el.src = get(e.assetRef).data
+      else el.title = ['이미지 미확인', el.title, el.alt].filter(Boolean).join(' · ')
+    }
     if (inactive(e) && ['button','input','select','textarea'].includes(e.tag)) el.disabled = true
     if (e.tag === 'button') el.type = 'button'
     if (['input', 'textarea'].includes(e.tag)) {
@@ -589,6 +592,18 @@ function mount(parent, id, state, slot, row = {}) {
     decorate(el, e.computed?.before, true)
     for (const c of e.children || []) mount(el, c, state, slot, values)
     decorate(el, e.computed?.after, false)
+    // 외부 아이콘 폰트가 없는 빈 버튼은 저장된 동작명만 표시한다. 실제 도형이나 자산을 만들지 않는다.
+    if (e.tag === 'button' && e.actionRefs?.length === 1 && /^\s*\d*\s*$/.test(el.textContent) &&
+        !e.backgroundRef && !el.querySelector('img, svg')) {
+      const glyph = el.querySelector(':scope > i:empty')
+      const icon = glyph && get(glyph.dataset.key)
+      const label = el.getAttribute('aria-label') || e.attrs?.title || get(e.actionRefs[0]).label
+      if (icon?.visual?.classes && !icon.backgroundRef && !glyph.style.backgroundImage && label) {
+        glyph.dataset.missingLabel = label
+        glyph.title = '아이콘 미확인 · ' + label
+        if (!el.hasAttribute('aria-label')) el.setAttribute('aria-label', label)
+      }
+    }
   }
 }
 function renderScreen(parent, s, state) {

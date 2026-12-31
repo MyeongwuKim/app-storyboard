@@ -68,10 +68,45 @@ function localPath(root, importer, request, configs) {
 }
 
 // 입력 파일에서 명시적으로 참조한 디자인 자산만 허용한다. 디렉터리 전체를 수집하지 않는다.
-function staticAsset(root, importer, binding, font, packages, urls) {
+// JSX가 props로 받는 이미지도 호출부에 인용된 정적 require와 동일한 로컬 경로만 사용한다.
+// 이름 일부나 주석에 의존하지 않으며 선언을 실행하지 않는다.
+function imageDeclarations(root, sources) {
+  const refs = new Map(sources.map(s => [s.id, s]))
+  const files = new Map()
+  return (target, ids) => {
+    for (const id of ids) {
+      const ref = refs.get(id)
+      if (!ref?.line || !/\.[cm]?[jt]sx?$/i.test(ref.file)) continue
+      if (!files.has(ref.file)) {
+        const text = fs.readFileSync(resolveFile(root, ref.file), 'utf8')
+        const source = ts.createSourceFile(ref.file, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX)
+        const uses = []
+        function visit(node) {
+          if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+              node.expression.text === 'require' && node.arguments.length === 1) {
+            const arg = node.arguments[0]
+            if (ts.isStringLiteral(arg) && /^\.\.?\//.test(arg.text))
+              uses.push({
+                path: localPath(root, ref.file, arg.text),
+                line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+                end: source.getLineAndCharacterOfPosition(node.end).line + 1,
+              })
+          }
+          ts.forEachChild(node, visit)
+        }
+        visit(source)
+        files.set(ref.file, uses)
+      }
+      if (files.get(ref.file).some(u => u.path === target && u.line >= ref.line && u.end <= (ref.end ?? ref.line)))
+        return ref.file
+    }
+  }
+}
+
+function staticAsset(root, importer, binding, font, packages, urls, evidence) {
   const pkg = packages.get(importer)
   const readText = () => pkg?.text ?? fs.readFileSync(resolveFile(root, importer), 'utf8')
-  let request
+  let request, declaration
   if (/\.(?:css|s[ac]ss)$/i.test(importer)) {
     if (!urls.has(importer)) {
       const values = new Set()
@@ -102,6 +137,10 @@ function staticAsset(root, importer, binding, font, packages, urls) {
       ts.forEachChild(n, visit)
     }
     if (!request) visit(source)
+    if (!request && evidence && /^\.\.?\//.test(binding)) {
+      declaration = evidence(localPath(root, importer, binding))
+      if (declaration) request = binding
+    }
   }
   const ext = font ? /\.woff2?$/i : /\.(?:png|webp|jpe?g)$/i
   if (!request || /[\\:\0?#]|^\/\//.test(request) || !ext.test(request)) throw Error('Unresolved asset')
@@ -127,7 +166,7 @@ function staticAsset(root, importer, binding, font, packages, urls) {
     fs.statSync(file).size > 2200000
   )
     throw Error('Unsafe asset')
-  return rel
+  return { rel, declaration }
 }
 function readBinary(root, importer, rel, font) {
   const body = fs.readFileSync(path.join(root, rel)),
@@ -181,11 +220,12 @@ export function prepareVisuals(root, board) {
     failedFaces = new Set()
   let embeddedBytes = 0
   const collectStyles = styleSources(root, localPath, digest, record, refs, packages)
-  function resource(importer, mode, binding, props, attempts) {
-    const binary =
-      mode === 'icon' ? null : staticAsset(root, importer, binding, mode === 'font', packages, urls)
+  const declarations = imageDeclarations(root, board.sources)
+  function resource(importer, mode, binding, props, attempts, evidence) {
+    const { rel: binary, declaration } =
+      mode === 'icon' ? {} : staticAsset(root, importer, binding, mode === 'font', packages, urls, evidence)
     if (binary) attempts.push(binary)
-    const key = JSON.stringify([root, importer, mode, binding, binary, props])
+    const key = JSON.stringify([root, importer, mode, binding, binary, declaration, props])
     usage.lookups++
     const cached = (binary ? binaries : cache).get(key)
     let fresh = false
@@ -215,6 +255,7 @@ export function prepareVisuals(root, board) {
               )
           })
         : readBinary(root, importer, binary, mode === 'font')
+    if (declaration && declaration !== importer) item.files.splice(1, 0, declaration)
     item.paths = item.files.map((f) => fs.realpathSync(path.join(root, f)))
     item.hashes = item.files.map(digest)
     return remember(key, item)
@@ -251,7 +292,8 @@ export function prepareVisuals(root, board) {
     function attach(mode, site, binding) {
       const attempts = []
       try {
-        const item = resource(site, mode, binding, mode === 'icon' ? props : undefined, attempts)
+        const evidence = mode === 'image' ? target => declarations(target, e.sourceRefs) : undefined
+        const item = resource(site, mode, binding, mode === 'icon' ? props : undefined, attempts, evidence)
         const { vector, data, notice, hashes } = item
         const id = 'visual-' + hash(JSON.stringify(vector || data))
         files.push(...hashes)
