@@ -1,0 +1,22 @@
+#detail[data-dev=sim] .devPane{padding-bottom:28px}
+.simInfo{font-size:12px;color:var(--muted)}
+.simCaption{display:block;font-size:12px;font-weight:600;margin:14px 0 8px}
+.simCaption :is(select,input:not([type=checkbox])){display:block;padding:9px;width:100%;background:white;border:1px solid #ccd8d6;border-radius:7px;font-size:14px;margin-top:5px}
+.simCaption input[type=checkbox]{margin-left:10px;accent-color:var(--teal)}
+.simRow,#simDialog header{display:flex;gap:10px;align-items:center;justify-content:space-between}
+#facts .simRow button,#simClose{background:#eaf2f1;border-radius:7px;padding:10px;text-align:center}
+#facts #simCompare{background:var(--teal);color:white}
+#facts .simRow :disabled{opacity:.52;cursor:default}
+#simDialog{width:min(96vw,1320px);border:0;border-radius:14px;color:var(--ink);padding:18px}
+#simDialog::backdrop{background:#102b327a}
+.simGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.simGrid h3{font-size:14px;overflow-wrap:anywhere}
+.simWindow{overflow:hidden;outline:1px solid var(--line);background:white}
+.simWindow .mount{transform-origin:top left;position:relative}
+@media(max-width:1050px){
+ #workspace:has(#detail[data-dev="sim"]){flex-direction:column}
+ #workspace:has(#detail[data-dev="sim"]) #desk{min-height:0}
+ #workspace #detail[data-dev="sim"]{position:static;height:46%;width:100%;box-shadow:none;border-top:1px solid var(--line)}
+ #detail[data-dev=sim] > header{padding:4px 12px}
+ #simDialog{padding:12px}
+}

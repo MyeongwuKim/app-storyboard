@@ -101,23 +101,25 @@ const tool = (id, title, label = '') =>
   `<button id="${id}" title="${title}" aria-label="${title}">${icon(id)}${label && '<span>' + label + '</span>'}</button>`
 
 // 검증된 데이터는 비실행 영역에만 삽입하고 정해진 뷰어 코드 한 개만 허용한다.
-export function render(input) {
+export function render(input, explorer = {}) {
+  const context = Buffer.from(JSON.stringify(explorer)).toString('base64')
   const payload = Buffer.from(JSON.stringify(validate(input))).toString('base64')
   const read = (name) => fs.readFileSync(new URL(name, import.meta.url), 'utf8')
-  const app = ['graph.js', 'labels.js', 'camera.js', 'explorer.js', 'layers.js', 'viewer.js']
+  const app = ['graph.js', 'labels.js', 'camera.js', 'explorer.js', 'layers.js', 'data-flow.js', 'simulator.js', 'questions.js', 'assistant.js', 'workbench.js', 'viewer.js',
+    ...(explorer.comparisonFrame ? ['frame.js'] : [])]
     .map(read)
     .join('\n;\n')
   const signature = createHash('sha256').update(app).digest('base64')
   return `<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; connect-src 'none'; form-action 'none'; script-src 'sha256-${signature}'; style-src 'unsafe-inline'; font-src data:; img-src data:">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Source storyboard</title>
-<style>${read('board.css')}\n${read('explorer.css')}\n${read('layers.css')}</style></head>
+<style>${read('board.css')}\n${read('explorer.css')}\n${read('layers.css')}\n${read('data-flow.css')}\n${read('simulator.css')}\n${read('assistant.css')}\n${read('workbench.css')}</style></head>
 <body>
 <header id="bar">${tool('menu', '페이지 목록')}
 <svg width="30" height="30" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="9" fill="#165c54"/><path d="M8 9h6v14H8zm10 0h6v6h-6zm0 9h6v5h-6z" fill="#d8ffba"/></svg>
 <strong id="title"></strong><div class="spacer"></div>
 <nav class="seg" aria-label="탐색 모드">${tool('structure', '프로젝트 구조', '프로젝트 구조')}${tool('board', '스토리보드', '스토리보드')}${tool('linked', '사용자 흐름', '사용자 흐름')}${tool('focus', '컴포넌트', '컴포넌트')}</nav>
-<div class="spacer"></div>${tool('info', '분석 정보', '분석 정보')}</header>
+<div class="spacer"></div><button id="develop" aria-haspopup="true" aria-expanded="false" aria-controls="devMenu">개발 도구 <span>⌄</span></button>${tool('info', '분석 정보', '분석 정보')}</header>
 <main id="workspace"><aside id="index"><div class="section"><b>프로젝트</b><span id="count"></span></div>
 <label class="search">${icon('find')}<input id="find" type="search" aria-label="페이지 찾기" placeholder="페이지, 컴포넌트, 경로 검색"></label><div id="pages"></div></aside>
 <section id="desk"><header id="tools">
@@ -140,7 +142,7 @@ ${tool('filters', '연결 종류', '연결 필터')}
 </footer></section>
 <aside id="detail" hidden><header><b id="heading"></b><div class="spacer"></div><button id="close" aria-label="상세 닫기">✕</button></header><div id="facts"></div></aside>
 </main><div id="notice" role="status" hidden></div>
-<template id="input">${payload}</template><template id="order">${JSON.stringify(pageOrder(input))}</template><script type="module">${app}</script></body></html>`
+<nav id="devMenu" hidden aria-label="개발 도구"></nav><template id="context">${context}</template><template id="input">${payload}</template><template id="order">${JSON.stringify(pageOrder(input))}</template><script type="module">${app}</script></body></html>`
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [src, dst] = process.argv.slice(2)

@@ -104,8 +104,13 @@ test('incomplete drafts never hit cache and only declared dependents become stal
   assert.throws(() => finish(work))
   stage(work, 'config')
   assert.throws(() => finish(work), /Unread/)
+  const preview = fileURLToPath(new URL('session.mjs', import.meta.url))
+  const check = () => execFileSync(process.execPath,[preview,'check',work],{encoding:'utf8',stdio:'pipe'})
+  assert.throws(check,/Unread citation/)
   const reader = fileURLToPath(new URL('files.mjs', import.meta.url))
   execFileSync(process.execPath, [reader, work, 'read', 'src/App.tsx'])
+  assert.match(check(),/checked/)
+  assert.equal(fs.existsSync(path.join(work,'draft.json')),false)
   const draft = finish(work)
   assert.equal(inspect(work).hit, false)
   assert.equal(inspect(work).draftHit, true)
@@ -318,4 +323,80 @@ test('bound style changes reassemble the draft without reanalyzing actions or re
   execFileSync(process.execPath, [reader, work, 'read', 'src/App.tsx'])
   stage(work, 'page')
   assert.equal(finish(work).elements[0].computed.style.color, '#456')
+})
+
+test('an indirect change cannot reuse a checkpoint from an older import', t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'direct-import-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const work = path.join(root, '.work')
+  fs.mkdirSync(path.join(root, 'src'))
+  fs.writeFileSync(path.join(root, 'src/App.tsx'), "import {load} from './load'; export function App(){return load()}")
+  const helper = path.join(root, 'src/load.ts')
+  fs.writeFileSync(helper, 'export const load = () => 1')
+  init(work, root, 'Codex')
+  const u = structuredClone(sample)
+  u.routes[0].sourceRefs = ['routeLine']
+  fs.writeFileSync(path.join(root, 'router.tsx'), 'export default App')
+  u.sources.push({id:'routeLine', file:'router.tsx', line:1})
+  write(path.join(work, 'units/page.json'), {id:'page', files:[], dependsOn:[], ...u})
+  const reader = fileURLToPath(new URL('files.mjs', import.meta.url))
+  execFileSync(process.execPath, [reader, work, 'read', 'src/App.tsx','router.tsx'])
+  stage(work,'page')
+  finish(work)
+  const draftFile = path.join(work, 'draft.json')
+  const oldDraft = JSON.parse(fs.readFileSync(draftFile))
+  delete oldDraft.index
+  write(draftFile, oldDraft)
+  assert.equal(inspect(work).needsIndex,true)
+  finish(work)
+  assert.equal(inspect(work).needsIndex,false)
+  fs.writeFileSync(helper, 'export const load = () => 2')
+  assert.deepEqual(inspect(work).stale,['page'])
+  assert.throws(() => finish(work), /stage/)
+})
+
+test('page evidence in the inventory does not invalidate a sibling page', t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'scope-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const work = path.join(root, '.work')
+  fs.mkdirSync(path.join(root, 'src'))
+  fs.writeFileSync(path.join(root, 'src/App.tsx'), 'export function Page(){return null}')
+  fs.writeFileSync(path.join(root, 'router.tsx'), 'export default Page')
+  init(work, root, 'Codex')
+  const {project, screens, routes, ...body} = structuredClone(sample)
+  routes[0].sourceRefs = ['indexRef']
+  write(path.join(work,'units/inventory.json'), {id:'inventory', project, files:[],dependsOn:[], screens,routes,
+    sources:[{id:'indexRef',file:'router.tsx',line:1}]})
+  write(path.join(work,'units/page.json'), {id:'page',files:[],dependsOn:['inventory'],...body})
+  write(path.join(work,'units/sibling.json'), {id:'sibling',files:['router.tsx'],dependsOn:['inventory']})
+  execFileSync(process.execPath,[fileURLToPath(new URL('files.mjs',import.meta.url)),work,'read','src/App.tsx','router.tsx'])
+  finish(work)
+  fs.appendFileSync(path.join(root,'src/App.tsx'),' // update')
+  assert.deepEqual(inspect(work).stale,['page'])
+  fs.writeFileSync(path.join(root,'theme.css'), 'div{}')
+  assert.deepEqual(inspect(work).stale,['page'])
+})
+
+test('explicit upstream dependencies must exist and point to data, never an element', () => {
+  const b = structuredClone(sample)
+  b.dependencies = [
+    { ...ref,id:'query',kind:'API',name:'GET /items',fields:['item'],componentRefs:['page'] },
+    { ...ref,id:'filtered',kind:'Hook',name:'useItems',fields:['item'],componentRefs:['page'],upstreamRefs:['query'],status:'source' },
+  ]
+  validate(b,true)
+  b.dependencies[1].status = 'unknown'
+  assert.throws(() => validate(b,true), /Missing reason/)
+  b.dependencies[1].reason = 'The active provider depends on the runtime'
+  validate(b,true)
+  for (const id of ['unknown','open','filtered']) {
+    b.dependencies[1].upstreamRefs = [id]
+    assert.throws(() => validate(b,true))
+  }
+})
+
+test('offline presentation accepts literal visibility states without accepting arbitrary CSS', async () => {
+  const { isSafeStyle } = await import('./safe.mjs')
+  for (const v of ['hidden', 'visible', 'collapse']) assert.equal(isSafeStyle('visibility',v),true)
+  for (const v of ['inherit', 'visible!important', 'url(https://example.invalid)', 'var(--private)'])
+    assert.equal(isSafeStyle('visibility',v),false)
 })

@@ -131,6 +131,7 @@ function notify(text) {
   timer = setTimeout(() => ($('notice').hidden = true), 2600)
 }
 function panel(title) {
+  pane.removeAttribute("data-dev")
   $('heading').textContent = title
   pane.hidden = false
   facts.replaceChildren()
@@ -204,6 +205,9 @@ function routeFact(parent, r) {
   report(d, r)
   references(d, r.sourceRefs)
 }
+function inactive(element) {
+  return element?.disabled === true || element?.visual?.disabled === true
+}
 function inspectAction(t, where) {
   const a = get(t.actionRef)
   panel(a.label)
@@ -212,14 +216,15 @@ function inspectAction(t, where) {
   add(facts, 'div', [a.trigger, a.handler].join(' · '), 'code')
   add(facts, 'p', [a.condition, t.condition, t.change, t.reason].filter(Boolean).join('\n'))
   if (pathLabel(t)) add(facts, 'div', pathLabel(t), 'code')
+  if (inactive(get(a.elementRef))) add(facts,'p','비활성화된 요소 · 동작 미지원')
   if (t.binding) add(facts, 'p', '예시 행 · ' + t.binding.key + ' = ' + t.binding.value)
   if (t.destinationRouteRef && !destination(t)) {
     add(facts, 'p', '경로 근거만 있음 · 해당 조건의 화면 상태 미구성')
     const example = routePage(t)
-    if (example?.defaultStateRef) button(facts, '대상 페이지의 기본 예시 보기', () => openExample(t, where))
+    if (!inactive(get(a.elementRef)) && example?.defaultStateRef) button(facts, '대상 페이지의 기본 예시 보기', () => openExample(t, where))
     routeFact(facts, get(t.destinationRouteRef))
   }
-  if (destination(t) && t.status !== 'unknown') button(facts, '상태 시뮬레이션  →', () => simulate(t), 'jump')
+  if (!inactive(get(a.elementRef)) && destination(t) && t.status !== 'unknown') button(facts, '상태 시뮬레이션  →', () => simulate(t), 'jump')
   button(facts, '← 출발 화면의 모든 동작', () => details(get(where.screenRef), where))
   add(facts, 'h4', 'JSX · 이벤트 · 결과 근거')
   references(facts, [...get(a.elementRef).sourceRefs, ...a.sourceRefs, ...t.sourceRefs])
@@ -354,9 +359,10 @@ function revealFragment(action, state) {
   const scale = mount.getBoundingClientRect().height / project.height
   if (!(scale > 0)) return false
   // scrollIntoView가 바깥 캔버스까지 이동시키지 않도록 실제 내부 스크롤 영역에만 적용한다.
-  for (let p = node.parentElement; p && p !== mount; p = p.parentElement) {
-    if (p.scrollHeight <= p.clientHeight || !/^(auto|scroll)$/.test(getComputedStyle(p).overflowY)) continue
-    p.scrollTop += (node.getBoundingClientRect().top - p.getBoundingClientRect().top) / scale
+  for (let p = node.parentElement; p; p = p.parentElement) {
+    if (p.scrollHeight > p.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(p).overflowY))
+      p.scrollTop += (node.getBoundingClientRect().top - p.getBoundingClientRect().top) / scale
+    if (p === mount) break
   }
   const rect = node.getBoundingClientRect()
   let top = rect.top,
@@ -373,9 +379,10 @@ function revealFragment(action, state) {
 }
 
 function simulate(t) {
+  if (inactive(get(get(t.actionRef).elementRef)) || t.status === 'unknown') return
   const state = destination(t)
   if (!state) return
-  pane.hidden = true
+  if (pane.dataset.dev !== 'sim') pane.hidden = true
   select(get(state.screenRef), state)
   if (!revealFragment(get(t.actionRef), state)) {
     notify('상태 예시 · 문서 안의 정확한 위치는 미확인')
@@ -391,6 +398,7 @@ function simulate(t) {
   )
 }
 function activate(e, state, el) {
+  if (inactive(e)) return
   const options = flows(state.id).filter((t) => e.actionRefs.includes(t.actionRef) && bound(t, el))
   if (options.length === 1) {
     const t = options[0]
@@ -565,15 +573,18 @@ function mount(parent, id, state, slot, row = {}) {
     if (e.computed?.fontRefs?.length && !e.fontRef) bindFaces(el, e.computed.fontRefs)
     for (const [k, v] of Object.entries(e.attrs || {})) el.setAttribute(k, bind(v))
     if (!vector && e.tag === 'img' && e.assetRef) el.src = get(e.assetRef).data
+    if (inactive(e) && ['button','input','select','textarea'].includes(e.tag)) el.disabled = true
     if (e.tag === 'button') el.type = 'button'
     if (['input', 'textarea'].includes(e.tag)) {
+      // 체크 상태는 해당 인스턴스에 기록된 값만 적용한다. 표현식은 평가하지 않는다.
+      if (el.type === 'checkbox' || el.type === 'radio') el.checked = bind(e.props?.checked ?? '') === 'true'
       el.readOnly = true
       el.autocomplete = 'off'
     }
     if (e.actionRefs?.length) {
       el.dataset.act = e.actionRefs.join(' ')
       el.setAttribute('title', e.actionRefs.map((a) => get(a).label).join(' · '))
-      el.style.cursor = 'pointer'
+      el.style.cursor = inactive(e) ? 'not-allowed' : 'pointer'
     }
     decorate(el, e.computed?.before, true)
     for (const c of e.children || []) mount(el, c, state, slot, values)
@@ -590,9 +601,10 @@ function renderScreen(parent, s, state) {
   if (state.overlayRef) mount(root, state.overlayRef, state)
   root.onclick = (ev) => {
     ev.preventDefault()
-    if (mode === 'focus' && pickingLayers) return pickLayer(ev.target.closest('[data-key]') || ev.target)
+    if (mode === 'focus' && pickingLayers && pane.dataset.dev !== 'sim') return pickLayer(ev.target.closest('[data-key]') || ev.target)
     // 배경 자체의 동작을 패널 안쪽 클릭에 적용하지 않는다. 키보드 동작은 별도로 처리한다.
     const active = ev.target.closest('[data-act]')
+    if (active?.disabled) return
     const node = active && get(active.dataset.key)
     const backdropChild =
       active !== ev.target &&
@@ -689,12 +701,15 @@ function choose(s, state) {
 }
 
 function select(s, state, keepJourney = false) {
+  const sim = !pane.hidden && pane.dataset.dev === 'sim'
+  const previous = current
   if (!keepJourney) clearJourney()
   page = s
   current = state
   if (mode === 'structure') foldedLayouts.delete(hierarchy.pages.get(s.id).group)
   draw()
-  if (mode === 'focus') showLayers(s, state)
+  if (sim) showSimulator(previous)
+  else if (mode === 'focus') showLayers(s, state)
   else if (!state || !pane.hidden) details(s, state)
   centerSelected()
 }
@@ -1256,6 +1271,7 @@ function drawEdges() {
 }
 
 function closePanel() {
+  pane.removeAttribute('data-dev')
   pane.hidden = true
   selectedEdge = undefined
   schedule()
@@ -1397,6 +1413,7 @@ document.addEventListener('keydown', (e) => {
 })
 
 document.addEventListener('keydown', (e) => {
+  if (document.querySelector('dialog[open]')) return
   if (e.key === 'Escape') {
     if (!menu.hidden) return toggleMenu(false)
     if (!journey.hidden && pane.hidden) return clearJourney()
@@ -1423,6 +1440,7 @@ function updateOrigin(e) {
 }
 $('cards').addEventListener('scroll', updateOrigin, true)
 $('cards').addEventListener('load', updateOrigin, true)
+setupWorkbench()
 document.title = project.name + ' · 소스 스토리보드'
 $('title').textContent = project.name
 $('count').textContent = ranked.length

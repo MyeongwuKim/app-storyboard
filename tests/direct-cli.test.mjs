@@ -92,14 +92,22 @@ test("a session draft reopens and exports offline but cannot be exported after a
   assert.deepEqual(await readFile(out), await readFile(draft.html));
   await assert.rejects(run("--export", out), /EEXIST/);
   await writeFile(join(project, "theme.css"), ".button { color: blue }");
-  assert.equal((await run("--status")).designOnly, true);
+  const pending = await run("--status");
+  assert.equal(pending.designOnly, true);
+  assert.deepEqual(pending.plan.changes.map(c => [c.kind, c.file]), [["modified","theme.css"]]);
+  assert.deepEqual(pending.plan.reuse, ["page"]);
   const refresh = await run();
   assert.notEqual(refresh.boardHash, draft.boardHash);
   assert.equal(refresh.hit, false);
   assert.equal(JSON.parse(await readFile(refresh.board, "utf8")).elements[0].computed.style.color, "blue");
   assert.equal((await run()).boardHash, refresh.boardHash);
   await writeFile(join(project, "App.jsx"), "export const App = () => null");
-  assert.deepEqual((await run("--status")).stale, ["page"]);
+  const modified = await run("--status");
+  assert.deepEqual(modified.stale, ["page"]);
+  assert.ok(modified.plan.pages.includes("home"));
+  const lastGood = await readFile(refresh.html);
+  await assert.rejects(run(), /AI call limit reached/);
+  assert.deepEqual(await readFile(refresh.html), lastGood);
   await assert.rejects(run("--export", join(root, "changed.html")), /draft/i);
 });
 
@@ -120,4 +128,81 @@ test("a direct draft preserves citations and submit semantics without creating a
   assert.deepEqual(result.actions, JSON.parse(original).actions);
   const unchanged = JSON.stringify(result, null, 2);
   assert.equal(normalizeDirectUnit(unchanged), unchanged);
+});
+
+test("providers never share analysis or fall back silently", async t => {
+  const { run } = await fixture(t);
+  const codex = await run("--prepare");
+  const claude = await run("--provider","claude","--prepare");
+  assert.notEqual(codex.store,claude.store);
+  assert.match(JSON.parse(await readFile(join(claude.store,"session.json"))).model,/Claude/);
+  await assert.rejects(run("--provider","unknown","--prepare"),/unsupported provider/i);
+  await assert.rejects(run("--provider","claude","--verify"),/independent/i);
+});
+
+test("file tools mask private literals and retain evidence positions", async t => {
+  const { project,run } = await fixture(t);
+  const { work, runner } = await run("--prepare");
+  await writeFile(join(project,"App.jsx"), 'const config = {apiKey: "test-value-abc"}\nconst mail = "person@example.org"\nconst Home = () => <main/>');
+  const {stdout} = await exec(process.execPath,[join(runner,"files.mjs"),work,"read","App.jsx"]);
+  assert.doesNotMatch(stdout,/test-value-abc|person@/);
+  assert.match(stdout,/3 const Home/);
+  await writeFile(join(project,"config.yaml"),"apiKey: sample-test\nsecret: |\n  hidden-block");
+  await writeFile(join(project,"storage.json"),'{"cookies":[],"origins":[]}');
+  const read = (...args) => exec(process.execPath,[join(runner,"files.mjs"),work,...args]);
+  await assert.rejects(read("read","config.yaml"),/Excluded sensitive/);
+  await assert.rejects(read("read","storage.json"),/Excluded sensitive/);
+  assert.match((await read("search","Home")).stdout,/3 const Home/);
+});
+
+test("commit comparison checks source hashes, keeps HEAD and embeds independent offline frames", async t => {
+  const {root,project,run} = await fixture(t,{APP_STORYBOARD_MAX_AI_CALLS:"0"});
+  const git = async (...args) => (await exec("git",["-C",project,"-c","user.name=Test","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","-c","core.hooksPath=/dev/null",...args])).stdout.trim();
+  await git("init","-q");
+  const css = color => "button{color:"+color+";background-image:url('./assets/logo.png')}";
+  await mkdir(join(project,"assets"));
+  const logo = join(project,"assets/logo.png");
+  await writeFile(logo,Buffer.from("89504e470d0a1a0a","hex"));
+  await git("add","assets/logo.png");
+  const change = async color => {
+    await writeFile(join(project,"app.css"), css(color));
+    await git("add","App.jsx","app.css");
+    await git("commit","-qm",color);
+    return git("rev-parse","HEAD");
+  };
+  const from = await change("red");
+  const {runner,work} = await run("--prepare");
+  const ref = {sourceRefs:["jsx"]};
+  const unit = {id:"page",files:[],dependsOn:[],project:{id:"project",name:"test",stack:["React"],width:390,height:844,notes:"Fixture"},
+    sources:[{id:"jsx",file:"App.jsx",line:1},{id:"css",file:"app.css",line:1}],
+    routes:[{...ref,id:"r",path:"/",componentRef:"app"}],components:[{...ref,id:"app",name:"App"}],
+    screens:[{...ref,id:"s",routeRef:"r",componentRef:"app",name:"Home",states:["home"],defaultStateRef:"home",status:"partial",reason:"fixture"}],
+    states:[{...ref,id:"home",name:"Home",screenRef:"s",rootRef:"b",status:"partial",reason:"fixture"}],
+    elements:[{id:"b",tag:"button",text:"Back",sourceRefs:["jsx","css"],visual:{sheets:["css"]}}]};
+  await exec(process.execPath,[join(runner,"files.mjs"),work,"read","App.jsx","app.css"]);
+  await writeFile(join(work,"units/page.json"), JSON.stringify(unit));
+  await run("--assemble");
+  // 감시 실행이 커밋 직전이라도 실제 파일이 일치하면 그 보드를 찾는다.
+  await writeFile(join(project,"app.css"),css("blue"));
+  const {store} = await run();
+  const to = await change("blue");
+  const out = join(root,"diff.html");
+  const compare = (a,b) => exec(process.execPath,[cli,"compare","--project",project,"--store",store,"--from="+a,"--to",b,"--output",out]);
+  await assert.rejects(compare("--help","HEAD"),/revision/i);
+  await assert.rejects(compare(from,"none"),/revision/i);
+  const {stdout} = await compare(from,"HEAD");
+  assert.equal(JSON.parse(stdout).to,to);
+  assert.match(await readFile(out,"utf8"),/sandbox="allow-scripts"/);
+  await assert.rejects(compare(from,to),/EEXIST/);
+  assert.equal(await git("status","--short"),"");
+  assert.equal(await git("rev-parse","HEAD"),to);
+  // Git 기록의 이미지와 다른 분석본을 같은 커밋으로 채택하지 않는다.
+  const isolated = await run("--prepare","--output",join(root,"test-private"));
+  await writeFile(logo,Buffer.from("89504e470d0a1a0a0001","hex"));
+  await exec(process.execPath,[join(runner,"files.mjs"),isolated.work,"read","App.jsx","app.css"]);
+  await writeFile(join(isolated.work,"units/page.json"),JSON.stringify(unit));
+  const dirty = await run("--output",isolated.store,"--assemble");
+  assert.ok(JSON.parse(await readFile(dirty.board)).design.resources.some(r=>r.file==="assets/logo.png"));
+  await assert.rejects(exec(process.execPath,[cli,"compare","--project",project,"--store",isolated.store,
+    "--from",to,"--to","HEAD","--output",join(root,"dirty.html")]),/No verified saved input/);
 });

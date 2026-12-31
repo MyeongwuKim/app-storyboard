@@ -522,6 +522,12 @@ button:focus-visible {
   font: 16px/1.5 sans-serif;
   background: white;
 }
+/* 자체 스크롤 컨테이너가 없는 긴 문서도 카드 내부에서 탐색한다. */
+#cards .mount {
+  overflow-y: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+}
 .mount :is(p, h1, h2, h3, h4, ul, ol) {
   margin: 0;
   padding: 0;

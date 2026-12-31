@@ -45,6 +45,17 @@ export function list(root, dir = '') {
     })
     .sort()
 }
+// 줄 번호와 입력 해시는 원본 기준으로 유지하고 모델에 보여 주는 텍스트만 마스킹한다.
+function publicLines(body, file) {
+  const hidden = /-----BEGIN [ A-Z]*PRIVATE KEY-----|"(?:cookies|origins)"\s*:\s*\[/
+  if (hidden.test(body) || (/\.ya?ml$/i.test(file) &&
+    /(?:pass(?:word|wd)|token|api[_-]?key|secret|cookie|authorization|credential|private[_-]?key)["']?\s*:/i.test(body))) return null
+  return body
+    .replace(/((?:pass(?:word|wd)|token|api[_-]?key|secret|cookie|authorization)["']?\s*[:=]\s*)(["'\x60])([^\r\n]*?)\2/gi, '$1$2[redacted]$2')
+    .replace(/\b(?:eyJ[\w-]+\.[\w-]+\.[\w-]+|sk-(?:proj-)?[\w-]{18,}|gh[pousr]_\w{20,}|xox[bpar]-[\w-]{12,}|AKIA[A-Z0-9]{16})\b/g,'[redacted]')
+    .replace(/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi,'[redacted-email]')
+    .split('\n')
+}
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [work, op, ...args] = process.argv.slice(2)
   const { root } = json(path.join(work, 'session.json'))
@@ -54,8 +65,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const [, file, start, end] = spec.match(/^([^:]+)(?::(\d+)(?:-(\d+))?)?$/) ?? []
     if (!file) throw Error('Use file[:start-end]')
     const body = fs.readFileSync(resolveFile(root, file), 'utf8')
-    const lines = body.split('\n'),
-      a = Number(start || 1),
+    const lines = publicLines(body, file)
+    if (!lines) {
+      if (needle) return
+      throw Error('Excluded sensitive source')
+    }
+    const a = Number(start || 1),
       b = Number(end || start || lines.length)
     if (a < 1 || a > b || a > lines.length) throw Error('Invalid range ' + spec)
     const shown = []

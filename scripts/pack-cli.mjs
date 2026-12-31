@@ -18,9 +18,10 @@ async function copyDirectRuntime() {
   const source = join(workspace, "experiments/ai-source-analysis");
   const target = join(stage, "dist/direct");
   const files = [
-    "runner/files.mjs", "runner/safe.mjs", "runner/session.mjs", "runner/quality.mjs", "runner/check.mjs",
+    "runner/files.mjs", "runner/impact.mjs", "runner/safe.mjs", "runner/session.mjs", "runner/quality.mjs", "runner/check.mjs",
     "runner/visual.mjs", "runner/design-sources.mjs", "runner/vectors.mjs", "runner/sheets.mjs",
-    "renderer/viewer.js", "renderer/render.mjs", "renderer/board.css",
+    "renderer/data-flow.js", "renderer/data-flow.css", "renderer/simulator.js", "renderer/simulator.css", "renderer/compare.mjs", "renderer/delta.mjs", "renderer/compare.css", "renderer/compare.js", "renderer/frame.js",
+    "renderer/questions.js", "renderer/assistant.js", "renderer/assistant.css", "renderer/workbench.js", "renderer/workbench.css", "renderer/viewer.js", "renderer/render.mjs", "renderer/board.css",
     "renderer/explorer.js", "renderer/explorer.css", "renderer/layers.js", "renderer/layers.css",
     "renderer/graph.js", "renderer/labels.js", "renderer/camera.js",
     "schemas/storyboard.schema.json",
@@ -41,6 +42,8 @@ try {
     alias, bundle: true, packages: "external", platform: "node", format: "esm", target: "node22" });
   await Promise.all([
     copyDirectRuntime(),
+    build({entryPoints:[join(workspace,"packages/cli/dist/direct-claude.js")],outfile:join(stage,"dist/direct-claude.js"),
+      alias,bundle:true,packages:"external",platform:"node",format:"esm",target:"node22"}),
     writeFile(join(stage, "dist/source-engine.json"), JSON.stringify(await sourceEngineModules())),
     writeFile(join(stage, "dist/relationships-engine.json"), JSON.stringify(await sourceEngineModules("relationships"))),
     writeFile(join(stage, "dist/fixtures-engine.json"), JSON.stringify(await sourceEngineModules("fixtures"))),
