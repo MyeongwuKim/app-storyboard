@@ -71,7 +71,8 @@ export function resolveStoreAction(checker: ts.TypeChecker, declaration: ts.Node
     return { action: undefined };
   }
   const property = state.properties.find((candidate) => candidate.name?.getText().replace(/^['"]|['"]$/g, "") === selected.name.text);
-  return { action: functionNode(property) };
+  // 보드에서는 상태를 읽은 선택자와 같은 store의 set 호출을 대조한다.
+  return { action: functionNode(property), setter: initializer.parameters[0], field: selected.name.text };
 }
 
 /** 실제 React useReducer의 두 번째 반환값만 dispatch로 식별한다. 실행 허용은 별도로 판단한다. */

@@ -1,0 +1,228 @@
+import { packageReader } from './vectors.mjs'
+import fs from 'node:fs'
+import ts from 'typescript'
+import { parseStyles } from './sheets.mjs'
+import { resolveFile } from './files.mjs'
+
+// 정적 import로 확인된 패키지만 연다. export 조건식이나 JS 설정은 실행하지 않는다.
+function packageSheet(root, parent, request) {
+  const match = request.match(/^((?:@[\w-]+\/)?[\w-][\w.-]*)\/([\w./-]+\.css)$/i)
+  if (!match || !match[2].split('/').every((p) => p && !p.startsWith('.') && p !== 'node_modules')) return
+  const [, pkg, name] = match
+  const files = []
+  const read = packageReader(root, parent, pkg, files)
+  const meta = JSON.parse(read(['package.json'], false, 250000))
+  const target = meta.exports?.['./' + name] ?? name
+  if (typeof target !== 'string') return
+  const file = target.replace(/^\.\//, '')
+  if (
+    !/^[\w./-]+\.css$/i.test(file) ||
+    !file.split('/').every((p) => p && !p.startsWith('.') && p !== 'node_modules')
+  )
+    return
+  const text = read([file])
+  const full = files.at(-1)
+  return { file: full, text, read, base: full.slice(0, -file.length) }
+}
+
+const sheet = /\.(?:css|scss)$/i
+const moduleSheet = /\.module\.(?:css|scss)$/i
+const fontName = (v) => v.trim().replace(/^(['"])(.*)\1$/, '$2')
+
+// 호출부의 스타일 import만 해석한다. 스크립트와 번들러 설정은 로드하지 않는다.
+function imports(text, file) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX)
+  return source.statements.flatMap((n) => {
+    if (!ts.isImportDeclaration(n) || n.importClause?.isTypeOnly || !ts.isStringLiteral(n.moduleSpecifier))
+      return []
+    const request = n.moduleSpecifier.text
+    return sheet.test(request) ? [{ request, alias: n.importClause?.name?.text }] : []
+  })
+}
+
+function fonts(root, file) {
+  const result = []
+  root.walkAtRules('font-face', (rule) => {
+    if (rule.parent !== root) return
+    const def = Object.fromEntries(rule.nodes.filter((n) => n.type === 'decl').map((n) => [n.prop, n.value]))
+    const family = fontName(def['font-family'] || '')
+    if (!family || family.length > 120 || !def.src) return
+    const choices = [...def.src.matchAll(/url\(\s*["']?([^"'()\s]+\.woff2?)["']?\s*\)/gi)].map((m) => m[1])
+    const request = choices.find((s) => s.endsWith('.woff2')) || choices[0]
+    const weight = def['font-weight'] || 'normal',
+      style = def['font-style'] || 'normal'
+    if (!/^(?:normal|bold|\d{1,4}(?:\s+\d{1,4})?)$/.test(weight) || !/^(normal|italic|oblique)$/.test(style))
+      return
+    const range = def['unicode-range']
+    result.push({
+      family,
+      request,
+      file,
+      weight,
+      style,
+      ...(range?.length <= 2048 && /^[Uu+0-9A-Fa-f?,\s-]+$/.test(range) ? { range } : {}),
+    })
+  })
+  return result
+}
+
+// 한 번의 조립 내에서 동일한 시트와 import 트리를 공유한다. 디스크에서 CSS를 읽을 때마다 기존 파일 경계를 적용한다.
+export function styleSources(root, localPath, digest, record, refs, packages) {
+  const requests = new Map()
+  const parsed = new Map(),
+    modules = new Map(),
+    sets = new Map()
+  // 보드에서 이미 인용한 진입점과 그 진입점이 함께 가져온 시트를 연결한다.
+  const entries = []
+  for (const site of new Set(refs.values())) {
+    if (!/\.[cm]?[tj]sx?$/i.test(site)) continue
+    try {
+      const text = fs.readFileSync(resolveFile(root, site), 'utf8')
+      if (!/\b(?:createRoot|hydrateRoot|ReactDOM\.render)\s*\(/.test(text)) continue
+      const deps = imports(text, site)
+      modules.set(site, deps)
+      entries.push({ site, deps })
+    } catch {
+      /* 접근할 수 없는 입력은 해당 인용을 검증할 때 처리한다. */
+    }
+  }
+  function parse(file) {
+    if (!parsed.has(file)) {
+      const text = packages.get(file)?.text ?? fs.readFileSync(resolveFile(root, file), 'utf8')
+      const tree = parseStyles(text, file)
+      const deps = []
+      for (const n of tree.nodes)
+        if (n.type === 'atrule' && n.name === 'import') {
+          if (/^["']tailwindcss(?:\/[\w.-]+)?["']/.test(n.params)) continue
+          deps.push(n.params.match(/^(?:url\(\s*)?["']?([^"'\s()]+)["']?(?:\s*\))?$/)?.[1] || '')
+        }
+      parsed.set(file, { file, text, fonts: fonts(tree, file), deps })
+    }
+    return parsed.get(file)
+  }
+  return (importer, cited, classes = '') => {
+    let uses = []
+    if (importer && /\.[cm]?[tj]sx?$/i.test(importer)) {
+      if (!modules.has(importer))
+        modules.set(importer, imports(fs.readFileSync(resolveFile(root, importer), 'utf8'), importer))
+      uses = modules.get(importer)
+    }
+    const bindings = new Set()
+    const resolved = classes
+      .replace(/(?:^|\s)([\w$]+)\.([\w-]+)(?=\s|$)/g, (token, key, local) => {
+        if (!uses.some((x) => x.alias === key && moduleSheet.test(x.request)))
+          throw Error('Unresolved CSS module')
+        bindings.add(key)
+        return ' ' + local
+      })
+      .trim()
+    const key = JSON.stringify([importer, cited, [...bindings]])
+    if (!sets.has(key)) {
+      const seen = new Set(),
+        stack = new Set(),
+        sources = [],
+        failures = new Set()
+      function fail(parent, reason) {
+        failures.add(reason)
+        record({ kind: 'sheet', importer: parent, status: 'failed', reason })
+      }
+      function resolve(parent, request, depth) {
+        // 패키지 메타데이터를 열기 전에 중첩 및 요청 수 한도를 적용한다.
+        if (depth > 16 || seen.size + stack.size >= 96 || packages.size >= 256)
+          return fail(parent, 'Cyclic or excessive CSS imports')
+        if (!sheet.test(request) || /[\\?#:\0]/.test(request) || request.startsWith('//'))
+          return fail(parent, 'External or unsupported CSS import')
+        if (!/^[./~]/.test(request) && request.includes('/') && !packages.has(parent)) {
+          try {
+            const key = JSON.stringify([parent, request])
+            if (!requests.has(key)) {
+              requests.set(key, null)
+              requests.set(key, packageSheet(root, parent, request))
+            }
+            const pkg = requests.get(key)
+            if (pkg) {
+              packages.set(pkg.file, pkg)
+              visit(parent, pkg.file, depth)
+              return
+            }
+          } catch {
+            /* 별칭 및 일반 CSS 상대 경로도 확인한다. */
+          }
+        }
+        const ref = /^[./@~]/.test(request) ? request : './' + request
+        const file = localPath(root, parent, ref)
+        if (!file || !sheet.test(file)) return fail(parent, 'Unresolved CSS import')
+        if (packages.has(parent)) {
+          const { base, read } = packages.get(parent)
+          if (
+            !file.startsWith(base) ||
+            !/^[\w./-]+\.css$/i.test(file.slice(base.length)) ||
+            file
+              .slice(base.length)
+              .split('/')
+              .some((part) => part.startsWith('.') || part === 'node_modules')
+          )
+            return fail(parent, 'Invalid package CSS')
+          if (!packages.has(file)) {
+            try {
+              packages.set(file, { file, base, read, text: read([file.slice(base.length)]) })
+            } catch {
+              return fail(parent, 'Unresolved package CSS')
+            }
+          }
+        }
+        visit(parent, file, depth)
+      }
+      function visit(parent, file, depth) {
+        if (depth > 16 || seen.size + stack.size >= 96 || stack.has(file))
+          return fail(parent, 'Cyclic or excessive CSS imports')
+        try {
+          if (!sheet.test(file)) throw Error()
+          if (!packages.has(file)) resolveFile(root, file)
+          const source = parse(file)
+          record({ kind: 'sheet', importer: parent, file, hash: digest(file), status: 'loaded' })
+          if (seen.has(file)) return
+          stack.add(file)
+          for (const dep of source.deps) resolve(file, dep, depth + 1)
+          stack.delete(file)
+          sources.push(source)
+          seen.add(file)
+        } catch {
+          fail(parent, 'Missing, excluded or malformed stylesheet')
+        }
+      }
+      for (const { site, deps } of entries) {
+        if (
+          deps.some(
+            ({ request }) => request.startsWith('.') && cited.includes(localPath(root, site, request)),
+          )
+        )
+          for (const { request } of deps) if (!/^[./]/.test(request)) resolve(site, request, 0)
+      }
+      for (const file of cited) visit(importer || file, file, 0)
+      for (const { request, alias } of uses)
+        if (!moduleSheet.test(request) || bindings.has(alias)) resolve(importer, request, 0)
+      sets.set(key, { sources, failures: [...failures] })
+    }
+    return { ...sets.get(key), classes: resolved }
+  }
+}
+
+// 참조한 글꼴 패밀리만 포함한다. 선언되지 않은 로컬 폰트나 시스템 글꼴은 복사하지 않는다.
+export function matchingFonts(sources, e, computed) {
+  const family = (style) =>
+    Object.entries(style || {})
+      .filter(([k]) => k === 'fontFamily' || k === 'font')
+      .at(-1)?.[1]
+  const css = (family(e.style) || family(computed.style) || '').toLowerCase()
+  if (!css) return []
+  const clean = css
+    .replaceAll(/['"]/g, '')
+    .split(',')
+    .map((t) => t.trim())
+  return sources
+    .flatMap((s) => s.fonts)
+    .filter((f) =>
+      clean.some((t) => t === f.family.toLowerCase() || t.endsWith(' ' + f.family.toLowerCase())),
+    )
+}

@@ -2,6 +2,8 @@ import type { CombinedRoutes } from "@app-storyboard/core/exploration-stats";
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { AnalysisRun } from "@app-storyboard/core/result";
+import type { SourceBoard } from "@app-storyboard/core/board-model";
+import { SourceBoardView } from "./source-board.js";
 import { initialLanguage, LanguageProvider, roleLabel, useText } from "./language.js";
 import { AdditionalAnalysis } from "./additional-analysis.js";
 import { Storyboard } from "./storyboard.js";
@@ -85,6 +87,11 @@ async function openResult() {
   const ko = initialLanguage() === "ko";
   root.render(<p role="status" className="message">{ko ? "캡처를 여는 중…" : "Opening saved capture…"}</p>);
   try {
+    if (document.documentElement.dataset.sourceBoard === "1") {
+      const board = await fetchJson<SourceBoard>("/result.json");
+      root.render(<LanguageProvider><SourceBoardView board={board} /></LanguageProvider>);
+      return;
+    }
     const runs = await fetchJson<SavedRun[]>("/runs.json");
     if (!runs.length) throw new Error(ko ? "저장된 캡처가 없습니다." : "No saved captures.");
     const first = await fetchJson<AnalysisRun>(`/runs/${initialRun(runs).id}/result.json`);

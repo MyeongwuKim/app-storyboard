@@ -45,7 +45,7 @@ function visualTag(tag: string, role?: string, classes = ""): Visual {
 }
 
 /** 타입 분석 결과와 JSX 사용 위치로 읽기 전용 요소 트리와 이벤트 근거를 구성한다. */
-export function createWireframeReader(root: string, checker: ts.TypeChecker, sources: readonly ts.SourceFile[], dynamicLinks = false) {
+export function createWireframeReader(root: string, checker: ts.TypeChecker, sources: readonly ts.SourceFile[], dynamicLinks = false, deferred = false) {
   const resolveCallback = createJsxCallbacks(checker, sources);
   const local = new Set(sources);
   const graphs = new Map<string, WireframeEvent["callGraph"]>();
@@ -348,7 +348,7 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
       });
     }
     function component(tag: Tag, ctx: Context, slots: WireframeElement[]) {
-      const fn = renderFunction(checker, tag.tagName);
+      const fn = renderFunction(checker, tag.tagName, deferred);
       if (!fn || !local.has(fn.getSourceFile())) return;
       const props = new Map<string, Bound>();
       const flags = new Map<string, boolean>();
@@ -419,7 +419,7 @@ export function createWireframeReader(root: string, checker: ts.TypeChecker, sou
       let nested: WireframeElement[] | undefined;
       const ctx: Context = { mounts: [], active: new Set(), props: new Map(), flags: new Map(), bindings: new Map(), children: [],
         outlet: () => nested ??= route(index + 1) };
-      const fn = entry.component ? renderFunction(checker, entry.node) : undefined;
+      const fn = entry.component ? renderFunction(checker, entry.node, deferred) : undefined;
       const view = fn && local.has(fn.getSourceFile()) ? returned(fn, ctx) : expression(entry.node, ctx);
       return view.length ? view : ctx.outlet();
     }

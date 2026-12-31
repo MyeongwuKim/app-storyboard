@@ -1,7 +1,8 @@
 import { analysisRequests, type AdditionalAnalysis } from "./additional.js";
 export type { AdditionalAnalysis } from "./additional.js";
 import { routeCoverage } from "@app-storyboard/core/exploration-stats";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
+import { sourceBoardSchema } from "@app-storyboard/core/board-model";
 import { createServer } from "node:http";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +18,8 @@ const assetTypes: Readonly<Record<string, string>> = {
 async function readRun(directory: string) {
   const file = join(directory, "result.json");
   try {
-    return analysisRunSchema.parse(JSON.parse(await readFile(file, "utf8")));
+    const data = JSON.parse(await readFile(file, "utf8"));
+    return data?.version === 1 && Array.isArray(data.pages) ? sourceBoardSchema.parse(data) : analysisRunSchema.parse(data);
   } catch (error) {
     throw new Error(`Could not open saved result ${file}: ${error instanceof Error ? error.message : error}`, { cause: error });
   }
@@ -29,6 +31,12 @@ export async function serveStoryboard(input: string | readonly string[], onListe
   if (!directories.length) throw new Error("Provide at least one saved run directory.");
   async function load(directory: string, index: number) {
     const run = await readRun(directory);
+    if ("pages" in run) {
+      if (directories.length !== 1 || analysis) throw new Error("Open one source board at a time without a capture server.");
+      const captureFiles = new Set(run.images.flatMap(image => image.file ? ["/" + image.file] : []));
+      return { id: "1", directory, captureFiles, manifest: JSON.stringify(run), sourceBoard: true,
+        scope: undefined, session: undefined, sessionRole: undefined };
+    }
     const captureFiles = new Set(run.screens.flatMap((screen) =>
       screen.instances.flatMap((instance) => instance.states.flatMap((state) =>
         ["/" + state.capture.file, ...(state.fullCapture ? ["/" + state.fullCapture.file] : [])]))
@@ -92,7 +100,8 @@ export async function serveStoryboard(input: string | readonly string[], onListe
     try {
       if (pathname === "/") {
         contentType = "text/html; charset=utf-8";
-        body = additional ? index.replace("<html ", `<html data-additional="${additional.revision()}" `) : index;
+        body = results[0].sourceBoard ? index.replace("<html ", '<html data-source-board="1" ') :
+          additional ? index.replace("<html ", `<html data-additional="${additional.revision()}" `) : index;
       } else if (pathname === "/runs.json") {
         contentType = "application/json; charset=utf-8";
         body = runList();
@@ -101,7 +110,9 @@ export async function serveStoryboard(input: string | readonly string[], onListe
         body = result.manifest;
       } else if (result?.captureFiles.has(resultPath)) {
         contentType = "image/png";
-        body = await readFile(join(result.directory, resultPath.slice(1)));
+        const file = join(await realpath(result.directory), resultPath.slice(1));
+        if (result.sourceBoard && await realpath(file) !== file) throw new Error("Invalid source board image.");
+        body = await readFile(file);
       } else if (/^\/assets\/[\w.-]+\.(js|css)$/.test(pathname)) {
         contentType = assetTypes[extname(pathname)];
         body = await readFile(join(webDirectory, pathname.slice(1)));

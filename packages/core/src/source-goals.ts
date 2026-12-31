@@ -1,3 +1,4 @@
+import { indexRenderEntries } from "./board-entries.js";
 import ts from "typescript";
 import { relative, sep } from "node:path";
 import { matchPath } from "react-router";
@@ -20,14 +21,19 @@ const routePattern = (pattern:string, path:string) => {
 const safePath = (p?:string) => p && /^\/(?!\/)[\w./%:-]*$/.test(p) ? p : undefined;
 
 /** 분석기와 재생기가 하나의 TS 프로그램을 공유한다. 선행 조건은 실행 권한으로 쓰지 않는다. */
-export function sourceGoals(root:string, app:string, starts:URL[], runtime = false) {
-  const project = createProjectCode(root, undefined, app);
+export function sourceGoals(root:string, app:string, starts:URL[], runtime = false, board?: {
+  snapshot?: ReadonlyMap<string, string>;
+  redirect: Parameters<typeof indexWireframeRoutes>[3];
+  event: (goal: Goal, item: WireframeElement) => void;
+}) {
+  const project = createProjectCode(root, undefined, app, board?.snapshot);
   const sources = project.sources.filter(file => {
     const path = relative(app,file.fileName).split(sep).join("/");
     return !path.startsWith("../") && !testPath.test(path) && /\.[cm]?[jt]sx?$/.test(path);
   });
-  const routes = indexWireframeRoutes(root,project.checker,sources);
-  const reader = createWireframeReader(root,project.checker,project.sources,runtime);
+  const routes = indexWireframeRoutes(root,project.checker,sources,board?.redirect);
+  if (board && !routes.size) indexRenderEntries(root, sources, project.checker, routes);
+  const reader = createWireframeReader(root,project.checker,project.sources,runtime,!!board);
   const model:GoalGraph = {files:sources.length, goals:[],unexpanded:0,truncated:false,
     ai:"off",suggestions:[],observations:[],queries:[]};
   const signatures=new Set<string>();
@@ -98,6 +104,7 @@ export function sourceGoals(root:string, app:string, starts:URL[], runtime = fal
         hints.set(goal,["dialog","menu","tab","switch","pressed","expanded","search","file","close","open","toggle","select","filter"]
           .filter(word=>[item.source.snippet,...calls.map(n=>n.name)].some(text=>text.toLowerCase().includes(word))));
         list.push(goal);bySource.set(at,list);byId.set(goal.id,goal);model.goals.push(goal);
+        board?.event(goal,item);
         needed.set(goal,[...deps.references.keys()]);
         for(const ref of read.writesByEvent.get(event.id)??[]){
           const group=writes.get(ref)??[];
@@ -327,6 +334,6 @@ export function sourceGoals(root:string, app:string, starts:URL[], runtime = fal
     }
     return {...model,observations,queries};
   }
-  return {project,model,questions,review,candidates,bind,complete,capacity,report,
+  return {project,model,routes,sources,questions,review,candidates,bind,complete,capacity,report,
     files:sources.map(file=>({path:relative(root,file.fileName).split(sep).join("/"),content:file.text}))};
 }

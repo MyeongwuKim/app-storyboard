@@ -1,0 +1,308 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { chromium } from "playwright";
+import { render } from "../experiments/ai-source-analysis/renderer/render.mjs";
+
+// 분석기를 실행하지 않고 기존 오프라인 포맷으로 카드와 시뮬레이션을 함께 검사한다.
+function documentFixture(routeOnly = false, artwork = false, navigation = false, branch = "") {
+  const hash = "0".repeat(64);
+  const ref = { sourceRefs: ["src"] };
+  const screen = (id, path, states) => ({
+    ...ref,
+    id,
+    routeRef: path,
+    componentRef: "app",
+    name: id,
+    defaultStateRef: states[0],
+    states,
+    status: "partial",
+    reason: "Fixture",
+  });
+  const state = (id, screenRef, rootRef = "label") => ({
+    ...ref,
+    id,
+    screenRef,
+    rootRef,
+    name: id,
+    status: "partial",
+    reason: "Fixture",
+  });
+  const board = {
+    schemaVersion: "1.0",
+    project: { id: "project", name: "Test", width: 390, height: 844, stack: ["React"], notes: "Test" },
+    metadata: {
+      model: "fixture",
+      revision: "test",
+      mode: "test",
+      contractHash: hash,
+      started: "test",
+      finished: "test",
+      units: [{ id: "unit", files: ["App.jsx"], dependsOn: [], key: hash }],
+      sourceHashes: { "App.jsx": hash },
+      componentHashes: { app: hash, note: hash },
+      usage: {
+        sessions: 1,
+        inputTokens: null,
+        outputTokens: null,
+        readOperations: 0,
+        sourceBytes: 0,
+        returnedBytes: 0,
+        distinctFiles: 0,
+        retries: 0,
+        timeouts: 0,
+        failures: 0,
+      },
+    },
+    sources: [{ id: "src", file: "App.jsx", line: 1 }],
+    routes: ["home", "profile", "other"].map((id) => ({ ...ref, id, path: "/" + id, componentRef: "app", ...(branch === "guard" && id === "profile" ? { condition: "auth" } : {}) })),
+    components: [{ ...ref, id: "app", name: "App" }, { ...ref, id: "note", name: "NoteText" }],
+    screens: [
+      screen("one", "home", ["start", "sheet"]),
+      screen("two", "profile", ["me"]),
+      screen("three", branch === "ambiguous" ? "profile" : "other", ["extra"]),
+    ],
+    states: [
+      state("start", "one", "open"),
+      state("sheet", "one"),
+      state("me", "two", "section"),
+      state("extra", "three"),
+    ],
+    elements: [
+      { ...ref, id: "open", tag: "button", text: "Open", actionRefs: ["show"], ...(artwork ? { children: ["mark"] } : {}) },
+      ...(artwork ? [{
+        ...ref, id: "mark", tag: "img", assetRef: "art",
+        visual: { icon: "Mark", strokeWidth: 1.75 },
+        computed: { style: { width: "22px", height: "22px", color: "#123456" } },
+      }] : []),
+      { ...ref, id: "section", tag: "section", style: { lineHeight: "22px" }, children: ["heading", "label"] },
+      { ...ref, id: "heading", tag: "h1", text: "Portfolio", style: { fontSize: "48px", ...(branch === "zero" ? { lineHeight: "0px" } : {}) } },
+      { ...ref, id: "label", tag: "div", text: "Content", componentRef: "note" },
+    ],
+    actions: [
+      {
+        ...ref,
+        id: "show",
+        label: "Show",
+        elementRef: "open",
+        trigger: "click",
+        handler: "open()",
+        kind: navigation ? "navigation" : "open",
+      },
+    ],
+    transitions: [
+      { ...ref, id: "go", from: "start", ...(routeOnly ? { destinationRouteRef: "profile" } : { to: "sheet" }), ...(branch === "query" ? { preserveQuery: true } : {}), actionRef: "show", status: "source", change: "Show" },
+    ],
+    assets: artwork ? [{
+      ...ref, id: "art", name: "Mark",
+      vector: {
+        viewBox: "0 0 24 24", attrs: { stroke: "currentColor" },
+        children: [{ tag: "rect", attrs: { width: "20", height: "20", x: "2", y: "2", "clip-path": 'path("M0 0H24V24H0Z")' } }],
+      },
+    }] : [],
+    dependencies: [],
+    layouts: [],
+    samples: [],
+    styles: [],
+  };
+  if (branch === "fragment") {
+    board.states[0].rootRef = "article";
+    board.elements[0].props = { href: "#section-title" };
+    board.elements.push(
+      { ...ref, id: "article", tag: "div", style: { height: "400px", overflowY: "auto" }, children: ["open", "space", "target"] },
+      { ...ref, id: "space", tag: "div", style: { height: "700px" } },
+      { ...ref, id: "target", tag: "h2", text: "Section", props: { id: "section-title" } }
+    );
+    board.actions[0].kind = "anchor";
+    board.transitions[0].to = "start";
+  }
+  return render(board);
+}
+
+test("offline SVG retains its source paint, card-local size and parent action", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  const external = [];
+  page.on("request", (req) => { if (/^https?:/.test(req.url())) external.push(req.url()); });
+  await page.setContent(documentFixture(false, true));
+  const icon = page.locator(".chosen .mount svg");
+  assert.equal(await icon.getAttribute("stroke-width"), "1.75");
+  assert.deepEqual(await icon.evaluate(el => [getComputedStyle(el).width, getComputedStyle(el).stroke]), ["22px", "rgb(18, 52, 86)"]);
+  assert.notEqual(await page.locator("#menu svg").evaluate(el => getComputedStyle(el).color), "rgb(18, 52, 86)");
+  const clip = await icon.locator("clipPath").getAttribute("id", { timeout: 1000 });
+  assert.match(clip, /^board-clip-\d+$/);
+  assert.equal(await icon.locator("clipPath path").getAttribute("d"), "M0 0H24V24H0Z");
+  assert.equal(await icon.locator("rect").getAttribute("clip-path"), "url(#" + clip + ")");
+  await icon.locator("rect").click();
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "sheet");
+  assert.deepEqual(external, []);
+});
+
+test("direct viewer keeps explicit selection, releases transient states and isolates detail on another page", async (t) => {
+  const html = documentFixture();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.setContent(html);
+  const chosen = () => page.locator(".chosen").getAttribute("data-id");
+  await page.click(".chosen [data-act]");
+  assert.equal(await chosen(), "sheet");
+  await page.click("#fit");
+  await page.click('.card[data-id="me"] .cardhead');
+  assert.equal(await chosen(), "me");
+  assert.equal(await page.locator(".card").count(), 3);
+  await page.fill("#find", "none");
+  await page.fill("#find", "");
+  assert.equal(await page.locator("#pages .active").getAttribute("aria-current"), "page");
+  await page.click("#focus");
+  assert.equal(await page.locator(".card").count(), 1);
+  assert.equal(await chosen(), "me");
+  await page.click('#pages [data-page="one"]');
+  assert.equal(await chosen(), "start");
+  await page.click("#linked");
+  assert.equal(await page.locator(".card").count(), 1);
+  await page.click("#expand");
+  assert.equal(await page.locator(".card").count(), 2);
+  await page.waitForSelector("#edges [data-transition=go]");
+  assert.deepEqual(errors, []);
+});
+
+test("a route without a destination state offers an explicit example, fits the banner and returns to its source", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true, offline: true,
+  });
+  page.setDefaultTimeout(4000);
+  await page.setContent(documentFixture(true));
+  await page.tap("#linked");
+  await page.tap("#center");
+  await page.tap(".chosen [data-act]");
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "start");
+  assert.equal(await page.isVisible("#detail"), false);
+  await page.tap("#journey .example");
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "me");
+  assert.match(await page.innerText("#journey"), /조건 미반영/);
+  await page.waitForFunction(() => {
+    const rect = document.querySelector(".chosen").getBoundingClientRect();
+    const view = document.querySelector("#viewport").getBoundingClientRect();
+    return rect.top >= view.top && rect.bottom <= view.bottom;
+  });
+  assert.ok(await page.locator(".card[data-id=start]").evaluate(el => el.offsetLeft < document.querySelector(".chosen").offsetLeft));
+  await page.tap("#journey .return");
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "start");
+  assert.equal(await page.isVisible("#journey"), false);
+  await page.tap("#filters");
+  await page.tap('#types input[value="page"]');
+  assert.equal(await page.locator(".card").count(), 1);
+  await page.tap("#allFlows");
+  assert.equal(await page.locator(".card").count(), 2);
+});
+
+test("a source navigation opens the labelled default example and keeps selection across four views", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  page.setDefaultTimeout(3000);
+  await page.setContent(documentFixture(true, false, true));
+  await page.click(".chosen [data-act]");
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "me");
+  assert.match(await page.innerText("#journey"), /기본 예시/);
+  for (const mode of ["structure", "linked", "focus", "board"]) {
+    await page.click("#" + mode);
+    assert.equal(await page.locator(".chosen").getAttribute("data-id"), "me");
+    assert.equal(await page.locator("#pages [aria-current=page]").getAttribute("data-page"), "two");
+    if (mode === "structure") assert.equal(await page.locator(".card .mount").count(), 3);
+    if (mode === "focus") {
+      assert.equal(await page.isVisible("#layerTree"), true);
+      await page.click('[data-component-id="app"]');
+      assert.equal(await page.locator("[data-layer-mark]").count(), 0);
+      await page.click(".chosen [data-key=label]");
+      assert.equal(await page.locator('[data-component-id="note"]').getAttribute("aria-current"), "true");
+    }
+  }
+  await page.click("#journey .return");
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "start");
+  await page.click("#info");
+  assert.match(await page.innerText("#facts"), /원본 런타임/);
+});
+
+test("sitemap fold buttons toggle repeatedly and the active state survives a mode switch", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  page.setDefaultTimeout(3000);
+  await page.setContent(documentFixture());
+  await page.click("#structure");
+  for (const count of [4, 3]) {
+    await page.click(".site-links [aria-expanded]");
+    assert.equal(await page.locator(".card").count(), count);
+  }
+  await page.click("#pages .tree-states summary");
+  await page.click('[data-state-id="sheet"]');
+  await page.click("#linked");
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "sheet");
+  await page.click("#stateOnly");
+  assert.equal(await page.locator(".card").count(), 2);
+});
+
+test("a guard change, a preserved query or an ambiguous target cannot silently open a default state", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const branch of ["guard", "query", "ambiguous"]) {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+    page.setDefaultTimeout(3000);
+    await page.setContent(documentFixture(true, false, true, branch));
+    await page.click(".chosen [data-act]");
+    assert.equal(await page.locator(".chosen").getAttribute("data-id"), "start", branch);
+    assert.equal(await page.isVisible("#journey .example"), branch !== "ambiguous");
+    await page.close();
+  }
+});
+
+test("source thumbnails intersect their windows and search includes components in alternate states", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  await page.setContent(documentFixture());
+  await page.click("#structure");
+  assert.equal(await page.locator(".thumbnail .mount").evaluateAll(els => els.filter(el => {
+    const outer = el.parentElement.getBoundingClientRect();
+    const inner = el.getBoundingClientRect();
+    return inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1 &&
+      inner.left >= outer.left - 1 && inner.right <= outer.right + 1 && inner.height > 20;
+  }).length), 3);
+  await page.fill("#find", "NoteText");
+  assert.equal(await page.locator("[data-page]").count(), 3);
+});
+
+test("unreset headings with a larger font than the inherited line box leave space before the next block", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  for (const branch of ["inherited", "zero"]) {
+    await page.setContent(documentFixture(false, false, false, branch));
+    await page.click('[data-page="two"]');
+    const gap = await page.locator(".chosen h1").evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return el.nextElementSibling.getBoundingClientRect().top - range.getBoundingClientRect().bottom;
+    });
+    assert.ok(gap >= 0, branch + " title overlaps its sibling by " + (-gap));
+  }
+});
+
+test("fragment simulation uses an exact inert target within its own card and leaves the viewer URL alone", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  await page.setContent(documentFixture(false, false, false, "fragment"));
+  await page.click("#fit");
+  for (let i = 0; i < 6; i++) await page.click("#minus");
+  await page.click(".chosen [data-act]");
+  assert.ok(await page.locator(".chosen [data-key=article]").evaluate(el => el.scrollTop > 300));
+  assert.equal(await page.locator("#section-title").count(), 0);
+  assert.equal(page.url(), "about:blank");
+});

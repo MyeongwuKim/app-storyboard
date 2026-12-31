@@ -44,13 +44,25 @@ export function compilerOptions(root: string, roots: string[]) {
 }
 
 /** 프로젝트의 원본과 DOM 식별자를 검증하고 같은 스냅샷에서 이벤트 선언을 찾는다. */
-export function createProjectCode(root: string, files?: readonly string[], configRoot = root) {
-  const roots = files ? files.map((file) => resolve(root, file)) : ts.sys.readDirectory(root, [".tsx", ".jsx", ".ts", ".js", ".mjs", ".mts", ".cjs", ".cts"],
+export function createProjectCode(root: string, files?: readonly string[], configRoot = root, snapshot?: ReadonlyMap<string, string>) {
+  const allowed = snapshot && new Map([...snapshot].map(([name, text]) => [resolve(root, name), text]));
+  const roots = allowed ? [...allowed.keys()] : files ? files.map((file) => resolve(root, file)) : ts.sys.readDirectory(root, [".tsx", ".jsx", ".ts", ".js", ".mjs", ".mts", ".cjs", ".cts"],
     ["**/node_modules/**", "**/.git/**", "**/dist/**", "**/.app-storyboard/**"]);
-  const program = ts.createProgram(roots, {
+  const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
     ...compilerOptions(configRoot, roots), allowJs: true, jsx: ts.JsxEmit.Preserve, noEmit: true, types: [], skipLibCheck: true,
-  });
+  };
+  // 소스 보드에서는 import를 따라갈 때도 인벤토리에서 검사한 텍스트만 사용한다.
+  const host = allowed ? ts.createCompilerHost(options) : undefined;
+  if (host && allowed) {
+    const read = host.readFile;
+    host.readFile = path => {
+      const normalized = resolve(path);
+      if (allowed.has(normalized)) return allowed.get(normalized);
+      if (normalized.endsWith("package.json") || /[\\/]node_modules[\\/].*\.d\.[cm]?ts$/.test(normalized)) return read(path);
+    };
+  }
+  const program = ts.createProgram(roots, options, host);
   const checker = program.getTypeChecker();
   const sourceRoot = realpathSync(root);
   const tags = new Map<string, Map<number, ts.JsxOpeningLikeElement>>();

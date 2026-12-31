@@ -14,8 +14,13 @@
     "@app-storyboard/core": "0.1.0",
     "@app-storyboard/viewer": "0.1.0",
     "@app-storyboard/vite-plugin": "0.1.0",
+    "@dagrejs/dagre": "1.1.5",
+    "ajv": "8.21.0",
     "ink": "7.1.1",
-    "react": "19.2.8"
+    "postcss": "8.5.32",
+    "react": "19.2.8",
+    "tailwindcss": "4.3.3",
+    "vite": "7.3.7"
   },
   "devDependencies": {
     "@types/react": "19.2.18"

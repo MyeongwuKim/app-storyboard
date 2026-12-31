@@ -1,0 +1,257 @@
+#bar .seg button {
+  color: #526366;
+  padding: 0 14px;
+}
+#bar .seg [aria-pressed='true'] {
+  color: var(--teal);
+  background: white;
+  box-shadow: 0 1px 4px #133d3820;
+  font-weight: 700;
+}
+#title {
+  max-width: 22vw;
+}
+#desk {
+  container-type: inline-size;
+}
+#tools {
+  height: 49px;
+}
+#tools #selection {
+  display: block;
+  min-width: 0;
+  max-width: 30%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--teal);
+  font-weight: 700;
+}
+#selection::after {
+  content: '  ›';
+  color: var(--muted);
+}
+#pages summary {
+  cursor: pointer;
+  color: var(--muted);
+  padding: 6px 3px;
+  font-size: 11px;
+}
+#pages summary:hover {
+  color: var(--teal);
+}
+#pages .tree-group > summary {
+  padding: 12px 6px 8px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 650;
+}
+.tree-group {
+  margin-top: 10px;
+}
+#pages .tree-states,
+#pages .tree-branch.indent {
+  margin-left: 12px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+#pages .tree-states button {
+  font-size: 12px;
+  padding: 6px;
+}
+.tree-states [aria-current] {
+  background: var(--lime);
+  color: var(--teal);
+}
+#pages .number {
+  white-space: nowrap;
+  color: var(--teal);
+}
+#metrics {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 12px;
+  background: #f2f7f5;
+  padding: 14px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+#metrics dt {
+  color: var(--muted);
+}
+#metrics dd {
+  margin: 0;
+  font-weight: 600;
+}
+.layout-band {
+  position: absolute;
+  height: 60px;
+  background: var(--teal);
+  color: white;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 0 20px;
+  border-radius: 13px;
+  white-space: nowrap;
+}
+.layout-band > *,
+.site-caption > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.layout-band strong {
+  font-size: 24px;
+}
+.layout-band span {
+  color: #d4fadd;
+  font-size: 18px;
+  flex: none;
+}
+.layout-band small {
+  margin-left: auto;
+  font-size: 17px;
+}
+.site-tile {
+  width: 396px;
+  height: 176px;
+  background: white;
+  border: 1px solid #cddbd9;
+  border-radius: 15px;
+  box-shadow: 0 4px 10px #19353309;
+}
+.site-tile.chosen {
+  outline: 4px solid #168174;
+  outline-offset: 2px;
+}
+.site-select {
+  padding: 12px;
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  text-align: left;
+}
+.site-select:hover b,
+.site-links button:hover {
+  text-decoration: underline;
+}
+.thumbnail {
+  border-radius: 8px;
+  background: #eff4f3;
+  width: 114px;
+  height: 150px;
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  flex: none;
+}
+.thumbnail .mount {
+  left: 50%;
+  top: 50%;
+  pointer-events: none;
+}
+.site-caption {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  align-self: flex-start;
+  padding-top: 3px;
+  color: var(--muted);
+  font-size: 15px;
+}
+.site-caption b {
+  font-size: 22px;
+  color: var(--ink);
+}
+.site-caption small {
+  font-size: 15px;
+  color: var(--teal);
+  font-weight: 650;
+}
+.site-caption code {
+  font-size: 14px;
+}
+.site-links {
+  position: absolute;
+  bottom: 10px;
+  left: 144px;
+  display: flex;
+  gap: 12px;
+}
+.site-links button {
+  background: #edf6f3;
+  border-radius: 7px;
+  color: var(--teal);
+  padding: 6px 10px;
+  font-size: 15px;
+  font-weight: 650;
+}
+@container (max-width: 780px) {
+  #scope {
+    display: none;
+  }
+  #tools #selection {
+    padding: 0 4px;
+    max-width: 40%;
+  }
+}
+@container (max-width: 440px) {
+  #tools {
+    gap: 2px;
+    padding: 0 5px;
+  }
+  #tools > button,
+  #tools #depth {
+    font-size: 12px;
+    padding: 0 4px;
+  }
+  #tools #depth {
+    width: 56px;
+  }
+  #tools #selection {
+    font-size: 12px;
+  }
+}
+@media (max-width: 1050px) {
+  #bar .seg button {
+    padding: 0 9px;
+  }
+  #bar .seg svg,
+  #info span {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  #bar {
+    flex-wrap: wrap;
+    height: 94px;
+    align-content: center;
+    gap: 4px;
+  }
+  #title {
+    max-width: 60vw;
+    font-size: 15px;
+  }
+  #bar .seg {
+    order: 1;
+    width: 100%;
+    justify-content: space-around;
+  }
+  #bar .seg button {
+    flex: 1;
+    padding: 0 4px;
+    font-size: clamp(11px, 3.2vw, 13px);
+    min-width: 0;
+  }
+  #workspace {
+    height: calc(100dvh - 94px);
+  }
+  #bar > svg {
+    height: 24px;
+    width: 24px;
+  }
+}

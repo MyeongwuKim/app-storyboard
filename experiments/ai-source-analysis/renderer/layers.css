@@ -1,0 +1,177 @@
+#detail:has(#layers) {
+  width: clamp(320px, 27vw, 412px);
+  position: static;
+  box-shadow: none;
+}
+#facts:has(#layers) {
+  padding: 0;
+  flex: 1;
+  min-height: 0;
+}
+#layers {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 43%) minmax(0, 1fr);
+}
+.layer-controls {
+  margin: 12px 15px 0;
+  display: flex;
+  padding: 3px;
+  background: #edf1f2;
+  border-radius: 8px;
+}
+#facts .layer-controls button {
+  text-align: center;
+  padding: 6px 4px;
+  color: #526366;
+  border: 0;
+  border-radius: 6px;
+}
+#facts .layer-controls button[aria-pressed='true'] {
+  background: white;
+  color: var(--teal);
+  box-shadow: 0 1px 4px #21383121;
+}
+#layers .layer-note {
+  margin: 8px 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+#layers > .layer-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#layers > .layer-note button {
+  border: 0;
+  padding: 3px 5px;
+  width: auto;
+  color: var(--teal);
+}
+#layerTree,
+#layerDetails {
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+#layerTree {
+  padding: 0 10px 10px;
+}
+#layerTree .layer-children {
+  margin-left: 12px;
+  border-left: 1px solid var(--line);
+}
+.layer-line {
+  display: flex;
+  align-items: center;
+}
+#layerTree button {
+  border: none;
+  border-radius: 5px;
+  min-width: 0;
+  padding: 6px;
+  min-height: 31px;
+  font-size: 12px;
+}
+#layerTree .layer-toggle {
+  width: 23px;
+  flex: none;
+  text-align: center;
+  color: var(--muted);
+}
+.layer-toggle:disabled {
+  visibility: hidden;
+}
+.layer-toggle::before {
+  display: inline-block;
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.layer-toggle[aria-expanded='true']::before {
+  transform: translateY(-2px) rotate(45deg);
+}
+#layerTree .layer-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: ui-monospace, monospace;
+}
+.layer-name span {
+  color: var(--muted);
+  font:
+    11px/1.5 system-ui,
+    sans-serif;
+  white-space: nowrap;
+}
+#layerTree .layer-instance {
+  font-weight: 400;
+  padding-left: 14px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#layerTree button[aria-current='true'] {
+  background: var(--lime);
+  color: var(--teal);
+  font-weight: 700;
+}
+#layerDetails {
+  border-top: 1px solid var(--line);
+  padding: 14px 17px 28px;
+  line-height: 1.65;
+}
+#layerDetails h3 {
+  margin: 0 0 6px;
+  font:
+    650 15px/1.4 ui-monospace,
+    monospace;
+}
+#layerDetails h3 small {
+  font-weight: 400;
+  color: var(--muted);
+}
+#layerDetails h4 {
+  margin: 13px 0 4px;
+}
+#layerDetails summary {
+  padding: 6px 0;
+  font-size: 12px;
+}
+#layerDetails .layer-note {
+  margin: 6px 0;
+}
+body:has(#focus[aria-pressed='true']) #desk .mount.layer-picking [data-key] {
+  cursor: crosshair !important;
+}
+body:has(#focus[aria-pressed='true']) #desk .mount .layer-box {
+  outline: 3px solid #0076d4 !important;
+  outline-offset: -3px !important;
+}
+@media (max-width: 760px) {
+  #workspace:has(#detail:not([hidden]) #layers) {
+    flex-direction: column;
+  }
+  #workspace:has(#layers) #desk {
+    min-height: 0;
+  }
+  #detail:has(#layers) {
+    width: 100%;
+    height: 48%;
+    border: 0;
+    border-top: 1px solid var(--line);
+  }
+  #detail:has(#layers) > header {
+    padding: 3px 12px;
+  }
+  .layer-controls {
+    margin: 6px 12px 0;
+  }
+  #layers {
+    grid-template-rows: auto auto minmax(0, 30%) minmax(0, 1fr);
+  }
+}
