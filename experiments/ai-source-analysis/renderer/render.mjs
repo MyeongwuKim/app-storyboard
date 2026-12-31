@@ -80,6 +80,7 @@ function pageOrder(board) {
 }
 
 const icons = {
+  structure: 'M9 3h6v5H9z M12 8v4 M5 16v-4h14v4 M2 16h6v5H2z M16 16h6v5h-6z',
   board: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   linked: 'M3 3h7v6H3z M14 15h7v6h-7z M6 9v6q0 3 3 3h5 M10 6h5q3 0 3 3v6',
   focus: 'M4 4h16v16H4z M14 4v16',
@@ -103,21 +104,26 @@ const tool = (id, title, label = '') =>
 export function render(input) {
   const payload = Buffer.from(JSON.stringify(validate(input))).toString('base64')
   const read = (name) => fs.readFileSync(new URL(name, import.meta.url), 'utf8')
-  const app = ['graph.js', 'labels.js', 'camera.js', 'viewer.js'].map(read).join('\n;\n')
+  const app = ['graph.js', 'labels.js', 'camera.js', 'explorer.js', 'layers.js', 'viewer.js']
+    .map(read)
+    .join('\n;\n')
   const signature = createHash('sha256').update(app).digest('base64')
   return `<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; connect-src 'none'; form-action 'none'; script-src 'sha256-${signature}'; style-src 'unsafe-inline'; font-src data:; img-src data:">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Source storyboard</title>
-<style>${read('board.css')}</style></head>
+<style>${read('board.css')}\n${read('explorer.css')}\n${read('layers.css')}</style></head>
 <body>
 <header id="bar">${tool('menu', '페이지 목록')}
 <svg width="30" height="30" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="9" fill="#165c54"/><path d="M8 9h6v14H8zm10 0h6v6h-6zm0 9h6v5h-6z" fill="#d8ffba"/></svg>
-<strong id="title"></strong><span class="subtitle">소스 스토리보드</span><div class="spacer"></div>
-<span id="scope">HTML 재구성 · 동작 시뮬레이션</span>${tool('info', '분석 정보', '분석 정보')}</header>
-<main id="workspace"><aside id="index"><div class="section"><b>페이지</b><span id="count"></span></div>
-<label class="search">${icon('find')}<input id="find" type="search" aria-label="페이지 찾기" placeholder="이름 또는 경로 검색"></label><div id="pages"></div></aside>
+<strong id="title"></strong><div class="spacer"></div>
+<nav class="seg" aria-label="탐색 모드">${tool('structure', '프로젝트 구조', '프로젝트 구조')}${tool('board', '스토리보드', '스토리보드')}${tool('linked', '사용자 흐름', '사용자 흐름')}${tool('focus', '컴포넌트', '컴포넌트')}</nav>
+<div class="spacer"></div>${tool('info', '분석 정보', '분석 정보')}</header>
+<main id="workspace"><aside id="index"><div class="section"><b>프로젝트</b><span id="count"></span></div>
+<label class="search">${icon('find')}<input id="find" type="search" aria-label="페이지 찾기" placeholder="페이지, 컴포넌트, 경로 검색"></label><div id="pages"></div></aside>
 <section id="desk"><header id="tools">
-<div class="seg">${tool('board', '전체 보기', '전체 보기')}${tool('linked', '연결 보기', '연결 보기')}${tool('focus', '화면 상세', '화면 상세')}</div>
+<button id="selection" title="선택한 페이지의 상세 정보"></button>
+<span id="scope">HTML 재구성</span>
+<button id="stateOnly" aria-pressed="false" hidden title="현재 연결 깊이에서 도착 상태를 묶지 않고 개별 화면으로 표시">상태별</button>
 <select id="depth" aria-label="연결 깊이" hidden><option value="1">1단계</option><option value="2">2단계</option><option value="3">3단계</option></select>
 ${tool('filters', '연결 종류', '연결 필터')}
 <div class="spacer"></div>${tool('expand', '상태 펼치기', '상태 펼치기')}${tool('wires', '연결선', '연결선')}${tool('map', '미니맵')}

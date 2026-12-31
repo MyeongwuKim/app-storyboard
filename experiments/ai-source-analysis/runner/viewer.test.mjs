@@ -128,3 +128,15 @@ test('a local menu can navigate to a subpage and a history return cannot outrank
   )
   assert.equal(graph.levels('account1', 1).get('menu1'), -1)
 })
+
+test('a section link stays a state change when scrolling also reveals a floating control', () => {
+  const t = { from: 'start', to: 'below', actionRef: 'jump', status: 'inferred' }
+  const graph = createGraph({
+    screens: [{ id: 'article', states: ['start', 'below'] }],
+    states: [{ id: 'start', screenRef: 'article' }, { id: 'below', screenRef: 'article', overlayRef: 'top' }],
+    actions: [{ id: 'jump', elementRef: 'link', kind: 'anchor' }],
+    elements: [{ id: 'link', props: { href: '#section' } }],
+    transitions: [t],
+  })
+  assert.equal(graph.kind(t, 'start'), 'state')
+})

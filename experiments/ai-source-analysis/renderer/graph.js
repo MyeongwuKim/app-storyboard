@@ -7,7 +7,10 @@ export function createGraph({
   elements = [],
   layouts = [],
 }) {
-  const routes = new Map(screens.map((s) => [s.routeRef, s.defaultStateRef || s.id]))
+  // 같은 등록 경로에 여러 페이지가 연결된 경우 기록 순서로 목적지를 정하지 않는다.
+  const routes = new Map()
+  for (const s of screens)
+    routes.set(s.routeRef, routes.has(s.routeRef) ? undefined : s.defaultStateRef || s.id)
   const out = new Map(),
     incoming = new Map()
   const target = (t) => t.to || routes.get(t.destinationRouteRef)
@@ -60,6 +63,13 @@ export function createGraph({
     if (back) return 'back'
     if (!to) return 'other'
     const same = pageOf(from) === pageOf(to)
+    // 문서 내부 링크로 스크롤할 때 함께 나타난 플로팅 컨트롤은 팝업 열기가 아니다.
+    if (
+      same &&
+      ['anchor', 'fragment'].includes(a?.kind) &&
+      /^#[^/]/.test(element.get(a.elementRef)?.props?.href || '')
+    )
+      return 'state'
     if (same && here?.overlayRef && there && !there.overlayRef) return 'back'
     if (same && there?.overlayRef && here?.overlayRef !== there.overlayRef) return 'popup'
     if (

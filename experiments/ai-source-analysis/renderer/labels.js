@@ -10,7 +10,17 @@ export function screenTitles({
   transitions = [],
   samples = [],
 }) {
-  const titles = new Map(screens.map((s) => [s.id, s.name]))
+  // 저장된 핸들러와 아이콘 접두사는 제목에서만 걷어내고 원본 동작명은 보존한다.
+  function clean(text) {
+    return text
+      .trim()
+      .replace(
+        /^(?:(?:handle|on|open|show|toggle|navigateTo|close)[A-Z]\w*(?:\(\))?\s+)?[\p{S}\uFE0F\s]*/u,
+        '',
+      )
+      .trim()
+  }
+  const titles = new Map(screens.map((s) => [s.id, clean(s.name) || s.name]))
   const technical = /^[A-Za-z_$][\w$.]*(?:Page|Screen|View|Route)$/
   const targets = screens.filter((s) => technical.test(s.name))
   if (!targets.length) return titles
@@ -21,11 +31,7 @@ export function screenTitles({
   const byState = index(states)
   const routes = new Map(targets.map((s) => [s.routeRef, s]))
   const defaults = new Map(targets.map((s) => [s.defaultStateRef, s]))
-  const normalize = (text) =>
-    text
-      .trim()
-      .replace(/^[\p{S}\uFE0F]+\s+/u, '')
-      .replace(/\s+/g, ' ')
+  const normalize = (text) => clean(text).replace(/\s+/g, ' ')
   const values = new Set()
   for (const sample of samples)
     for (const value of sample.data.flatMap(Object.values))
@@ -97,7 +103,7 @@ export function screenTitles({
       ([name, ids]) => ids.size > 1 && tab && name.endsWith(' ' + tab),
     )
     const full = matches.length === 1 ? matches[0][0] : undefined
-    titles.set(screen.id, full || tab || heading(state?.rootRef) || fallback || screen.name)
+    titles.set(screen.id, full || tab || heading(state?.rootRef) || fallback || titles.get(screen.id))
   }
   return titles
 }

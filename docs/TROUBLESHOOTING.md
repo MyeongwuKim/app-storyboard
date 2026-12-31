@@ -1157,3 +1157,31 @@ React의 지연 로딩 중에도 내비게이션과 `role="status"` 안내가 �
 - `experiments/ai-source-analysis/renderer/graph.js`의 `kind`, `levels`, `placeLayers`
 - `experiments/ai-source-analysis/renderer/viewer.js`의 `routePrompt`, `openExample`, `connections`
 - `tests/direct-viewer.test.mjs`
+
+## 기본 예시의 목적지와 상태별 전환 구분
+
+### 문제
+
+공통 메뉴의 경로를 사용해 예시를 바로 열도록 변경하자 한 경로에 화면이 여럿일 때 연결선과 실제 선택이 달라졌다. 인증 조건이나 쿼리를 확인해야 하는 이동도 기본 예시를 바로 열 수 있었다.
+
+### 원인
+
+연결선은 경로별 Map의 마지막 화면을, 클릭 처리는 배열의 첫 화면을 가리켰다. 목적지 경로 하나만으로 분기가 유일한지와 진입 조건을 알 수는 없다.
+
+### 해결
+
+두 조작 모두 뷰어 그래프의 목적지 함수를 사용한다. 명시적인 도착 상태가 없는 중복 경로는 자동 선택하지 않는다. 단일 경로에서도 조건, 쿼리, 동적 값, 반복 행을 검사하고 공통 진입 조건 아래에서 기본 예시와 복귀 경로를 안내한다.
+
+### 개선 결과
+
+검증 표본의 공통 탭은 한 번에 예시를 연다. 별도 가드와 쿼리 유지 사례는 출발 화면에서 안내가 열리고, 중복 경로에는 임의의 예시 버튼이 생기지 않는다. 입력 전환 데이터와 원본 실행 판정은 그대로 남는다.
+
+### 검증
+
+`node --test tests/direct-viewer.test.mjs`에서 기본 경로, 새로운 인증 조건, 쿼리 유지, 중복 경로와 모드 전환을 확인한다.
+
+### 관련 코드
+
+- `experiments/ai-source-analysis/renderer/graph.js`의 `createGraph`
+- `experiments/ai-source-analysis/renderer/viewer.js`의 `activate`, `routePrompt`
+- `tests/direct-viewer.test.mjs`

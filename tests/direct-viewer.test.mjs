@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 import { render } from "../experiments/ai-source-analysis/renderer/render.mjs";
 
 // 분석기를 실행하지 않고 기존 오프라인 포맷으로 카드와 시뮬레이션을 함께 검사한다.
-function documentFixture(routeOnly = false, artwork = false) {
+function documentFixture(routeOnly = false, artwork = false, navigation = false, branch = "") {
   const hash = "0".repeat(64);
   const ref = { sourceRefs: ["src"] };
   const screen = (id, path, states) => ({
@@ -27,7 +27,7 @@ function documentFixture(routeOnly = false, artwork = false) {
     status: "partial",
     reason: "Fixture",
   });
-  return render({
+  const board = {
     schemaVersion: "1.0",
     project: { id: "project", name: "Test", width: 390, height: 844, stack: ["React"], notes: "Test" },
     metadata: {
@@ -39,7 +39,7 @@ function documentFixture(routeOnly = false, artwork = false) {
       finished: "test",
       units: [{ id: "unit", files: ["App.jsx"], dependsOn: [], key: hash }],
       sourceHashes: { "App.jsx": hash },
-      componentHashes: { app: hash },
+      componentHashes: { app: hash, note: hash },
       usage: {
         sessions: 1,
         inputTokens: null,
@@ -54,17 +54,17 @@ function documentFixture(routeOnly = false, artwork = false) {
       },
     },
     sources: [{ id: "src", file: "App.jsx", line: 1 }],
-    routes: ["home", "profile", "other"].map((id) => ({ ...ref, id, path: "/" + id, componentRef: "app" })),
-    components: [{ ...ref, id: "app", name: "App" }],
+    routes: ["home", "profile", "other"].map((id) => ({ ...ref, id, path: "/" + id, componentRef: "app", ...(branch === "guard" && id === "profile" ? { condition: "auth" } : {}) })),
+    components: [{ ...ref, id: "app", name: "App" }, { ...ref, id: "note", name: "NoteText" }],
     screens: [
       screen("one", "home", ["start", "sheet"]),
       screen("two", "profile", ["me"]),
-      screen("three", "other", ["extra"]),
+      screen("three", branch === "ambiguous" ? "profile" : "other", ["extra"]),
     ],
     states: [
       state("start", "one", "open"),
       state("sheet", "one"),
-      state("me", "two"),
+      state("me", "two", "section"),
       state("extra", "three"),
     ],
     elements: [
@@ -74,7 +74,9 @@ function documentFixture(routeOnly = false, artwork = false) {
         visual: { icon: "Mark", strokeWidth: 1.75 },
         computed: { style: { width: "22px", height: "22px", color: "#123456" } },
       }] : []),
-      { ...ref, id: "label", tag: "div", text: "Content" },
+      { ...ref, id: "section", tag: "section", style: { lineHeight: "22px" }, children: ["heading", "label"] },
+      { ...ref, id: "heading", tag: "h1", text: "Portfolio", style: { fontSize: "48px", ...(branch === "zero" ? { lineHeight: "0px" } : {}) } },
+      { ...ref, id: "label", tag: "div", text: "Content", componentRef: "note" },
     ],
     actions: [
       {
@@ -84,11 +86,11 @@ function documentFixture(routeOnly = false, artwork = false) {
         elementRef: "open",
         trigger: "click",
         handler: "open()",
-        kind: "open",
+        kind: navigation ? "navigation" : "open",
       },
     ],
     transitions: [
-      { ...ref, id: "go", from: "start", ...(routeOnly ? { destinationRouteRef: "profile" } : { to: "sheet" }), actionRef: "show", status: "source", change: "Show" },
+      { ...ref, id: "go", from: "start", ...(routeOnly ? { destinationRouteRef: "profile" } : { to: "sheet" }), ...(branch === "query" ? { preserveQuery: true } : {}), actionRef: "show", status: "source", change: "Show" },
     ],
     assets: artwork ? [{
       ...ref, id: "art", name: "Mark",
@@ -101,7 +103,19 @@ function documentFixture(routeOnly = false, artwork = false) {
     layouts: [],
     samples: [],
     styles: [],
-  });
+  };
+  if (branch === "fragment") {
+    board.states[0].rootRef = "article";
+    board.elements[0].props = { href: "#section-title" };
+    board.elements.push(
+      { ...ref, id: "article", tag: "div", style: { height: "400px", overflowY: "auto" }, children: ["open", "space", "target"] },
+      { ...ref, id: "space", tag: "div", style: { height: "700px" } },
+      { ...ref, id: "target", tag: "h2", text: "Section", props: { id: "section-title" } }
+    );
+    board.actions[0].kind = "anchor";
+    board.transitions[0].to = "start";
+  }
+  return render(board);
 }
 
 test("offline SVG retains its source paint, card-local size and parent action", async (t) => {
@@ -185,4 +199,110 @@ test("a route without a destination state offers an explicit example, fits the b
   assert.equal(await page.locator(".card").count(), 1);
   await page.tap("#allFlows");
   assert.equal(await page.locator(".card").count(), 2);
+});
+
+test("a source navigation opens the labelled default example and keeps selection across four views", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  page.setDefaultTimeout(3000);
+  await page.setContent(documentFixture(true, false, true));
+  await page.click(".chosen [data-act]");
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "me");
+  assert.match(await page.innerText("#journey"), /기본 예시/);
+  for (const mode of ["structure", "linked", "focus", "board"]) {
+    await page.click("#" + mode);
+    assert.equal(await page.locator(".chosen").getAttribute("data-id"), "me");
+    assert.equal(await page.locator("#pages [aria-current=page]").getAttribute("data-page"), "two");
+    if (mode === "structure") assert.equal(await page.locator(".card .mount").count(), 3);
+    if (mode === "focus") {
+      assert.equal(await page.isVisible("#layerTree"), true);
+      await page.click('[data-component-id="app"]');
+      assert.equal(await page.locator("[data-layer-mark]").count(), 0);
+      await page.click(".chosen [data-key=label]");
+      assert.equal(await page.locator('[data-component-id="note"]').getAttribute("aria-current"), "true");
+    }
+  }
+  await page.click("#journey .return");
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "start");
+  await page.click("#info");
+  assert.match(await page.innerText("#facts"), /원본 런타임/);
+});
+
+test("sitemap fold buttons toggle repeatedly and the active state survives a mode switch", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  page.setDefaultTimeout(3000);
+  await page.setContent(documentFixture());
+  await page.click("#structure");
+  for (const count of [4, 3]) {
+    await page.click(".site-links [aria-expanded]");
+    assert.equal(await page.locator(".card").count(), count);
+  }
+  await page.click("#pages .tree-states summary");
+  await page.click('[data-state-id="sheet"]');
+  await page.click("#linked");
+  assert.equal(await page.locator(".chosen").getAttribute("data-id"), "sheet");
+  await page.click("#stateOnly");
+  assert.equal(await page.locator(".card").count(), 2);
+});
+
+test("a guard change, a preserved query or an ambiguous target cannot silently open a default state", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const branch of ["guard", "query", "ambiguous"]) {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+    page.setDefaultTimeout(3000);
+    await page.setContent(documentFixture(true, false, true, branch));
+    await page.click(".chosen [data-act]");
+    assert.equal(await page.locator(".chosen").getAttribute("data-id"), "start", branch);
+    assert.equal(await page.isVisible("#journey .example"), branch !== "ambiguous");
+    await page.close();
+  }
+});
+
+test("source thumbnails intersect their windows and search includes components in alternate states", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  await page.setContent(documentFixture());
+  await page.click("#structure");
+  assert.equal(await page.locator(".thumbnail .mount").evaluateAll(els => els.filter(el => {
+    const outer = el.parentElement.getBoundingClientRect();
+    const inner = el.getBoundingClientRect();
+    return inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1 &&
+      inner.left >= outer.left - 1 && inner.right <= outer.right + 1 && inner.height > 20;
+  }).length), 3);
+  await page.fill("#find", "NoteText");
+  assert.equal(await page.locator("[data-page]").count(), 3);
+});
+
+test("unreset headings with a larger font than the inherited line box leave space before the next block", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  for (const branch of ["inherited", "zero"]) {
+    await page.setContent(documentFixture(false, false, false, branch));
+    await page.click('[data-page="two"]');
+    const gap = await page.locator(".chosen h1").evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return el.nextElementSibling.getBoundingClientRect().top - range.getBoundingClientRect().bottom;
+    });
+    assert.ok(gap >= 0, branch + " title overlaps its sibling by " + (-gap));
+  }
+});
+
+test("fragment simulation uses an exact inert target within its own card and leaves the viewer URL alone", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+  await page.setContent(documentFixture(false, false, false, "fragment"));
+  await page.click("#fit");
+  for (let i = 0; i < 6; i++) await page.click("#minus");
+  await page.click(".chosen [data-act]");
+  assert.ok(await page.locator(".chosen [data-key=article]").evaluate(el => el.scrollTop > 300));
+  assert.equal(await page.locator("#section-title").count(), 0);
+  assert.equal(page.url(), "about:blank");
 });

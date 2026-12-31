@@ -102,3 +102,22 @@ test("a session draft reopens and exports offline but cannot be exported after a
   assert.deepEqual((await run("--status")).stale, ["page"]);
   await assert.rejects(run("--export", join(root, "changed.html")), /draft/i);
 });
+
+test("a direct draft preserves citations and submit semantics without creating a live form control", async () => {
+  const { normalizeDirectUnit } = await import("../packages/cli/dist/direct-command.js");
+  const original = JSON.stringify({
+    elements: [
+      { tag: "button", attrs: { type: "submit" }, sourceRefs: ["first", "second", "first"] },
+      { tag: "input", attrs: { type: "submit" }, sourceRefs: ["missing"] }
+    ],
+    actions: [{ id: "save", trigger: "submit" }]
+  });
+  const result = JSON.parse(normalizeDirectUnit(original));
+  assert.deepEqual(result.elements[0].sourceRefs, ["first", "second"]);
+  assert.equal(result.elements[0].attrs.type, "button");
+  assert.equal(result.elements[0].props.type, "submit");
+  assert.deepEqual(result.elements[1], JSON.parse(original).elements[1]);
+  assert.deepEqual(result.actions, JSON.parse(original).actions);
+  const unchanged = JSON.stringify(result, null, 2);
+  assert.equal(normalizeDirectUnit(unchanged), unchanged);
+});

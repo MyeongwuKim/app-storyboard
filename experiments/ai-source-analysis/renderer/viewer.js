@@ -43,7 +43,7 @@ const filters = { board: new Set(Object.keys(categories)), linked: new Set(prima
 let distances
 
 // 경로 근거는 도착 화면의 재구성 진행 여부와 독립적이다.
-const routePage = (t) => data.screens.find((s) => s.routeRef === t.destinationRouteRef)
+const routePage = (t) => owner(target(t))
 const destination = (t) => get(t.to)
 function rowFor(t) {
   const b = t.binding
@@ -80,7 +80,7 @@ function report(parent, r) {
     pending: '분석 대기',
     source: '소스 확인',
     visualized: 'HTML 구성 · QA 대기',
-    blocked: '미완료',
+    blocked: '추가 확인 필요',
   }
   const d = add(parent, 'details')
   add(
@@ -88,7 +88,7 @@ function report(parent, r) {
     'summary',
     stages[progress.stage] + (progress.issues.length ? ' · 확인 필요 ' + progress.issues.length + '건' : ''),
   )
-  for (const issue of progress.issues) add(d, 'div', issue, 'code')
+  for (const issue of progress.issues) add(d, 'div', issueCategory(issue) + ' · ' + issue, 'code')
 }
 const ranked = order
 let page = ranked[0],
@@ -106,6 +106,8 @@ const docked = matchMedia('(min-width: 1051px)')
 let showMap = !compact.matches
 const selectedId = () => current?.id || page.id
 const owner = (id) => get(get(id)?.screenRef) || get(id)
+const hierarchy = projectTree()
+let separateStates = false
 const camera = createCamera($('viewport'), $('paper'), onCamera)
 function add(parent, tag, text, cls) {
   const n = document.createElement(tag)
@@ -149,7 +151,10 @@ function references(parent, refs) {
 function info() {
   panel('분석 정보')
   add(facts, 'h4', project.name + ' · ' + project.width + ' × ' + project.height)
-  add(facts, 'p', project.notes)
+  showCoverage()
+  const notes = add(facts, 'details')
+  add(notes, 'summary', '분석 당시 메모 · 리소스 갱신 전 기록 포함')
+  add(notes, 'p', project.notes)
   add(facts, 'p', project.stack.join(' · '))
   add(facts, 'h4', '분석 범위')
   add(
@@ -227,6 +232,8 @@ function label(s, state) {
 function details(s, state) {
   panel(titleOf(s))
   add(facts, 'div', subtitle(s), 'code')
+  const n = hierarchy.pages.get(s.id)
+  add(facts, 'p', [n.entry && '진입점', n.menu && '공통 메뉴', n.layout?.name].filter(Boolean).join(' · '))
   report(facts, get(s.routeRef))
   add(facts, 'h4', label(s, state) + ' · ' + pathOf(s))
   add(
@@ -291,7 +298,7 @@ function details(s, state) {
     if (ref) component(ref)
   }
 }
-// 경로만 확인된 전환은 별도 안내에서만 예시를 열고, 원래 상태로 복귀할 수 있게 한다.
+// 경로만 확인된 전환은 기본 예시임을 표시하고 원래 상태로 복귀할 수 있게 한다.
 const journey = $('journey')
 function clearJourney() {
   journey.hidden = true
@@ -332,13 +339,55 @@ function openExample(t, from) {
   select(s, get(s.defaultStateRef))
   routePrompt(t, from, true)
 }
+// 같은 문서의 앵커는 실제 id나 href를 DOM에 복사하지 않고 목적지 카드 내부에서만 찾는다.
+function revealFragment(action, state) {
+  const href = get(action.elementRef)?.props?.href
+  if (!href?.startsWith('#') || href.startsWith('#/')) return !['anchor', 'fragment'].includes(action.kind)
+  const mount = cardMap.get(state.id)?.querySelector('.mount')
+  if (!mount || href.length === 1) return false
+  const hits = [...mount.querySelectorAll('[data-key]')].filter(
+    (node) => get(node.dataset.key)?.props?.id === href.slice(1),
+  )
+  if (hits.length !== 1 || !hits[0].getClientRects().length) return false
+  const node = hits[0]
+  // 카메라는 다음 프레임에 반영되므로 지금 측정한 DOM과 같은 배율을 사용한다.
+  const scale = mount.getBoundingClientRect().height / project.height
+  if (!(scale > 0)) return false
+  // scrollIntoView가 바깥 캔버스까지 이동시키지 않도록 실제 내부 스크롤 영역에만 적용한다.
+  for (let p = node.parentElement; p && p !== mount; p = p.parentElement) {
+    if (p.scrollHeight <= p.clientHeight || !/^(auto|scroll)$/.test(getComputedStyle(p).overflowY)) continue
+    p.scrollTop += (node.getBoundingClientRect().top - p.getBoundingClientRect().top) / scale
+  }
+  const rect = node.getBoundingClientRect()
+  let top = rect.top,
+    bottom = rect.bottom
+  for (let p = node.parentElement; p; p = p.parentElement) {
+    if (p === mount || getComputedStyle(p).overflowY !== 'visible') {
+      const box = p.getBoundingClientRect()
+      top = Math.max(top, box.top)
+      bottom = Math.min(bottom, box.bottom)
+    }
+    if (p === mount) break
+  }
+  return bottom > top
+}
+
 function simulate(t) {
   const state = destination(t)
   if (!state) return
   pane.hidden = true
   select(get(state.screenRef), state)
+  if (!revealFragment(get(t.actionRef), state)) {
+    notify('상태 예시 · 문서 안의 정확한 위치는 미확인')
+    return
+  }
+  simulated.add(t.id)
   notify(
-    '시뮬레이션 · ' + get(t.actionRef).label + ' → ' + state.name + (t.binding ? ' · ' + pathLabel(t) : ''),
+    (t.status === 'inferred' ? '추론 시뮬레이션 · ' : '시뮬레이션 · ') +
+      get(t.actionRef).label +
+      ' → ' +
+      state.name +
+      (t.binding ? ' · ' + pathLabel(t) : ''),
   )
 }
 function activate(e, state, el) {
@@ -346,8 +395,27 @@ function activate(e, state, el) {
   if (options.length === 1) {
     const t = options[0]
     if (t.status === 'source' && destination(t) && !t.condition && !get(t.actionRef).condition) simulate(t)
-    else if (!t.to && t.destinationRouteRef && t.status !== 'unknown') routePrompt(t, state)
-    else inspectAction(t, state)
+    else if (!t.to && t.destinationRouteRef && t.status !== 'unknown') {
+      const action = get(t.actionRef)
+      const route = get(t.destinationRouteRef)
+      const sharedGuard = !route.condition || get(get(state.screenRef).routeRef).condition === route.condition
+      const direct =
+        sharedGuard &&
+        !t.preserveQuery &&
+        !el.closest('[data-repeat]') &&
+        t.status === 'source' &&
+        !t.condition &&
+        !action.condition &&
+        !t.params &&
+        !t.query &&
+        !t.binding &&
+        routePage(t)?.defaultStateRef &&
+        !/[:*?]/.test(route.path) &&
+        (flowKind(t, state.id) === 'nav' ||
+          /^(navigation|navigate|route|link|interaction)$/i.test(action.kind))
+      if (direct) openExample(t, state)
+      else routePrompt(t, state)
+    } else inspectAction(t, state)
   } else {
     panel('동작 결과')
     if (!options.length) add(facts, 'p', '이 상태의 대상이 확인되지 않았습니다.')
@@ -454,6 +522,21 @@ function design(el, e) {
   }
   if (e.computed?.issue) el.title = e.computed.issue
 }
+// 제목 자체나 상위 요소의 고정 행간이 글자보다 작으면 뷰어의 여백 초기화 때문에 다음 줄을 침범할 수 있다.
+// 원본이 지정한 여백은 유지하고 누락된 블록 여백만 브라우저의 제목 기본값으로 돌린다.
+function preserveHeadingSpace(el) {
+  const style = el.style
+  if (!style.fontSize.endsWith('px')) return
+  for (let p = el; p && !p.classList.contains('mount'); p = p.parentElement) {
+    const line = p.style.lineHeight
+    if (!line) continue
+    if (line.endsWith('px') && parseFloat(line) < parseFloat(style.fontSize)) {
+      if (!style.marginTop && !style.marginBlockStart) style.marginBlockStart = 'revert'
+      if (!style.marginBottom && !style.marginBlockEnd) style.marginBlockEnd = 'revert'
+    }
+    break
+  }
+}
 // 슬롯 안에서 호출 위치의 데이터만 전달한다. 문자열은 텍스트 노드와 허용된 속성에만 쓴다.
 function mount(parent, id, state, slot, row = {}) {
   const e = get(id)
@@ -475,6 +558,7 @@ function mount(parent, id, state, slot, row = {}) {
     for (const s of e.styleRefs || []) Object.assign(el.style, get(s).css)
     design(el, e)
     if (e.style) Object.assign(el.style, e.style)
+    if (/^h[1-4]$/.test(e.tag)) preserveHeadingSpace(el)
     // 한 축만 지정한 삽화는 viewBox의 종횡비를 사용한다.
     if (vector && el.style.width && !el.style.height) el.removeAttribute('height')
     if (vector && el.style.height && !el.style.width) el.removeAttribute('width')
@@ -506,6 +590,7 @@ function renderScreen(parent, s, state) {
   if (state.overlayRef) mount(root, state.overlayRef, state)
   root.onclick = (ev) => {
     ev.preventDefault()
+    if (mode === 'focus' && pickingLayers) return pickLayer(ev.target.closest('[data-key]') || ev.target)
     // 배경 자체의 동작을 패널 안쪽 클릭에 적용하지 않는다. 키보드 동작은 별도로 처리한다.
     const active = ev.target.closest('[data-act]')
     const node = active && get(active.dataset.key)
@@ -545,38 +630,8 @@ function renderScreen(parent, s, state) {
 function sidebar() {
   pageButtons.clear()
   const out = $('pages')
-  out.replaceChildren()
   const q = $('find').value.trim().toLowerCase()
-  for (const present of [true, false]) {
-    const subset = ranked.filter(
-      (s) =>
-        !!s.states.length === present &&
-        [titleOf(s), s.name, subtitle(s)].join(' ').toLowerCase().includes(q),
-    )
-    if (!subset.length) continue
-    add(out, 'small', (present ? '화면 재구성' : '구조만 확인') + '  ' + subset.length)
-    for (const s of subset) {
-      const b = button(
-        out,
-        undefined,
-        () => {
-          $('index').classList.remove('open')
-          pane.hidden = true
-          select(s, get(s.defaultStateRef))
-        },
-        s === page ? 'active' : '',
-      )
-      if (s === page) b.setAttribute('aria-current', 'page')
-      pageButtons.set(s.id, b)
-      b.dataset.page = s.id
-      add(b, 'span', String(ranked.indexOf(s) + 1).padStart(2, '0'), 'number')
-      const title = add(b, 'span')
-      add(title, 'b', titleOf(s))
-      b.title = titleOf(s) + ' · ' + subtitle(s)
-      if (componentOf(s) !== titleOf(s)) add(title, 'small', componentOf(s), 'component')
-      add(title, 'span', pathOf(s), 'route')
-    }
-  }
+  treeSidebar(out, q)
   const other = data.routes.filter(
     (r) => !data.screens.some((s) => s.routeRef === r.id) && r.path.toLowerCase().includes(q),
   )
@@ -605,7 +660,13 @@ function syncSelection() {
     else b.removeAttribute('aria-current')
   }
   const active = pageButtons.get(page.id)
+  for (const el of $('pages').querySelectorAll('[data-state-id]')) {
+    if (el.dataset.stateId === selectedId()) el.setAttribute('aria-current', 'true')
+    else el.removeAttribute('aria-current')
+  }
   if (active) {
+    for (let p = active.parentElement; p && p !== $('pages'); p = p.parentElement)
+      if (p.tagName === 'DETAILS') p.open = true
     const list = $('pages'),
       y = active.offsetTop
     if (y < list.scrollTop || y + active.offsetHeight > list.scrollTop + list.clientHeight)
@@ -631,12 +692,17 @@ function select(s, state, keepJourney = false) {
   if (!keepJourney) clearJourney()
   page = s
   current = state
+  if (mode === 'structure') foldedLayouts.delete(hierarchy.pages.get(s.id).group)
   draw()
-  if (!state || !pane.hidden || (mode === 'focus' && docked.matches)) details(s, state)
+  if (mode === 'focus') showLayers(s, state)
+  else if (!state || !pane.hidden) details(s, state)
   centerSelected()
 }
 
 function highlight() {
+  $('selection').textContent =
+    titleOf(page) + (current && selectedId() !== page.defaultStateRef ? ' / ' + current.name : '')
+  $('selection').title = '선택 항목 상세 · ' + subtitle(page)
   updateFilters()
   selectedEdge = undefined
   syncSelection()
@@ -658,7 +724,8 @@ function makeCard(s, id) {
     undefined,
     () => {
       choose(s, state)
-      if (mode === 'focus') details(s, state)
+      if (mode === 'focus') showLayers(s, state)
+      else if (docked.matches) details(s, state)
       else pane.hidden = true
     },
     'cardhead',
@@ -738,10 +805,14 @@ function layoutGroups() {
   visible = new Map()
   const rows = new Map()
   for (const [key, ids] of groups) {
-    const show = expanded.has(key)
+    const show = expanded.has(key) || (mode === 'linked' && separateStates)
     const shown = show ? ids : ids.filter((id, i) => !i || id === selectedId())
     for (const id of ids) visible.set(id, show || id === selectedId() ? id : shown[0])
     rows.set(key, shown)
+  }
+  if (mode === 'structure') {
+    placeStructure(rows)
+    return
   }
   const w = project.width,
     h = project.height + 96
@@ -791,25 +862,35 @@ function layoutGroups() {
 }
 
 function draw() {
+  for (const el of $('cards').querySelectorAll('.layout-band')) el.remove()
   groups = visibleGroups()
   layoutGroups()
   for (const [id, el] of cardMap)
-    if (!boxes.has(id)) {
+    if (!boxes.has(id) || (mode === 'structure') !== el.classList.contains('site-tile')) {
       el.remove()
       cardMap.delete(id)
     }
   for (const [id, b] of boxes) {
     const s = owner(id)
-    const card = cardMap.get(id) || makeCard(s, id)
+    const card = cardMap.get(id) || (mode === 'structure' ? structureCard(s, id) : makeCard(s, id))
     card.style.left = b.x + 'px'
     card.style.top = b.y + 'px'
+    if (mode === 'structure') {
+      const toggle = card.querySelector('.site-links [aria-expanded]')
+      if (toggle) {
+        const open = expanded.has(s.id)
+        toggle.textContent = open ? '상태 접기' : '상태 ' + (s.states.length - 1)
+        toggle.setAttribute('aria-expanded', String(open))
+      }
+      continue
+    }
     const ids = groups.get(s.id)
     const child = ids[0] !== id
     card.classList.toggle('child', child)
     const more = card.querySelector('.more')
     if (!more) continue
     const open = expanded.has(s.id)
-    more.hidden = mode !== 'focus' && (child || ids.length < 2)
+    more.hidden = mode !== 'focus' && (child || ids.length < 2 || (mode === 'linked' && separateStates))
     if (!more.hidden) {
       const overlays = ids.filter((key) => get(key)?.overlayRef).length
       more.title = '팝업·시트 ' + overlays + ' · 기타 상태 ' + (ids.length - overlays)
@@ -819,10 +900,16 @@ function draw() {
   }
   $('paper').style.width = bounds.width + 'px'
   $('paper').style.height = bounds.height + 'px'
-  for (const id of ['board', 'linked', 'focus']) $(id).setAttribute('aria-pressed', String(mode === id))
+  for (const id of ['structure', 'board', 'linked', 'focus'])
+    $(id).setAttribute('aria-pressed', String(mode === id))
   $('depth').hidden = mode !== 'linked'
   $('wires').setAttribute('aria-pressed', String(wires))
-  $('wires').hidden = $('expand').hidden = mode === 'focus'
+  $('wires').hidden = $('keys').hidden = mode === 'focus' || mode === 'structure'
+  $('stateOnly').hidden = mode !== 'linked'
+  $('stateOnly').setAttribute('aria-pressed', String(separateStates))
+  $('scope').textContent =
+    mode === 'structure' ? '레이아웃 · URL 계층' : project.width + ' × ' + project.height + ' · HTML 재구성'
+  $('expand').hidden = mode === 'focus' || (mode === 'linked' && separateStates)
   const folding = allExpanded()
   const label = folding ? '모두 접기' : '모두 펼치기'
   $('expand').querySelector('span').textContent = label
@@ -844,6 +931,7 @@ function fitBox(box, padding) {
 
 function centerSelected() {
   const b = boxes.get(selectedId())
+  if (!b) return fit()
   fitBox(b, compact.matches ? 12 : mode === 'focus' ? 20 : 54)
 }
 
@@ -1077,7 +1165,7 @@ function drawEdges() {
   const layer = $('edges')
   layer.replaceChildren()
   for (const el of $('cards').querySelectorAll('.origin,.related')) el.classList.remove('origin', 'related')
-  if (!wires || mode === 'focus') return
+  if (!wires || mode === 'focus' || mode === 'structure') return
   const used = []
   const cache = new Map()
   const edges = connections().map((edge) => ({ ...edge, ...ports(edge, cache) }))
@@ -1192,8 +1280,8 @@ function setFilters(types) {
   } else updateFilters()
 }
 function updateFilters() {
-  $('filters').hidden = mode === 'focus'
-  if (mode === 'focus') return
+  $('filters').hidden = mode === 'focus' || mode === 'structure'
+  if ($('filters').hidden) return
   const types = filters[mode]
   for (const el of $('types').querySelectorAll('input')) el.checked = types.has(el.value)
   const active = types.size !== Object.keys(categories).length
@@ -1241,14 +1329,24 @@ $('menu').onclick = () => {
   syncSelection()
 }
 view.addEventListener('pointerdown', () => $('index').classList.remove('open'))
-for (const id of ['board', 'linked', 'focus'])
+for (const id of ['structure', 'board', 'linked', 'focus'])
   $(id).onclick = () => {
     toggleMenu(false)
     mode = id
     closePanel()
     select(page, current, true)
-    if (id === 'linked') fit()
+    if (id === 'linked' || id === 'structure') fit()
   }
+$('selection').onclick = () => {
+  if (mode === 'focus') showLayers(page, current)
+  else details(page, current)
+  centerSelected()
+}
+$('stateOnly').onclick = () => {
+  separateStates = !separateStates
+  draw()
+  fit()
+}
 $('depth').onchange = () => {
   draw()
   fit()
@@ -1264,7 +1362,7 @@ $('expand').onclick = () => {
     if (folding) expanded.delete(key)
     else if (ids.length > 1) expanded.add(key)
   }
-  if (folding && mode === 'board' && current?.id !== page.defaultStateRef) {
+  if (folding && (mode === 'board' || mode === 'structure') && current?.id !== page.defaultStateRef) {
     clearJourney()
     current = get(page.defaultStateRef)
   }
@@ -1341,7 +1439,7 @@ new ResizeObserver(() => {
   }
 }).observe(view)
 docked.addEventListener('change', () => {
-  if (!docked.matches && mode === 'focus') closePanel()
+  if (mode === 'focus') centerSelected()
 })
 compact.addEventListener('change', () => {
   showMap = !compact.matches
