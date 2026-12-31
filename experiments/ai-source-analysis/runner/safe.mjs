@@ -7,7 +7,7 @@ flex flexGrow flexShrink flexBasis flexDirection flexWrap alignItems alignConten
 gridTemplateColumns gridTemplateRows gridAutoRows gridAutoColumns gridAutoFlow gridColumn gridRow gridArea gap columnGap rowGap
 background backgroundColor color opacity boxShadow textShadow textAlign font fontSize fontWeight fontFamily lineHeight fontStyle
 letterSpacing textTransform textDecoration textDecorationLine textDecorationColor textIndent wordSpacing listStyleType
-backdropFilter WebkitBackdropFilter filter transform transformOrigin backgroundSize backgroundPosition backgroundRepeat backgroundImage maskImage
+backdropFilter WebkitBackdropFilter filter perspective transform transformOrigin backgroundSize backgroundPosition backgroundRepeat backgroundImage maskImage
 order isolation pointerEvents float flexFlow translate rotate scale grid WebkitLineClamp WebkitBoxOrient
 objectFit objectPosition outline outlineOffset appearance accentColor borderCollapse borderSpacing tableLayout resize
 `
@@ -45,6 +45,9 @@ const allowedFunctions = new Set([
   'translatey',
   'scale',
   'rotate',
+  'rotatex',
+  'rotatey',
+  'rotatez',
   'rgb',
   'rgba',
   'hsl',

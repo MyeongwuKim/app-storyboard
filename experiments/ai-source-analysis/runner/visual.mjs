@@ -189,6 +189,30 @@ function readBinary(root, importer, rel, font) {
   return { data: 'data:' + type + ';base64,' + body.toString('base64'), files: [importer, rel] }
 }
 
+// 공통 자식의 부모가 여럿이면 특정 호출 위치의 스타일을 다른 화면에 전파하지 않는다.
+function ancestry(elements, device) {
+  const tokens = e => (e.variants?.[device]?.classes ?? e.visual?.classes ?? '').split(/\s+/)
+  const parents = new Map()
+  for (const parent of elements) {
+    for (const id of parent.variants?.[device]?.children ?? parent.children ?? [])
+      parents.set(id, [...(parents.get(id) || []), parent])
+  }
+  return id => {
+    const ancestors = [], ancestorAttrs = []
+    let layer = parents.get(id) || []
+    while (layer.length && ancestors.length < 24) {
+      const [first] = layer
+      const common = tokens(first).filter(token => layer.every(p => tokens(p).includes(token)))
+      const attrs = first.visual?.dataAttrs
+      ancestors.unshift(common.join(' '))
+      ancestorAttrs.unshift(layer.every(p => JSON.stringify(p.visual?.dataAttrs) === JSON.stringify(attrs)) ? attrs : undefined)
+      if (layer.some(p => !parents.has(p.id))) break
+      layer = [...new Set(layer.flatMap(p => parents.get(p.id)))]
+    }
+    return {ancestors, ancestorAttrs}
+  }
+}
+
 /** 분석자가 지정한 JSX 바인딩과 스타일 근거를 오프라인 DOM용 정보로 바꾼다. 화면과 전환은 다루지 않는다. */
 export function prepareVisuals(root, board) {
   const usage = { lookups: 0, hits: 0, assets: 0, issues: [] }
@@ -199,6 +223,8 @@ export function prepareVisuals(root, board) {
     fingerprints = new Map(),
     assets = new Map()
   const size = { width: board.project?.width, height: board.project?.height }
+  const contexts = Object.entries({base:size,...board.project?.devices?.viewports})
+    .map(([key, viewport]) => ({key, viewport, lineage:ancestry(board.elements,key)}))
   const digest = (file) => {
     if (!fingerprints.has(file)) {
       const full = fs.realpathSync(path.join(root, file))
@@ -270,6 +296,11 @@ export function prepareVisuals(root, board) {
   for (const e of board.elements) {
     const v = e.visual
     if (!v) continue
+    for (const [key, branch] of Object.entries(e.variants || {})) {
+      delete branch.computed
+      if (!Object.keys(branch).length) delete e.variants[key]
+    }
+    if (e.variants && !Object.keys(e.variants).length) delete e.variants
     // 재조립 시 사라진 배경·폰트·아이콘의 이전 참조도 제거한다.
     if (e.backgroundRef?.startsWith('visual-')) delete e.backgroundRef
     if (e.assetRef?.startsWith('visual-')) delete e.assetRef
@@ -345,15 +376,19 @@ export function prepareVisuals(root, board) {
         const { sources, classes } = group
         if (group.failures.length) fail('CSS')
         if (!sources.length && !group.failures.length) throw Error('Missing stylesheet reference')
-        const options = { ...size, theme: v.theme, dark: v.dark, safeArea: v.safeArea }
         const names = sources.map((s) => s.file)
         const hashes = names.map(digest)
-        const key = hash(JSON.stringify([options, names, hashes]))
-        usage.lookups++
-        if (sheets.has(key) || cache.has(key)) usage.hits++
-        if (!sheets.has(key)) sheets.set(key, cache.get(key) || remember(key, createSheet(sources, options)))
         const nested = parentSheets.get(e.id)?.every((s) => s.some((id) => v.sheets?.includes(id)))
-        Object.assign(computed, sheets.get(key)(classes, { ...v, nested, tag: v.icon ? 'svg' : e.tag }))
+        const resolve = ({key:device,viewport,lineage}) => {
+          const options = { ...viewport, theme:v.theme, dark:v.dark, safeArea:v.safeArea }
+          const key = hash(JSON.stringify([options,names,hashes]))
+          usage.lookups++
+          if (sheets.has(key) || cache.has(key)) usage.hits++
+          if (!sheets.has(key)) sheets.set(key, cache.get(key) || remember(key,createSheet(sources, options)))
+          return sheets.get(key)(e.variants?.[device]?.classes ?? classes,{...(v.ancestors ? {} : lineage(e.id)),...v,nested,tag:v.icon?'svg':e.tag})
+        }
+        const base = resolve(contexts[0])
+        Object.assign(computed,base)
         if (computed.paint) {
           props = { ...computed.paint, ...props }
           delete computed.paint
@@ -387,6 +422,28 @@ export function prepareVisuals(root, board) {
               computed.fontRefs = [...new Set([...(computed.fontRefs || []), id])]
             }
           }
+        // 기기별 CSS만 저장한다. 같은 자산과 글꼴 데이터는 기본 레코드를 공유한다.
+        for (const context of contexts.slice(1)) {
+          const variant = resolve(context)
+          if (JSON.stringify(variant) === JSON.stringify(base)) continue
+          const alt = {...computed,style:variant.style || {}}
+          if (e.variants?.[context.key]?.classes !== undefined) alt.classes = e.variants[context.key].classes
+          for (const pseudo of ['before','after']) {
+            delete alt[pseudo]
+            if (!variant[pseudo]) continue
+            const {background,...layer} = variant[pseudo]
+            if (background) {
+              const ref = attach('background',background.file,background.request)
+              if (ref) layer.backgroundRef = ref
+            }
+            alt[pseudo] = layer
+          }
+          if (JSON.stringify(variant.background) !== JSON.stringify(base.background))
+            alt.issue = '기기별 배경 미확인'
+          e.variants ??= {}
+          e.variants[context.key] ??= {}
+          e.variants[context.key].computed = alt
+        }
       } catch {
         record({
           kind: 'sheet',

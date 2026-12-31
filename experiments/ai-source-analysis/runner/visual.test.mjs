@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isSafeStyle } from './safe.mjs'
 test('retain glass and typography, reject external CSS, escaping and script vectors', () => {
+  assert.ok(isSafeStyle('transform','translateX(calc(-126% + 0px)) translateY(6%) rotateZ(-8deg) rotateY(12deg) scale(.84)'))
   assert.ok(isSafeStyle('backdropFilter', 'blur(12px) saturate(1.4)'))
   assert.ok(isSafeStyle('boxShadow', '0 3px 8px color-mix(in srgb, #333 25%, transparent)'))
   for (const value of [
@@ -364,4 +365,19 @@ test('local images passed via props require an exact cited static require and re
   assert.deepEqual(result.issues.map(r => r.element), ['img1','img2','img3'])
   assert.deepEqual(board.design.resources.find(r=>r.status==='loaded').dependencies.map(r=>r.file),
     ['ui/Card.jsx','catalog.js','assets/book.png'])
+})
+
+test('resolved ancestors and target viewport control the original CSS independently', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'devices-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  fs.writeFileSync(path.join(root,'ui.css'),'.panel {--gap:8px} .panel .row { display:flex; gap:var(--gap) } @media (min-width:800px){.panel .row {display:grid}}')
+  const board = {project:{width:1100,height:750,devices:{viewports:{mobile:{width:360,height:740},desktop:{width:1100,height:750}}}},
+    sources:[{id:'src',file:'ui.css'}],assets:[],elements:['panel','row'].map(id=>({
+      id,tag:'div',sourceRefs:['src'],visual:{classes:id,sheets:['src']},children:id==='panel'?['row']:[]
+    }))}
+  prepareVisuals(root,board)
+  const row=board.elements[1]
+  assert.equal(row.computed.style.display,'grid')
+  assert.equal(row.variants.mobile.computed.style.display,'flex')
+  assert.equal(row.variants.mobile.computed.style.gap,'8px')
 })

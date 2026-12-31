@@ -124,6 +124,7 @@ export function render(input, explorer = {}) {
 <label class="search">${icon('find')}<input id="find" type="search" aria-label="페이지 찾기" placeholder="페이지, 컴포넌트, 경로 검색"></label><div id="pages"></div></aside>
 <section id="desk"><header id="tools">
 <button id="selection" title="선택한 페이지의 상세 정보"></button>
+<select id="device" aria-label="표시 디바이스" hidden></select>
 <span id="scope">HTML 재구성</span>
 <button id="stateOnly" aria-pressed="false" hidden title="현재 연결 깊이에서 도착 상태를 묶지 않고 개별 화면으로 표시">상태별</button>
 <select id="depth" aria-label="연결 깊이" hidden><option value="1">1단계</option><option value="2">2단계</option><option value="3">3단계</option></select>

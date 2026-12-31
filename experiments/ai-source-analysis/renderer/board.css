@@ -969,3 +969,19 @@ button:focus-visible {
     padding-left: 7px;
   }
 }
+
+#device {
+  flex: 0 0 auto;
+  border: 1px solid #b8cdc9;
+  background: white;
+  color: #165c54;
+  border-radius: 7px;
+  height: 30px;
+  padding: 0 5px;
+  font: inherit;
+  font-size: 12px;
+}
+@media(max-width: 760px) {
+  #device { max-width: 84px; padding: 0; }
+  #tools:has(#device:not([hidden])) { overflow-x: auto; }
+}

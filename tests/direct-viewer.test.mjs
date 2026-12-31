@@ -138,6 +138,14 @@ function documentFixture(routeOnly = false, artwork = false, navigation = false,
     board.states[0].controls = {open: false, filter: "all", search: ""};
     board.states[1].controls = {open: true, filter: "new", search: "draft"};
   }
+  if (branch === 'devices') {
+    Object.assign(board.project, {width:1440,height:900,devices:{
+      type:'hybrid', supported:['mobile','desktop'], default:'mobile', confidence:'high',
+      evidence:['WebView and desktop layout'], viewports:{mobile:{width:390,height:844},desktop:{width:1440,height:900}}
+    }})
+    board.states[1].availableOn = ['mobile']
+    board.elements[0].variants = {mobile:{classes:'compact',children:['label'],style:{paddingLeft:'16px'}}}
+  }
   return render(board, explorer);
 }
 
@@ -474,3 +482,24 @@ test("missing photos retain their layout, alt and failed asset evidence offline"
     getComputedStyle(el).height, el.title, getComputedStyle(el).backgroundImage.includes("repeating-linear-gradient"),
   ]), ["Guest", 0, null, "32px", "32px", "이미지 미확인 · Guest", true]);
 });
+
+test("device selection replaces responsive children, preserves page and simulated transitions", async t => {
+  const browser=await chromium.launch()
+  t.after(()=>browser.close())
+  const p=await browser.newPage({offline:true,viewport:{width:1440,height:900}})
+  await p.setContent(documentFixture(false,false,false,'devices'))
+  const size=()=>p.locator('.chosen .mount').first().evaluate(el=>[el.offsetWidth,el.offsetHeight])
+  assert.deepEqual(await size(),[390,844])
+  const label=p.locator('.chosen [data-key=open] [data-key=label]')
+  assert.equal(await label.count(),1)
+  await p.selectOption('#device','desktop')
+  assert.deepEqual(await size(),[1440,900])
+  assert.equal(await label.count(),0)
+  await p.selectOption('#device','mobile')
+  await label.click()
+  assert.equal(await p.locator('.chosen').getAttribute('data-id'),'sheet')
+  await p.selectOption('#device','desktop')
+  assert.match(await p.locator('.chosen .mount').innerText(),/지원하지 않는 상태/)
+  await p.selectOption('#device','mobile')
+  assert.equal(await p.locator('.chosen').getAttribute('data-id'),'sheet')
+})
