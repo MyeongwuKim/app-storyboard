@@ -128,3 +128,29 @@ test('a truncated rewrite recovers only the previous complete draft for explicit
   assert.equal(plan.repair[0].draft,true)
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(next,'repair/page.json'))),unit)
 })
+
+test('an interrupted retry retains an invalid fragment separately and a verified save keeps its predecessor', async t=>{
+  const {saveUnit}=await import('./orchestrate.mjs')
+  const dir=base(t)
+  const dirs=['author-a','author-b','author-c'].map(f=>path.join(dir,f))
+  for(const d of [dir,...dirs]){
+    fs.mkdirSync(path.join(d,'units'),{recursive:true})
+    write(path.join(d,'session.json'),{root:'test'})
+  }
+  const [a,b,c]=dirs
+  const resume=d=>resumePlan(dir,dir,{files:{}},'test',s=>s,d)
+  resume(a)
+  fs.writeFileSync(path.join(a,'units/u.json'),'{"id":"u",')
+  resume(b)
+  const plan=resume(c)
+  assert.equal(plan.repair[0].fragment,true)
+  assert.deepEqual(fs.readdirSync(path.join(c,'units')),[])
+  const unit={id:'u',files:['a'],dependsOn:[]}
+  saveUnit(c,unit)
+  assert.throws(()=>saveUnit(c,{...unit,files:1}))
+  assert.throws(()=>saveUnit(c,{...unit,id:'../x'}))
+  saveUnit(c,{...unit,files:['b']})
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(c,'previous/u.json'))),unit)
+  fs.writeFileSync(path.join(c,'units/u.json'),'{')
+  assert.equal(resume().repair[0].reason,'changed dependency')
+})

@@ -34,6 +34,31 @@ export function serviceMap(work,board) {
 import {write,writeArtifact} from './files.mjs'
 import {prepareUnit} from './check.mjs'
 
+// 제공자가 직접 덮어쓰는 대신 이 인터페이스를 사용하면 검사에 실패해도 이전 파일을 유지한다.
+export function saveUnit(work,unit) {
+  prepareUnit(unit)
+  const name=unit.id+'.json', dir=path.join(work,'units'), previous=path.join(work,'previous')
+  if(!fs.lstatSync(dir).isDirectory())throw Error('Invalid unit folder')
+  const file=path.join(dir,name)
+  if(fs.existsSync(file)){
+    const stat=fs.lstatSync(file)
+    if(!stat.isFile()||stat.nlink!==1)throw Error('Invalid unit file')
+    const raw=fs.readFileSync(file,'utf8')
+    let valid=false
+    try{
+      const old=JSON.parse(raw)
+      prepareUnit(old)
+      valid=old.id===unit.id
+    }catch{ /* 손상본으로 정상 사본을 대체하지 않는다. */ }
+    if(valid){
+      if(!fs.existsSync(previous))fs.mkdirSync(previous,{mode:0o700})
+      if(!fs.lstatSync(previous).isDirectory())throw Error('Invalid backup folder')
+      writeArtifact(path.join(previous,name),raw)
+    }
+  }
+  write(file,unit)
+}
+
 // 작성 중 덮어쓰기를 대비해 변경된 단위만 작업 공간 밖에 원자적으로 보관한다.
 // 유효한 JSON이어도 이 사본을 자동으로 조립하지 않는다.
 export function snapshotUnits(work,normalize) {
@@ -86,12 +111,13 @@ export function resumePlan(store,work,index,contract,normalize,target) {
     }
     const valid=new Map(), routes=new Set(), shown=new Set()
     const units=path.join(source,'units'), repair=path.join(source,'repair')
+    const fragments=path.join(source,'fragments')
     const submitted=new Set(fs.readdirSync(units))
-    const names=new Set([...submitted,...(fs.existsSync(repair)?fs.readdirSync(repair):[])])
+    const names=new Set([...submitted,...(fs.existsSync(repair)?fs.readdirSync(repair):[]),...(fs.existsSync(fragments)?fs.readdirSync(fragments):[])])
     for(const name of names){
       if(!name.endsWith('.json'))continue
       // 재중단해도 격리한 파일은 다시 검사한다. 분석자가 제출한 새 단위만 격리를 해제한다.
-      const dir=submitted.has(name)?units:repair
+      const dir=submitted.has(name)?units:fs.existsSync(path.join(repair,name))?repair:fragments
       try{
         function load(folder){
           const raw=normalize(fs.readFileSync(path.join(folder,name),'utf8')), unit=JSON.parse(raw)
@@ -99,10 +125,10 @@ export function resumePlan(store,work,index,contract,normalize,target) {
           if(name!==unit.id+'.json')throw Error('unit name')
           return {unit,raw}
         }
-        let parsed,held=dir===repair
+        let parsed,held=dir!==units
         try{parsed=load(dir)}catch(e){
           if(held)throw e
-          for(const backup of [source+'.snapshots',repair]){
+          for(const backup of [source+'.snapshots',path.join(source,'previous'),repair]){
             if(!fs.existsSync(path.join(backup,name)))continue
             try{parsed=load(backup);break}catch{continue}
           }
@@ -126,7 +152,14 @@ export function resumePlan(store,work,index,contract,normalize,target) {
         const location=/^data(\/[A-Za-z0-9_/-]+) must /.exec(e.message)
         const reason=/^(missing citation |changed dependency|no source)/.test(e.message)
           ? e.message : location ? 'invalid unit '+location[1] : 'invalid unit'
-        result.repair.push({name,reason})
+        // 불완전한 텍스트는 AI가 식별자와 인용을 찾을 때만 사용한다. 조립 입력과 분리한다.
+        const fragment=e instanceof SyntaxError && /^[a-z][a-z0-9_-]*\.json$/.test(name)
+        if(fragment && target){
+          const folder=path.join(target,'fragments')
+          fs.mkdirSync(folder,{recursive:true,mode:0o700})
+          writeArtifact(path.join(folder,name),fs.readFileSync(path.join(dir,name)))
+        }
+        result.repair.push({name,reason,...(fragment?{fragment:true}:{})})
       }
     }
     // 다른 단위가 선언한 인용도 재사용 조건이다. 누락되거나 모호한 출처는 재검토한다.

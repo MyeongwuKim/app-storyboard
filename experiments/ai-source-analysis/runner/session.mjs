@@ -1,5 +1,5 @@
 export {snapshotUnits} from './orchestrate.mjs'
-import {serviceMap,resumePlan} from './orchestrate.mjs'
+import {serviceMap,resumePlan,saveUnit} from './orchestrate.mjs'
 // 분석 단위는 분석자가 정한다. 저장된 입력과 의존성 지문으로만 재사용 여부를 판단한다.
 import { prepareVisuals } from './visual.mjs'
 import { progress, orphans } from './quality.mjs'
@@ -495,6 +495,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     )
   } else if (op === 'accept') accept(work, json(args[0]))
   else if (op === 'init') init(work, ...args)
+  else if (op === 'save') saveUnit(work, JSON.parse(fs.readFileSync(0,'utf8')))
   else if (op === 'stage') for (const id of args) stage(work, id)
   else if (op === 'check') console.log(JSON.stringify(checkDraft(work)))
   else if (op === 'status') console.log(JSON.stringify(inspect(work), null, 2))
