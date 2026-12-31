@@ -1212,3 +1212,31 @@ React의 지연 로딩 중에도 내비게이션과 `role="status"` 안내가 �
 
 - `experiments/ai-source-analysis/renderer/questions.js`
 - `tests/direct-questions.test.mjs`
+
+## 중단한 직접 분석을 복구하면 이전 열람량이 다시 집계됨
+
+### 문제
+
+유효한 단위를 남긴 채 분석을 종료하고 나머지만 작성했다. 두 번째 실행에서 소스를 읽지 않았는데 저장 보드에는 1회로 표시됐다.
+
+### 원인
+
+인용은 이전에 읽은 원본도 확인해야 한다. 복구한 열람 기록에서 이번 실행의 시작점을 CLI만 구분했고 저장 보드는 이전 기록까지 합산했다.
+
+### 해결
+
+새 작업 공간에 복원한 로그의 길이를 기록한다. 인용 확인에는 전체 로그와 파일 해시를 사용하고, 이번 실행의 열람 통계에만 공통 경계를 적용한다.
+
+### 개선 결과
+
+모의 제공자가 종료되기 전 작성한 정상 단위는 유지하고 손상된 JSON만 다시 작성했다. CLI와 저장 보드의 신규 열람은 모두 0회다. 독립 검증 전까지 초안으로 남는다.
+
+### 검증
+
+`node --test tests/direct-cli.test.mjs`에서 중단, 잠금 회수, 복구, 재조회 순으로 대조했다.
+
+### 관련 코드
+
+- `packages/cli/src/direct-command.ts`
+- `experiments/ai-source-analysis/runner/files.mjs`
+- `experiments/ai-source-analysis/runner/session.mjs`
