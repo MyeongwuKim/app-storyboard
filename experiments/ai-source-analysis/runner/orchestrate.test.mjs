@@ -54,6 +54,13 @@ test('a missing source owner retains cited drafts for repair outside the assembl
   assert.deepEqual(plan.continued,[])
   assert.deepEqual(fs.readdirSync(path.join(next,'units')),[])
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(next,'repair/inv.json'))),unit)
+  const third=attempt('three')
+  const retry=resumePlan(dir,dir,index,'1',s=>s,third)
+  assert.deepEqual(retry.repair,plan.repair)
+  assert.deepEqual(fs.readdirSync(path.join(third,'units')),[])
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(third,'repair/inv.json'))),unit)
+  index.files.a.hash='changed'
+  assert.equal(resumePlan(dir,dir,index,'1',s=>s).repair[0].reason,'changed dependency')
 })
 test('journeys require contiguous states and reject unconfirmed steps',t=>{
   const dir=base(t)

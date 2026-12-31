@@ -59,8 +59,13 @@ export function resumePlan(store,work,index,contract,normalize,target) {
       saved.push(JSON.stringify(row))
     }
     const valid=new Map(), routes=new Set(), shown=new Set()
-    const dir=path.join(source,'units')
-    for(const name of fs.readdirSync(dir).filter(n=>n.endsWith('.json'))){
+    const units=path.join(source,'units'), repair=path.join(source,'repair')
+    const submitted=new Set(fs.readdirSync(units))
+    const names=new Set([...submitted,...(fs.existsSync(repair)?fs.readdirSync(repair):[])])
+    for(const name of names){
+      if(!name.endsWith('.json'))continue
+      // 재중단해도 격리한 파일은 다시 검사한다. 분석자가 제출한 새 단위만 격리를 해제한다.
+      const dir=submitted.has(name)?units:repair
       try{
         const raw=normalize(fs.readFileSync(path.join(dir,name),'utf8')), unit=JSON.parse(raw)
         checkUnit(unit)
@@ -76,7 +81,7 @@ export function resumePlan(store,work,index,contract,normalize,target) {
           const read=lines.get(s.file)
           for(let n=s.line;n<=(s.end??s.line);n++)if(!read?.has(n))throw Error('missing citation '+s.file+':'+n)
         }
-        valid.set(unit.id,{unit,raw})
+        valid.set(unit.id,{unit,raw,held:dir===repair})
       }catch(e){
         const location=/^data(\/[A-Za-z0-9_/-]+) must /.exec(e.message)
         const reason=/^(missing citation |changed dependency|no source)/.test(e.message)
@@ -97,7 +102,7 @@ export function resumePlan(store,work,index,contract,normalize,target) {
     let changed
     do{
       changed=false
-      for(const [id,{unit}] of valid)if(unit.dependsOn.some(d=>!valid.has(d))){
+      for(const [id,{unit,held}] of valid)if(held||unit.dependsOn.some(d=>!valid.has(d))){
         // 자신의 원본·인용 검사를 통과했어도 참조 대상이 빠진 초안은 자동 조립에 넣지 않는다.
         if(target){
           const folder=path.join(target,'repair')
