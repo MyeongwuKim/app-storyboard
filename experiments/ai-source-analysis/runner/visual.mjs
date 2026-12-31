@@ -68,10 +68,45 @@ function localPath(root, importer, request, configs) {
 }
 
 // 입력 파일에서 명시적으로 참조한 디자인 자산만 허용한다. 디렉터리 전체를 수집하지 않는다.
-function staticAsset(root, importer, binding, font, packages, urls) {
+// JSX가 props로 받는 이미지도 호출부에 인용된 정적 require와 동일한 로컬 경로만 사용한다.
+// 이름 일부나 주석에 의존하지 않으며 선언을 실행하지 않는다.
+function imageDeclarations(root, sources) {
+  const refs = new Map(sources.map(s => [s.id, s]))
+  const files = new Map()
+  return (target, ids) => {
+    for (const id of ids) {
+      const ref = refs.get(id)
+      if (!ref?.line || !/\.[cm]?[jt]sx?$/i.test(ref.file)) continue
+      if (!files.has(ref.file)) {
+        const text = fs.readFileSync(resolveFile(root, ref.file), 'utf8')
+        const source = ts.createSourceFile(ref.file, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX)
+        const uses = []
+        function visit(node) {
+          if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+              node.expression.text === 'require' && node.arguments.length === 1) {
+            const arg = node.arguments[0]
+            if (ts.isStringLiteral(arg) && /^\.\.?\//.test(arg.text))
+              uses.push({
+                path: localPath(root, ref.file, arg.text),
+                line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+                end: source.getLineAndCharacterOfPosition(node.end).line + 1,
+              })
+          }
+          ts.forEachChild(node, visit)
+        }
+        visit(source)
+        files.set(ref.file, uses)
+      }
+      if (files.get(ref.file).some(u => u.path === target && u.line >= ref.line && u.end <= (ref.end ?? ref.line)))
+        return ref.file
+    }
+  }
+}
+
+function staticAsset(root, importer, binding, font, packages, urls, evidence) {
   const pkg = packages.get(importer)
   const readText = () => pkg?.text ?? fs.readFileSync(resolveFile(root, importer), 'utf8')
-  let request
+  let request, declaration
   if (/\.(?:css|s[ac]ss)$/i.test(importer)) {
     if (!urls.has(importer)) {
       const values = new Set()
@@ -102,6 +137,10 @@ function staticAsset(root, importer, binding, font, packages, urls) {
       ts.forEachChild(n, visit)
     }
     if (!request) visit(source)
+    if (!request && evidence && /^\.\.?\//.test(binding)) {
+      declaration = evidence(localPath(root, importer, binding))
+      if (declaration) request = binding
+    }
   }
   const ext = font ? /\.woff2?$/i : /\.(?:png|webp|jpe?g)$/i
   if (!request || /[\\:\0?#]|^\/\//.test(request) || !ext.test(request)) throw Error('Unresolved asset')
@@ -127,7 +166,7 @@ function staticAsset(root, importer, binding, font, packages, urls) {
     fs.statSync(file).size > 2200000
   )
     throw Error('Unsafe asset')
-  return rel
+  return { rel, declaration }
 }
 function readBinary(root, importer, rel, font) {
   const body = fs.readFileSync(path.join(root, rel)),
@@ -150,6 +189,30 @@ function readBinary(root, importer, rel, font) {
   return { data: 'data:' + type + ';base64,' + body.toString('base64'), files: [importer, rel] }
 }
 
+// 공통 자식의 부모가 여럿이면 특정 호출 위치의 스타일을 다른 화면에 전파하지 않는다.
+function ancestry(elements, device) {
+  const tokens = e => (e.variants?.[device]?.classes ?? e.visual?.classes ?? '').split(/\s+/)
+  const parents = new Map()
+  for (const parent of elements) {
+    for (const id of parent.variants?.[device]?.children ?? parent.children ?? [])
+      parents.set(id, [...(parents.get(id) || []), parent])
+  }
+  return id => {
+    const ancestors = [], ancestorAttrs = []
+    let layer = parents.get(id) || []
+    while (layer.length && ancestors.length < 24) {
+      const [first] = layer
+      const common = tokens(first).filter(token => layer.every(p => tokens(p).includes(token)))
+      const attrs = first.visual?.dataAttrs
+      ancestors.unshift(common.join(' '))
+      ancestorAttrs.unshift(layer.every(p => JSON.stringify(p.visual?.dataAttrs) === JSON.stringify(attrs)) ? attrs : undefined)
+      if (layer.some(p => !parents.has(p.id))) break
+      layer = [...new Set(layer.flatMap(p => parents.get(p.id)))]
+    }
+    return {ancestors, ancestorAttrs}
+  }
+}
+
 /** 분석자가 지정한 JSX 바인딩과 스타일 근거를 오프라인 DOM용 정보로 바꾼다. 화면과 전환은 다루지 않는다. */
 export function prepareVisuals(root, board) {
   const usage = { lookups: 0, hits: 0, assets: 0, issues: [] }
@@ -160,6 +223,8 @@ export function prepareVisuals(root, board) {
     fingerprints = new Map(),
     assets = new Map()
   const size = { width: board.project?.width, height: board.project?.height }
+  const contexts = Object.entries({base:size,...board.project?.devices?.viewports})
+    .map(([key, viewport]) => ({key, viewport, lineage:ancestry(board.elements,key)}))
   const digest = (file) => {
     if (!fingerprints.has(file)) {
       const full = fs.realpathSync(path.join(root, file))
@@ -181,11 +246,12 @@ export function prepareVisuals(root, board) {
     failedFaces = new Set()
   let embeddedBytes = 0
   const collectStyles = styleSources(root, localPath, digest, record, refs, packages)
-  function resource(importer, mode, binding, props, attempts) {
-    const binary =
-      mode === 'icon' ? null : staticAsset(root, importer, binding, mode === 'font', packages, urls)
+  const declarations = imageDeclarations(root, board.sources)
+  function resource(importer, mode, binding, props, attempts, evidence) {
+    const { rel: binary, declaration } =
+      mode === 'icon' ? {} : staticAsset(root, importer, binding, mode === 'font', packages, urls, evidence)
     if (binary) attempts.push(binary)
-    const key = JSON.stringify([root, importer, mode, binding, binary, props])
+    const key = JSON.stringify([root, importer, mode, binding, binary, declaration, props])
     usage.lookups++
     const cached = (binary ? binaries : cache).get(key)
     let fresh = false
@@ -215,6 +281,7 @@ export function prepareVisuals(root, board) {
               )
           })
         : readBinary(root, importer, binary, mode === 'font')
+    if (declaration && declaration !== importer) item.files.splice(1, 0, declaration)
     item.paths = item.files.map((f) => fs.realpathSync(path.join(root, f)))
     item.hashes = item.files.map(digest)
     return remember(key, item)
@@ -229,6 +296,11 @@ export function prepareVisuals(root, board) {
   for (const e of board.elements) {
     const v = e.visual
     if (!v) continue
+    for (const [key, branch] of Object.entries(e.variants || {})) {
+      delete branch.computed
+      if (!Object.keys(branch).length) delete e.variants[key]
+    }
+    if (e.variants && !Object.keys(e.variants).length) delete e.variants
     // 재조립 시 사라진 배경·폰트·아이콘의 이전 참조도 제거한다.
     if (e.backgroundRef?.startsWith('visual-')) delete e.backgroundRef
     if (e.assetRef?.startsWith('visual-')) delete e.assetRef
@@ -251,7 +323,8 @@ export function prepareVisuals(root, board) {
     function attach(mode, site, binding) {
       const attempts = []
       try {
-        const item = resource(site, mode, binding, mode === 'icon' ? props : undefined, attempts)
+        const evidence = mode === 'image' ? target => declarations(target, e.sourceRefs) : undefined
+        const item = resource(site, mode, binding, mode === 'icon' ? props : undefined, attempts, evidence)
         const { vector, data, notice, hashes } = item
         const id = 'visual-' + hash(JSON.stringify(vector || data))
         files.push(...hashes)
@@ -303,15 +376,19 @@ export function prepareVisuals(root, board) {
         const { sources, classes } = group
         if (group.failures.length) fail('CSS')
         if (!sources.length && !group.failures.length) throw Error('Missing stylesheet reference')
-        const options = { ...size, theme: v.theme, dark: v.dark, safeArea: v.safeArea }
         const names = sources.map((s) => s.file)
         const hashes = names.map(digest)
-        const key = hash(JSON.stringify([options, names, hashes]))
-        usage.lookups++
-        if (sheets.has(key) || cache.has(key)) usage.hits++
-        if (!sheets.has(key)) sheets.set(key, cache.get(key) || remember(key, createSheet(sources, options)))
         const nested = parentSheets.get(e.id)?.every((s) => s.some((id) => v.sheets?.includes(id)))
-        Object.assign(computed, sheets.get(key)(classes, { ...v, nested, tag: v.icon ? 'svg' : e.tag }))
+        const resolve = ({key:device,viewport,lineage}) => {
+          const options = { ...viewport, theme:v.theme, dark:v.dark, safeArea:v.safeArea }
+          const key = hash(JSON.stringify([options,names,hashes]))
+          usage.lookups++
+          if (sheets.has(key) || cache.has(key)) usage.hits++
+          if (!sheets.has(key)) sheets.set(key, cache.get(key) || remember(key,createSheet(sources, options)))
+          return sheets.get(key)(e.variants?.[device]?.classes ?? classes,{...(v.ancestors ? {} : lineage(e.id)),...v,nested,tag:v.icon?'svg':e.tag})
+        }
+        const base = resolve(contexts[0])
+        Object.assign(computed,base)
         if (computed.paint) {
           props = { ...computed.paint, ...props }
           delete computed.paint
@@ -345,6 +422,28 @@ export function prepareVisuals(root, board) {
               computed.fontRefs = [...new Set([...(computed.fontRefs || []), id])]
             }
           }
+        // 기기별 CSS만 저장한다. 같은 자산과 글꼴 데이터는 기본 레코드를 공유한다.
+        for (const context of contexts.slice(1)) {
+          const variant = resolve(context)
+          if (JSON.stringify(variant) === JSON.stringify(base)) continue
+          const alt = {...computed,style:variant.style || {}}
+          if (e.variants?.[context.key]?.classes !== undefined) alt.classes = e.variants[context.key].classes
+          for (const pseudo of ['before','after']) {
+            delete alt[pseudo]
+            if (!variant[pseudo]) continue
+            const {background,...layer} = variant[pseudo]
+            if (background) {
+              const ref = attach('background',background.file,background.request)
+              if (ref) layer.backgroundRef = ref
+            }
+            alt[pseudo] = layer
+          }
+          if (JSON.stringify(variant.background) !== JSON.stringify(base.background))
+            alt.issue = '기기별 배경 미확인'
+          e.variants ??= {}
+          e.variants[context.key] ??= {}
+          e.variants[context.key].computed = alt
+        }
       } catch {
         record({
           kind: 'sheet',

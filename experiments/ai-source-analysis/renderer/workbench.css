@@ -32,3 +32,19 @@
   #workspace #detail[data-dev]:not([hidden]){position:static;height:100%;width:100%;min-height:0}
   #workspace:has(#detail[data-dev]) #desk{min-height:0}
 }
+
+#facts .servicePurpose{color:var(--teal);background:#edf7f3;border-radius:10px;padding:12px;margin-top:14px}
+.serviceJourney,.serviceGroup{margin:7px 0;border:1px solid var(--line);border-radius:10px;padding:3px 8px}
+.serviceGroup>summary small{margin-left:9px;font-weight:400}
+#facts .serviceEdge>summary{color:var(--teal);background:#f0f6f4;border-radius:6px;margin:6px 0}
+.serviceStep{border-left:2px solid #91cabc;margin:12px 4px;padding:3px 0 4px 12px}
+.serviceStep>small{display:block;margin-top:5px;line-height:1.5}
+.serviceStep select{width:100%;margin-top:5px}
+.serviceRow{padding:6px 0;display:grid;grid-template-columns:1fr auto;gap:5px}
+#facts .servicePage{grid-column:1/-1;border-radius:6px}
+#facts .servicePage[aria-current]{background:var(--lime)}
+.serviceTools{display:flex;flex-wrap:wrap;gap:4px;align-items:flex-start}
+.serviceStep .serviceTools{margin-top:8px}
+#facts .serviceTools button,#facts .serviceSource summary{color:var(--teal);font-size:12px;width:auto;max-width:100%;padding:7px;background:#eef5f3;border-radius:6px;border:0;overflow-wrap:anywhere}
+#facts .serviceTools button:hover,#facts .serviceSource summary:hover{background:var(--lime)}
+.serviceSource[open]{grid-column:1/-1}

@@ -87,16 +87,21 @@ function selectorForAncestor(raw, scope) {
   }
 }
 
-export function parseStyles(text, file) {
+export function parseStyles(text, file, imports) {
   // 입력 시트의 파싱 실패는 호출자가 CSS 미확인으로 표시할 수 있도록 전달한다.
   const scss = /\.scss$/i.test(file)
   if (scss) text = text.replace(/(^|[;{} \t])\/\/[^\n]*/gm, '$1').replace(/#\{\s*(\$[\w-]+)\s*\}/g, '$1')
   // 대상 파일의 sourceMappingURL도 열지 않는다.
   const root = postcss.parse(text, { map: false })
   if (scss) {
-    // 같은 파일의 최상위 단순 상수만 치환한다. mixin, import, 계산식은 실행하지 않는다.
+    // 정적으로 확인한 로컬 상수만 선언 순서에 따라 적용한다. mixin이나 계산식은 실행하지 않는다.
     const tokens = new Map()
-    root.walkDecls((decl) => {
+    root.walk((decl) => {
+      if (imports && decl.parent === root && decl.type === 'atrule' && decl.name === 'import') {
+        const key = decl.params.match(/^["']([^"']+)["']$/)?.[1]
+        for (const [name, value] of imports.get(key) || []) tokens.set(name, value)
+      }
+      if (decl.type !== 'decl') return
       if (decl.value.length <= 2048 && decl.value.includes('$'))
         decl.value = decl.value.replace(/\$[\w-]+/g, (key) => tokens.get(key) ?? key)
       if (decl.parent === root && decl.prop.startsWith('$') && decl.value.length < 500)
@@ -378,7 +383,21 @@ export function createSheet(sources, options = {}) {
     }
     flush()
   }
-  for (const { text, file } of sources) collect(parse(text, file), file)
+  // 서로 다른 시트가 함께 인용돼도 실제로 import한 시트의 상수만 전달한다.
+  const constants = new Map()
+  for (const { text, file, partials } of sources) {
+    const imports = new Map()
+    for (const [request, source] of partials || []) imports.set(request, constants.get(source))
+    const { nodes } = parseStyles(text, file, imports)
+    if (/\.scss$/i.test(file)) {
+      const values = new Map()
+      for (const node of nodes)
+        if (node.type === 'decl' && node.prop.startsWith('$') && node.value.length < 500 &&
+            /^[#\w. %(),+-]+$/.test(node.value) && !/url\s*\(/i.test(node.value)) values.set(node.prop, node.value)
+      constants.set(file, values)
+    }
+    collect(nodes, file)
+  }
   rules.sort((a, b) => a.weight - b.weight)
   const priority = (a, b) => a.important - b.important
   const globals = new Map(

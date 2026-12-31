@@ -178,6 +178,15 @@ function properties(object) {
   )
 }
 
+// 기존 허용 목록의 6자리 HEX로 정확히 변환할 수 있는 정적 RGB만 다룬다.
+function staticPaint(value) {
+  if (typeof value !== 'string') return value
+  const match = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i.exec(value)
+  if (!match) return value
+  const channels = match.slice(1).map(Number)
+  requireIcon(channels.every(n => n <= 255))
+  return '#' + channels.map(n => n.toString(16).padStart(2, '0')).join('')
+}
 function shape(tag, raw, children) {
   const attrs = Object.fromEntries(
     Object.entries(raw)
@@ -187,11 +196,12 @@ function shape(tag, raw, children) {
       )
       .map(([key, val]) => [
         key === 'preserveAspectRatio' ? key : key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()),
-        val,
+        ['fill', 'stroke', 'color'].includes(key) ? staticPaint(val) : val,
       ]),
   )
   if (tag === 'svg' || tag === 'symbol') {
-    const { 'view-box': viewBox, xmlns, width, height, ...styles } = attrs
+    const { 'view-box': viewBox, xmlns, version, width, height, ...styles } = attrs
+    requireIcon(version === undefined || version === '1.0' || version === '1.1')
     requireIcon(!xmlns || xmlns === 'http://www.w3.org/2000/svg')
     return { viewBox: viewBox ?? '0 0 ' + width + ' ' + height, attrs: styles, children }
   }

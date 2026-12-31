@@ -206,3 +206,90 @@ test("commit comparison checks source hashes, keeps HEAD and embeds independent 
   await assert.rejects(exec(process.execPath,[cli,"compare","--project",project,"--store",isolated.store,
     "--from",to,"--to","HEAD","--output",join(root,"dirty.html")]),/No verified saved input/);
 });
+
+test("interrupted provider preserves only cited units and yields a draft, not a QA receipt, after restart",async t=>{
+  const {root,project}=await fixture(t);
+  const provider=join(root,"simulate.cjs");
+  const output=join(root,"proof");
+  const reader=join(process.cwd(),"experiments/ai-source-analysis/runner/files.mjs");
+  const {chmod}=await import("node:fs/promises");
+  await writeFile(provider,`#!/usr/bin/env node
+const fs=require("node:fs"), ref={sourceRefs:["source"]}
+process.stdin.resume()
+process.stdin.on("end",()=>{
+ if (!fs.existsSync("units/inventory.json")) {
+   require("node:child_process").execFileSync(process.execPath,[${JSON.stringify(reader)},".","read","App.jsx"])
+   const u={id:"inventory",dependsOn:[],files:["App.jsx"],sources:[{id:"source",file:"App.jsx",line:1}],
+     project:{id:"demo",name:"Demo",stack:["React"],width:390,height:844,notes:"test"},
+     routes:[{...ref,id:"r",path:"/",componentRef:"app"}]}
+   fs.writeFileSync("units/inventory.json",JSON.stringify(u))
+   fs.writeFileSync("units/page.json","{")
+   process.exit(1)
+ }
+ if(fs.existsSync("units/page.json"))process.exit(2)
+ fs.writeFileSync("units/page.json",JSON.stringify({id:"page",dependsOn:["inventory"],files:["App.jsx"],
+   components:[{...ref,id:"app",name:"App"}],
+   screens:[{...ref,id:"home",routeRef:"r",componentRef:"app",name:"Home",defaultStateRef:"start",states:["start"],status:"partial",reason:"No handler"}],
+   states:[{...ref,id:"start",screenRef:"home",name:"Home",rootRef:"btn",status:"partial",reason:"No handler"}],
+   elements:[{...ref,id:"btn",tag:"button",text:"Back"}]}))
+})
+`);
+  await chmod(provider,0o700);
+  const run=async(...args)=>JSON.parse((await exec(process.execPath,[cli,"direct","--project",project,"--output",output,...args],
+    {env:{...process.env,APP_STORYBOARD_CODEX:provider,APP_STORYBOARD_MAX_AI_CALLS:"1"}})).stdout);
+  await assert.rejects(run(),/failed or timed out/);
+  const info=await run("--status");
+  assert.deepEqual(info.recovery.continued,["inventory"]);
+  assert.deepEqual(info.recovery.pending,["r"]);
+  assert.equal(info.recovery.repair.length,1);
+  assert.equal(info.draftHit,false);
+  assert.deepEqual(info.unitProgress.map(x=>x.stage).sort(),["analyzed","failed","pending"]);
+  await writeFile(join(output,"writer.lock"),String(process.pid));
+  await assert.rejects(run(),/writer owns/);
+  await writeFile(join(output,"writer.lock"),"99999999");
+  const resumed=await run();
+  assert.equal(resumed.draftHit,true);
+  assert.equal(resumed.hit,false);
+  assert.equal(resumed.sourceReads.readLines,0);
+  assert.deepEqual(resumed.unitProgress.map(x=>x.stage),["awaiting-review","awaiting-review"]);
+  const board=JSON.parse(await readFile(resumed.board,"utf8"));
+  assert.equal(board.metadata.usage.readOperations,0);
+  assert.equal((await run()).boardHash,resumed.boardHash);
+
+  // 검증 세션에서 원본 열람 전, 예측본 복사 실패 후, 표본 변경 후의 공개를 각각 거부한다.
+  await writeFile(provider,`#!/usr/bin/env node
+const fs=require("node:fs")
+let text=""
+process.stdin.on("data",chunk=>text+=chunk)
+process.stdin.on("end",async()=>{
+ const url=text.match(/http:\\/\\/127[.]0[.]0[.]1:[0-9]+\\/[^ ]+[.]html/)[0]
+ const get=async()=>{const response=await fetch(url);await response.text();return response.status}
+ const truth={samples:[{file:"App.jsx",line:1,expected:"App"}]}
+ fs.writeFileSync("truth.json",JSON.stringify(truth))
+ const statuses=[await get()]
+ require("node:child_process").execFileSync(process.execPath,[${JSON.stringify(reader)},".","read","App.jsx"])
+ fs.writeFileSync("prediction.json","occupied")
+ statuses.push(await get(),await get())
+ fs.unlinkSync("prediction.json")
+ statuses.push(await get())
+ truth.samples[0].expected="edited"
+ fs.writeFileSync("truth.json",JSON.stringify(truth))
+ statuses.push(await get())
+ fs.writeFileSync("statuses.json",JSON.stringify(statuses))
+ fs.writeFileSync("isolation.json",JSON.stringify(process.argv.slice(2)))
+})
+`);
+  const {readdir}=await import("node:fs/promises");
+  const prior=new Set(await readdir(resumed.work));
+  await assert.rejects(run("--verify"),/Missing independent Playwright/);
+  const review=(await readdir(resumed.work)).find(name=>name.startsWith("review-")&&!prior.has(name));
+  assert.deepEqual(JSON.parse(await readFile(join(resumed.work,review,"statuses.json"),"utf8")),[403,403,403,200,403]);
+  const args=JSON.parse(await readFile(join(resumed.work,review,"isolation.json"),"utf8"));
+  const progress=JSON.parse(await readFile(join(resumed.work,review+".progress.json"),"utf8"));
+  assert.equal(progress.stage,"unverified");
+  assert.equal(progress.boardHash,resumed.boardHash);
+  assert.ok(progress.saved.includes("truth.json"));
+  assert.ok(args.includes("--ignore-user-config"));
+  assert.ok(args.some(arg=>arg.includes("--isolated")&&arg.includes("--executable-path")&&arg.includes("--allowed-origins")&&!arg.includes("cdp-endpoint")));
+  assert.equal((await run("--status")).hit,false);
+});

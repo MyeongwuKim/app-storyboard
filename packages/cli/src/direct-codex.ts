@@ -12,13 +12,26 @@ export async function runCodex(work: string, sandbox: string, role: "analysis" |
   const tools = new Set<string>();
   let navigation = false;
   const captures = new Set<string>();
+  // 사용자 설정의 공유 CDP 브라우저를 물려받지 않는다. 검증마다 별도 MCP와 임시 프로필을 쓴다.
+  const review: string[] = [];
+  if (role === "qa") {
+    if (!boardUrl || !/^http:\/\/127\.0\.0\.1:\d+\//.test(boardUrl)) throw Error("Local review URL required.");
+    const installed = process.env.APP_STORYBOARD_PLAYWRIGHT_MCP;
+    // MCP와 CLI의 Chromium 리비전이 달라도 CLI가 사용하는 실행 파일로 검증한다.
+    const { chromium } = await import("playwright");
+    const browser = [...(installed ? [] : ["--offline", "--yes", "@playwright/mcp@latest"]),
+      "--headless", "--isolated", "--browser", "chromium", "--executable-path", chromium.executablePath(), "--output-dir", sandbox,
+      "--allowed-origins", new URL(boardUrl).origin];
+    review.push("-c", "mcp_servers.playwright.command=" + JSON.stringify(installed || "npx"),
+      "-c", "mcp_servers.playwright.args=" + JSON.stringify(browser));
+  }
   const args = ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "workspace-write",
     "--cd", sandbox, "--web-search", "disabled", "--no-read-memories",
     "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
     "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
     "-c", "sandbox_workspace_write.network_access=false",
     ...(process.env.STORYBOARD_MODEL ? ["--model", process.env.STORYBOARD_MODEL] : []),
-    ...(role === "analysis" ? ["--ignore-user-config"] : []), "-"];
+    "--ignore-user-config", ...review, "-"];
   reserveAiCall();
   const stage = role === "analysis" ? "source" : "review";
   countAnalysis("call", [], Buffer.byteLength(prompt), stage);
@@ -34,6 +47,8 @@ export async function runCodex(work: string, sandbox: string, role: "analysis" |
     if (event.type === "turn.completed" && event.usage) {
       usage = Object.fromEntries(["input_tokens","cached_input_tokens","output_tokens"]
         .filter(k => Number.isSafeInteger(event.usage[k])).map(k => [k, event.usage[k]]));
+      if (usage.input_tokens !== undefined && usage.cached_input_tokens !== undefined && usage.input_tokens >= usage.cached_input_tokens)
+        usage.uncached_input_tokens = usage.input_tokens - usage.cached_input_tokens;
       if (usage.input_tokens !== undefined && usage.output_tokens !== undefined)
         recordUsage(stage, { inputTokens: usage.input_tokens, cachedInputTokens: usage.cached_input_tokens ?? 0, outputTokens: usage.output_tokens });
     }

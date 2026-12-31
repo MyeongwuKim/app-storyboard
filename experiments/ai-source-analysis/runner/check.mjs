@@ -36,11 +36,43 @@ function shape(rule, value) {
 export function checkUnit(value) {
   shape(unit, value)
 }
+// 스타일 수집기가 같은 파일을 처음 한 번만 적용하는 순서를 따른다.
+// 유효한 기존 단위의 지문은 유지하고 고유 참조가 한도를 넘으면 그대로 거부한다.
+export function prepareUnit(value) {
+  const max = schema.$defs.Visual.properties.sheets.maxItems
+  if (Array.isArray(value?.elements)) for (const el of value.elements) {
+    const refs = el?.visual?.sheets
+    if (Array.isArray(refs) && refs.length > max && refs.every(id => typeof id === 'string'))
+      el.visual.sheets = [...new Set(refs)]
+  }
+  checkUnit(value)
+}
 const demand = (ok, msg) => {
   if (!ok) throw Error(msg)
 }
 export function validate(board, partial = false) {
+  return checkLayout(board, partial, true)
+}
+function checkLayout(board, partial, variants) {
   shape(partial ? draft : final, board)
+  const projections = new Map()
+  const devices = board.project.devices
+  if (variants) {
+    if (devices) demand(devices.supported.includes(devices.default), 'Unsupported default device')
+    for (const { file } of devices?.references || []) {
+      // README만 문서 예외로 허용하고 디렉터리에는 일반 소스와 같은 제한을 적용한다.
+      const source = file.replace(/(^|\/)README\.md$/, '$1package.json')
+      demand(!/[:\x00-\x1f]/.test(file) && allowedName(source), 'Unsafe device reference')
+    }
+    // 비활성 분기도 동일한 CSS 안전성·참조·순환·슬롯 검사를 거친다.
+    for (const key of ['mobile', 'desktop']) {
+      if (!board.elements.some(e => e.variants?.[key])) continue
+      projections.set(key, checkLayout({...board, elements:board.elements.map(e => {
+        const {classes, ...layout} = e.variants?.[key] || {}
+        return {...e, ...layout}
+      })}, partial, false))
+    }
+  }
   checkPresentation(board)
   const owners = new Map([[board.project.id, 'project']])
   const byId = new Map()
@@ -236,13 +268,20 @@ export function validate(board, partial = false) {
       for (const [, field] of text.matchAll(/{{([^{}]+)}}/g))
         demand(row && Object.hasOwn(row, field), 'Unbound field ' + field + ' ' + t.id)
     for (const id of [t.from].flat()) {
-      demand(visible.get(id).has(el), 'Detached ' + t.id + ' from ' + id)
-      if (binding) demand(scopes.has([id, el, binding.sampleRef].join('/')), 'Wrong row trigger ' + t.id)
+      // 전환은 지원 기기 중 하나 이상에서 조작 가능해야 한다. 별도 분기가 없는 기기는 기본 트리를 사용한다.
+      if (variants) {
+        const attached = devices
+          ? devices.supported.some(key => (projections.get(key) ?? visible).get(id).has(el))
+          : visible.get(id).has(el)
+        demand(attached, 'Detached ' + t.id + ' from ' + id)
+      }
+      if (binding && visible.get(id).has(el))
+        demand(scopes.has([id, el, binding.sampleRef].join('/')), 'Wrong row trigger ' + t.id)
     }
   }
-  if (!partial && board.schemaVersion === '1.1')
+  if (variants && !partial && board.schemaVersion === '1.1')
     demand(isDeepStrictEqual(board.metadata.progress, progress(board)), 'Inconsistent page progress')
-  return board
+  return variants ? board : visible
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   for (const f of process.argv.slice(2)) {

@@ -14,15 +14,15 @@ const tools = [
     name: "source",
     description: "Inspect approved project source. args: list [path-fragment], search literal [path-fragment], read file[:start-end] ...",
     inputSchema: { type: "object", additionalProperties: false, required: ["op", "args"], properties: {
-      op: { type: "string", enum: ["list", "search", "read"] },
+      op: { type: "string", enum: ["list", "search", "read", "read-new"] },
       args: { type: "array", items: { type: "string" }, maxItems: 32 }
     } }
   },
   {
     name: "units",
-    description: "Manage draft units. list, check current citations, read by id, write a complete unit object, or remove an obsolete id.",
+    description: "Manage draft units. list, check current citations, read by id, repair to read a quarantined draft by id, write a complete unit object, or remove an obsolete id.",
     inputSchema: { type: "object", additionalProperties: false, required: ["op"], properties: {
-      op: { type: "string", enum: ["list", "read", "write", "remove", "check"] },
+      op: { type: "string", enum: ["list", "read", "repair", "write", "remove", "check", "map"] },
       id: { type: "string", pattern: idPattern.source }, unit: { type: "object" }
     } }
   }
@@ -52,11 +52,11 @@ async function serve(work: string, runner: string, deadline: number) {
   const reader = join(runner, "files.mjs");
   const { writeArtifact } = await import(pathToFileURL(reader).href);
   const { checkDraft } = await import(pathToFileURL(join(runner,"session.mjs")).href);
-  const { checkUnit } = await import(pathToFileURL(join(runner, "check.mjs")).href);
+  const { saveUnit } = await import(pathToFileURL(join(runner, "orchestrate.mjs")).href);
   function call(name: string, input: Record<string, unknown>) {
     if (Date.now() >= deadline) throw Error();
     const { op, args, unit } = input;
-    if (name === "source" && (op === "list" || op === "read" || op === "search") &&
+    if (name === "source" && (op === "list" || op === "read" || op === "read-new" || op === "search") &&
         Array.isArray(args) && args.length <= 32 && args.every(a => typeof a === "string" && a.length <= 2048) &&
         (op === "list" ? args.length <= 1 : op === "search" ? !!args[0] && args.length <= 2 : args.length > 0)) {
       return execFileSync(process.execPath, [reader, work, op, ...args], {
@@ -65,6 +65,10 @@ async function serve(work: string, runner: string, deadline: number) {
       });
     }
     if (name !== "units") throw Error();
+    if (op === "map" && unit && typeof unit === "object" && JSON.stringify(unit).length <= limit) {
+      writeArtifact(join(work,"map.json"),JSON.stringify(unit));
+      return "ok";
+    }
     if (op === "check") {
       try { return JSON.stringify(checkDraft(work)); }
       catch (error) {
@@ -75,14 +79,15 @@ async function serve(work: string, runner: string, deadline: number) {
     if (op === "list") return readdirSync(dir).filter(f => f.endsWith(".json")).join("\n");
     const id = op === "write" ? (unit as { id?: unknown })?.id : input.id;
     if (typeof id !== "string" || !idPattern.test(id)) throw Error();
-    const file = join(dir, id + ".json");
+    const folder = op === "repair" ? join(work,"repair") : dir;
+    if (op === "repair" && !lstatSync(folder).isDirectory()) throw Error();
+    const file = join(folder, id + ".json");
     const info = lstatSync(file, { throwIfNoEntry: false });
     if (info && (!info.isFile() || info.nlink !== 1 || info.size > limit)) throw Error();
-    if (op === "read") return readFileSync(file, "utf8");
+    if (op === "read" || op === "repair") return readFileSync(file, "utf8");
     if (op === "remove") unlinkSync(file);
     else if (op === "write") {
-      checkUnit(unit);
-      writeArtifact(file, JSON.stringify(unit));
+      saveUnit(work,unit);
     } else throw Error();
     return "ok";
   }
@@ -117,7 +122,7 @@ export async function runClaude(store: string, sandbox: string, prompt: string, 
   if (deadline - started < 1000) throw Error("Direct analysis time budget exhausted.");
   const contracts = ["ANALYSIS", "VISUALIZATION", "OUTPUT", "VALIDATION"].map(name =>
     readFileSync(join(dirname(runner), "prompts", name + ".md"), "utf8"));
-  const request = [prompt, ...contracts,
+  const request = [prompt, "Use units(op=map,unit=...) to save map.json.", ...contracts,
     "WORK is already initialized. The four documents above are provided in full. Use only storyboard MCP.",
     "Replace all node/files.mjs commands by source(op,args) and all WORK/units operations by units.",
     "Do not run validation, inspect QA answers, or certify completion. Finish with a brief draft status."

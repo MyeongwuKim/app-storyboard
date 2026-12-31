@@ -1212,3 +1212,87 @@ React의 지연 로딩 중에도 내비게이션과 `role="status"` 안내가 �
 
 - `experiments/ai-source-analysis/renderer/questions.js`
 - `tests/direct-questions.test.mjs`
+
+## 중단한 직접 분석을 복구하면 이전 열람량이 다시 집계됨
+
+### 문제
+
+유효한 단위를 남긴 채 분석을 종료하고 나머지만 작성했다. 두 번째 실행에서 소스를 읽지 않았는데 저장 보드에는 1회로 표시됐다.
+
+### 원인
+
+인용은 이전에 읽은 원본도 확인해야 한다. 복구한 열람 기록에서 이번 실행의 시작점을 CLI만 구분했고 저장 보드는 이전 기록까지 합산했다.
+
+### 해결
+
+새 작업 공간에 복원한 로그의 길이를 기록한다. 인용 확인에는 전체 로그와 파일 해시를 사용하고, 이번 실행의 열람 통계에만 공통 경계를 적용한다.
+
+### 개선 결과
+
+모의 제공자가 종료되기 전 작성한 정상 단위는 유지하고 손상된 JSON만 다시 작성했다. CLI와 저장 보드의 신규 열람은 모두 0회다. 독립 검증 전까지 초안으로 남는다.
+
+### 검증
+
+`node --test tests/direct-cli.test.mjs`에서 중단, 잠금 회수, 복구, 재조회 순으로 대조했다.
+
+### 관련 코드
+
+- `packages/cli/src/direct-command.ts`
+- `experiments/ai-source-analysis/runner/files.mjs`
+- `experiments/ai-source-analysis/runner/session.mjs`
+
+## 분석 도중 저장이 끊기면 정상 초안도 조립에서 빠지는 문제
+
+### 문제
+
+기존 Closet 실행에서 분석 단위 하나가 JSON 배열 중간에서 끝났다. 다른 22개 단위가 참조 검토 대상으로 남아 HTML이 생성되지 않았다.
+
+### 원인
+
+작성 중 파일에 직접 덮어쓰면 주기적인 사본 사이에 저장한 정상 내용이 사라질 수 있다. 재실행은 문법이 깨진 파일을 제외하기 때문에 다시 중단하면 복구에 필요한 출처 ID까지 찾기 어려웠다.
+
+### 해결
+
+표준 입력으로 받은 단위를 검사한 뒤 직전 정상본과 새 파일을 각각 원자적으로 교체한다. 읽을 수 없는 파일은 최근 사본부터 지문과 인용을 다시 검사한다. 사본이 없으면 입력이 동일할 때만 손상된 텍스트를 조립 폴더 밖에 보존한다.
+
+### 개선 결과
+
+실제 Codex 실행을 60초에 중단한 뒤 한 번 재개해 23개 단위를 조립했다. 정상 초안 22개와 손상 조각 1개가 유지됐고, 기존 원본 프로젝트에는 쓰지 않았다. 이 실험은 기존 단위에서의 복구이며 신규 분석의 시간 초과를 예방했다는 뜻은 아니다.
+
+### 검증
+
+`node --test experiments/ai-source-analysis/runner/orchestrate.test.mjs tests/direct-cli.test.mjs`에서 연속 중단, 정상본 선택, 추가·변경된 원본, 손상된 파일과 검증 표본의 변경을 검사한다.
+
+### 관련 코드
+
+- `experiments/ai-source-analysis/runner/orchestrate.mjs`
+- `experiments/ai-source-analysis/runner/session.mjs`
+- `packages/cli/src/direct-command.ts`
+
+## 모바일 탭바 선언은 남았지만 데스크톱 레일만 표시되는 문제
+
+### 문제
+
+모바일 크기로 창을 줄여도 데스크톱 여백이 남고 하단 탭바가 보이지 않았다. 의류 카드 아래가 잘리고 도구 모음 높이가 두 배가 됐다.
+
+### 원인
+
+분석 결과가 단일 프레임과 한쪽 레이아웃의 자식만 보존했다. 컴포넌트 선언은 렌더링 인스턴스를 보장하지 않는다. 조상 클래스가 빠져 복합 선택자가 적용되지 않았고, 실행 시 측정하는 1px 격자 행이 재구성에서 3px 높이에 그쳤다.
+
+### 해결
+
+초기 분석에서 기기별 자식과 스타일 근거를 저장하고 선택 기기를 기준으로 스타일과 인스턴스 인덱스를 갱신했다. 누락된 시각 단위는 원본에서만 보완하고 명시된 격자에 한해 ResizeObserver로 실제 높이를 반영했다.
+
+### 개선 결과
+
+같은 PC 창에서 모바일 하단 바와 데스크톱 헤더를 전환할 수 있다. 옷장 도구 모음이 원본 44px로 돌아왔다. 기존 저장본에 없는 자식은 기기 전환만으로 복원되지 않는다.
+
+### 검증
+
+네 버전에서 동일 입력을 교차 렌더링하고 두 창 크기에서 필터 상태 유지와 컴포넌트 양방향 선택을 확인했다. 표본과 제한은 PHASE3_STABILIZATION.md에 기록했다.
+
+### 관련 코드
+
+- experiments/ai-source-analysis/runner/devices.mjs
+- experiments/ai-source-analysis/runner/visual.mjs
+- experiments/ai-source-analysis/renderer/viewer.js

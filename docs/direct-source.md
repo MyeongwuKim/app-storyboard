@@ -4,14 +4,16 @@
 
 ## 처음 실행하기
 
-Node.js 22.12 이상과 인증된 Codex CLI가 필요하다. 독립 검증에는 Codex의 로컬 설정에 `playwright`라는 이름으로 등록한 Playwright MCP와 격리된 테스트 브라우저가 필요하다. 이 작업에서는 Node 24.22.3, Codex CLI 0.180.0으로 확인했다. QA 세션은 사용자의 Codex 설정을 읽으므로 신뢰할 수 있는 Playwright MCP만 연결한 전용 프로필을 권한다.
+Node.js 22.12 이상과 인증된 Codex CLI가 필요하다. 독립 검증은 사용자 설정의 공유 CDP 주소를 사용하지 않는다. CLI가 선택한 Chromium으로 매번 격리된 Playwright MCP를 시작한다. 설치된 신뢰할 수 있는 `playwright-mcp` 실행 파일의 절대 경로를 `APP_STORYBOARD_PLAYWRIGHT_MCP`에 지정할 수 있다. 미지정 시 `npx --offline --yes @playwright/mcp@latest`를 사용하므로 로컬 캐시가 필요하다. Node 24.22.3과 Playwright MCP 0.0.88에서 확인했다.
 
 ```sh
 npm ci
 npm run build
 codex login
 codex login status
-codex mcp list
+npx playwright install chromium
+# 신뢰할 수 있는 Playwright MCP가 PATH에 설치된 경우
+export APP_STORYBOARD_PLAYWRIGHT_MCP="$(command -v playwright-mcp)"
 node packages/cli/bin/app-storyboard.js direct --project /path/to/react-project
 ```
 
@@ -71,6 +73,11 @@ app-storyboard direct --project /path/to/react-project --verify
 ```
 
 - 같은 경로와 모델의 저장소는 기본적으로 `~/.app-storyboard/direct/<키>`에 있다. 다른 위치가 필요하면 원본 폴더 밖의 비어 있는 사용자 전용 디렉터리를 `--output`으로 지정하고 후속 명령에도 같은 값을 사용한다. POSIX에서는 최상위 폴더 권한을 0700으로 설정한다.
+- 도중에 종료되면 같은 프로젝트와 저장 경로에 `--status`를 먼저 실행한다. `recovery.continued`는 재사용할 단위, `repair`는 제외한 단위와 이유, `pending`은 유효한 라우트 중 아직 화면이 없는 ID다. 라우터 자체가 빠진 경우 빈 배열도 완성을 의미하지 않는다. 분석 계약이나 기준 보드가 달라지면 이전 시도를 그대로 합치지 않는다.
+- `unitProgress`는 저장된 단위의 상태를 `analyzed`, `awaiting-review`, `verified`, `stale`, `failed`로 구분한다. 작성 중 검사가 끝나지 않은 파일은 `analyzing`, 발견했지만 아직 연결되지 않은 경로는 `pending`이다. `repair`의 `draft: true`는 원본을 확인했지만 다른 단위의 참조에 문제가 있어 다음 실행에서 수정용으로만 제공하는 파일이다. 검증 결과는 페이지별 `issues`와 `hit`로 확인한다.
+- 같은 기본 명령을 다시 실행하면 새 세션에서 복구한다. 자동 추가 호출은 없다. 재실행마다 시간과 호출 예산을 다시 사용한다. `usage.ndjson`의 세션별 토큰이 없으면 미측정이다. `sourceReads`는 이번 실행에서 원본에 접근한 양이며 모델 입력 토큰과 다르다.
+- 개발 도구의 **서비스 구조와 여정**에서 기능 그룹, 이동 단계, 조건과 소스 근거를 확인한다. 분석자가 남긴 목적은 AI 해석이다. 지도 정보가 없는 이전 보드는 기존 계층과 이동 관계를 사용한다. 실제 앱 실행을 보장하지 않는다.
+- 독립 QA는 별도 작업 폴더에 `truth.json`의 `samples` 배열로 원본 파일(`file`), 1부터 시작하는 줄(`line`), 기대 결과(`expected`)를 기록한다. 원본 열람 기록과 대조를 통과해야 처음으로 HTML과 예측본이 공개된다. 이 검사는 표본 내용의 의미가 맞는지까지 판단하지 않는다.
 - `--status`는 AI를 부르지 않는다. `work`는 현재 보드의 작업 폴더다. `pages`는 경로별 단계와 문제, `stale`은 재분석 대상, `reuse`는 재사용 단위다. 소스 근거, 단위 의존성, 파일 목록, 모델 키와 1.1 계약으로 변경을 감지한다. 추적되지 않은 의존성은 감지하지 못할 수 있다.
 - `draftHit`와 `htmlCurrent`가 참이면 그 입력에 맞게 조립한 HTML을 열 수 있다. `hit`는 모든 페이지의 독립 검증과 증거 확인까지 통과했을 때만 참이다. 검증에 실패해도 생성한 보드는 남는다. `incomplete`, `pages[].issues`와 검토 폴더의 `assessment.json`을 확인한다. 생성 명령의 종료 코드 0만으로 검증 완료를 판정하지 않는다.
 - `--export`는 새 HTML 하나를 원본 및 캐시 밖에 저장한다. 기존 파일을 덮어쓰지 않는다. 변경된 소스의 오래된 결과는 내보낼 수 없다. 내보낸 HTML은 네트워크 없이 볼 수 있고 소스 경로와 예시 데이터를 포함한다.
@@ -83,6 +90,10 @@ app-storyboard direct --project /path/to/react-project --verify
 `--prepare`는 세션을 초기화하고 `work`, `runner`, `instructions`를 알려 준다. 직접 분석이나 유료 호출은 시작하지 않는다. 인증된 Codex에 아래 작업을 요청한다.
 
 > 출력된 네 지침을 읽고 runner의 files.mjs로만 원본을 탐색해 주세요. 프로젝트의 코드나 명령을 실행하지 말고 각 페이지와 공통 구성의 근거를 work/units에 기록해 주세요. check.mjs로 단위를 확인하고 변경한 단위를 session.mjs stage로 저장하세요. 미확인 항목을 표시하고 기존 정답표나 분석 엔진을 참조하지 마세요.
+
+작성 중 단위 하나를 저장할 때는 `node /path/to/runner/session.mjs save /path/to/work < candidate.json`을 사용한다. JSON과 단위 스키마를 검사하고 직전 정상본을 `previous/`에 보관한 뒤 임시 파일을 원자적으로 교체한다. 단위 간 연결과 인용은 조립 전에 따로 검사한다. 제공자가 이 명령을 거치지 않고 직접 쓰는 작업은 강제 보호할 수 없다. 손상된 조각은 입력 지문이 일치할 때만 `fragments/`로 옮기며 조립하지 않는다.
+
+독립 검증이 중단되면 보드 폴더의 `review-*.progress.json`에서 단계와 남은 증거 목록을 확인한다. 미검증은 검증 실패와 실행 불가를 모두 포함한다. 실제 결함과 관측하지 못한 항목은 해당 검토 폴더의 `assessment.json`에서 구분한다. 검증만 필요한 경우 `direct --project /path/to/react-project --verify`를 사용한다.
 
 작성 중에는 `node /path/to/runner/session.mjs check /path/to/work`로 단위 간 참조와 인용한 줄의 실제 열람 기록을 확인한다. 이 명령은 HTML을 만들거나 검증 완료로 저장하지 않는다. 누락이 있으면 해당 원본을 대조하고 잘못된 인용이나 설명을 수정한다. 중단된 작업은 기존 정상 보드를 덮어쓰지 말고 본인의 비공개 세션 사본에서 확인한다. 사본을 조립할 때는 `--output /path/to/private-work`로 해당 위치를 지정한다.
 

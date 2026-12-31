@@ -1,13 +1,16 @@
+export {snapshotUnits} from './orchestrate.mjs'
+import {serviceMap,resumePlan,saveUnit} from './orchestrate.mjs'
 // 분석 단위는 분석자가 정한다. 저장된 입력과 의존성 지문으로만 재사용 여부를 판단한다.
+import { detectDevices } from './devices.mjs'
 import { prepareVisuals } from './visual.mjs'
 import { progress, orphans } from './quality.mjs'
 import { render } from '../renderer/render.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
-import { hash, json, write, writeArtifact, resolveFile, list } from './files.mjs'
+import { boundary, readStats, hash, json, write, writeArtifact, resolveFile, list } from './files.mjs'
 import { indexProject, planChanges } from './impact.mjs'
-import { groups, checkUnit, validate } from './check.mjs'
+import { groups, prepareUnit, validate } from './check.mjs'
 
 const contract = hash(
   JSON.stringify(
@@ -47,8 +50,9 @@ function collect(work) {
   const oldBoard = path.join(work, 'storyboard.json')
   const prior = cache && fs.existsSync(oldBoard) && hash(fs.readFileSync(oldBoard)) === cache.hash
     ? (cache.inputContract || json(oldBoard).metadata?.contractHash) : null
-  const inputContract = contract === 'da287fea2191a999fd2f80a0fee2dd69a77d8ba0112472b9a8f747cfc91a22d4' &&
-    ['7ace5fded1e8e7b21f4bc241a2c1fcf6a1af9f468b6abc5b3aee0df62598c4ee',
+  const inputContract = contract === 'f17885dbff732379fdbf9bbde4a127249b81d57e7f08866ae5725697c2777dc4' &&
+    ['da287fea2191a999fd2f80a0fee2dd69a77d8ba0112472b9a8f747cfc91a22d4',
+     '7ace5fded1e8e7b21f4bc241a2c1fcf6a1af9f468b6abc5b3aee0df62598c4ee',
       '3af208ee531fa1dd8c8ceb74b5849159aee6f26170bd01b9949ffdf9b3e414f6'].includes(prior) ? prior : contract
   const scoped = !cache || !!cache.scoped
   const projectIndex = indexProject(session.root, cache?.index)
@@ -62,7 +66,7 @@ function collect(work) {
     .filter((n) => n.endsWith('.json'))
     .sort()) {
     const u = json(path.join(dir, f))
-    checkUnit(u)
+    prepareUnit(u)
     if (f !== u.id + '.json') throw Error('Wrong unit filename ' + f)
     ids.set(u.id, u)
     if (u.project) {
@@ -74,6 +78,8 @@ function collect(work) {
   }
   // 프로그램이 만든 스타일과 바이너리가 원본 분석 단위의 지문을 바꾸지 않도록 조립 전에 기록한다.
   const declarations = new Map([...ids].map(([id, u]) => [id, digest(u)]))
+  if (board.project && !board.project.devices)
+    board.project = {...board.project, devices:detectDevices(session.root,board)}
   prepareVisuals(session.root, board)
   const visualFiles = new Set(
     (board.design?.resources || []).flatMap((r) =>
@@ -82,7 +88,7 @@ function collect(work) {
         : [],
     ),
   )
-  const designKey = digest([board.design, board.elements.filter((e) => e.visual).map((e) => e.computed)])
+  const designKey = digest([board.project?.devices, board.design, board.elements.filter((e) => e.visual).map((e) => [e.computed,e.variants])])
   function fileKey(f) {
     if (!inputs.has(f)) {
       try {
@@ -102,6 +108,11 @@ function collect(work) {
     if (!u || pending.has(id)) throw Error('Missing or cyclic unit ' + id)
     pending.add(id)
     const files = new Set([...u.files, ...(u.sources || []).map((s) => s.file)])
+    // AI가 지정한 기기 근거는 기존 단위와 동일하게 접근 범위와 줄 번호·내용 지문을 검사한다.
+    for (const {file,line} of u.project?.devices?.references || []) {
+      if (!fileKey(file).hash || line > fileKey(file).lines) throw Error('Invalid device evidence ' + file)
+      files.add(file)
+    }
     for (const g of groups)
       for (const row of u[g] || [])
         for (const r of row.sourceRefs || []) {
@@ -228,6 +239,7 @@ function collect(work) {
     saved,
     designKey,
     report: {
+      sourceReads: readStats(work),
       needsIndex: draftHit && !cache.index,
       inputKey: digest(projectIndex.files),
       plan: { ...impact, affected: stale, reuse, branch: projectIndex.branch, commit: projectIndex.commit,
@@ -247,6 +259,9 @@ function collect(work) {
       pages,
     },
   }
+}
+export function resume(store,work,normalize,target) {
+  return resumePlan(store,work,indexProject(json(path.join(work,'session.json')).root),contract,normalize,target)
 }
 export const inspect = (work) => collect(work).report
 export function stage(work, id) {
@@ -290,7 +305,7 @@ function usage(work, session, inputs, sources) {
     }
   }
   if (gaps.length) throw Error('Unread citation ' + gaps.slice(0,12).join(', '))
-  const current = calls.slice(session.previousReads ?? 0).filter((c) => c.op !== 'design-refresh')
+  const current = calls.slice(boundary(work,session.previousReads ?? 0)).filter((c) => c.op !== 'design-refresh')
   const recent = current.flatMap((r) => r.visited)
   return {
     sessions: session.sessions ?? 1,
@@ -305,10 +320,26 @@ function usage(work, session, inputs, sources) {
     failures: session.failures ?? 0,
   }
 }
+// 예측을 공개하기 전에 각 표본에 실제로 읽은 원본 행이 있는지 별도 세션에서 확인한다.
+export function verifySample(work,root) {
+  if(typeof root!=='string'||root!==json(path.join(work,'session.json')).root)throw Error('Unexpected QA root')
+  const samples=json(path.join(work,'truth.json'))?.samples
+  if(!Array.isArray(samples)||!samples.length)throw Error('Expected independent samples')
+  const visits=log(work).filter(c=>['read','read-new','search'].includes(c.op)).flatMap(c=>c.visited)
+  for(const item of samples){
+    if(typeof item?.expected!=='string'||!item.expected.trim()||!Number.isSafeInteger(item.line)||item.line<1)
+      throw Error('Malformed independent sample')
+    const digest=hash(fs.readFileSync(resolveFile(root,item.file)))
+    if(!visits.some(v=>v.file===item.file && v.hash===digest && v.lines.includes(item.line)))
+      throw Error('Missing independent source read')
+  }
+}
+
 // 모델이 종료되기 전에 원문 대조가 빠진 단위만 찾는다. 판정 기준은 실제 조립과 공유한다.
 export function checkDraft(work) {
   const {board,inputs,session} = collect(work)
   validate(board,true)
+  serviceMap(work,board)
   usage(work,session,inputs,board.sources)
   return {checked:board.sources.length}
 }
@@ -361,7 +392,7 @@ export function finish(work, previousPlan) {
   const result = validate({ schemaVersion: '1.1', metadata, ...board })
   // 계획은 뷰어용 부가 정보다. 기존 1.1 분석 데이터와 독립 검증 기준을 변경하지 않는다.
   const plan = previousPlan || report.plan
-  const explorer = { plan: { ...plan, updated: metadata.finished,
+  const explorer = { map:serviceMap(work,result), plan: { ...plan, updated: metadata.finished,
     commit: projectIndex.commit, branch: projectIndex.branch,
     affected: units.filter(u => !plan.reuse.includes(u.id)).map(u => u.id) } }
   const markup = render(result, explorer)
@@ -473,6 +504,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     )
   } else if (op === 'accept') accept(work, json(args[0]))
   else if (op === 'init') init(work, ...args)
+  else if (op === 'save') saveUnit(work, JSON.parse(fs.readFileSync(0,'utf8')))
   else if (op === 'stage') for (const id of args) stage(work, id)
   else if (op === 'check') console.log(JSON.stringify(checkDraft(work)))
   else if (op === 'status') console.log(JSON.stringify(inspect(work), null, 2))

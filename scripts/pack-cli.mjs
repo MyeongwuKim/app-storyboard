@@ -18,8 +18,8 @@ async function copyDirectRuntime() {
   const source = join(workspace, "experiments/ai-source-analysis");
   const target = join(stage, "dist/direct");
   const files = [
-    "runner/files.mjs", "runner/impact.mjs", "runner/safe.mjs", "runner/session.mjs", "runner/quality.mjs", "runner/check.mjs",
-    "runner/visual.mjs", "runner/design-sources.mjs", "runner/vectors.mjs", "runner/sheets.mjs",
+    "runner/orchestrate.mjs", "runner/files.mjs", "runner/impact.mjs", "runner/safe.mjs", "runner/session.mjs", "runner/quality.mjs", "runner/check.mjs",
+    "runner/visual.mjs", "runner/devices.mjs", "runner/design-sources.mjs", "runner/vectors.mjs", "runner/sheets.mjs",
     "renderer/data-flow.js", "renderer/data-flow.css", "renderer/simulator.js", "renderer/simulator.css", "renderer/compare.mjs", "renderer/delta.mjs", "renderer/compare.css", "renderer/compare.js", "renderer/frame.js",
     "renderer/questions.js", "renderer/assistant.js", "renderer/assistant.css", "renderer/workbench.js", "renderer/workbench.css", "renderer/viewer.js", "renderer/render.mjs", "renderer/board.css",
     "renderer/explorer.js", "renderer/explorer.css", "renderer/layers.js", "renderer/layers.css",

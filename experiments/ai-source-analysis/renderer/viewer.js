@@ -3,7 +3,16 @@
 const $ = (id) => document.getElementById(id)
 const bytes = Uint8Array.from(atob($('input').content.textContent), (s) => s.charCodeAt(0))
 const data = JSON.parse(new TextDecoder().decode(bytes))
-const project = data.project
+// 뷰어 창의 너비와 재구성 대상의 기기 크기는 독립적이다. 원본 데이터는 변경하지 않는다.
+const project = {...data.project}
+const devices = project.devices
+const deviceNames = {mobile:'모바일',desktop:'데스크톱'}
+const deviceMenu = $('device')
+function setDevice(key) {
+  Object.assign(project, devices.viewports[key])
+  for (const e of data.elements)
+    if (e.variants) index.set(e.id, {...e, ...e.variants[key]})
+}
 const index = new Map(
   Object.values(data)
     .filter(Array.isArray)
@@ -11,6 +20,28 @@ const index = new Map(
     .map((x) => [x.id, x]),
 )
 const get = (id) => index.get(id)
+if (devices && deviceMenu) {
+  for (const key of Object.keys(deviceNames)) {
+    const size = devices.viewports[key]
+    const label = deviceNames[key] + (devices.supported.includes(key) && devices.confidence !== 'low' ? '' : ' · 미확인')
+    deviceMenu.add(new Option(label,key))
+    deviceMenu.lastChild.title = size.width + ' × ' + size.height
+  }
+  deviceMenu.hidden = false
+  deviceMenu.value = devices.default
+  deviceMenu.title = devices.evidence.join('\n')
+  setDevice(devices.default)
+  deviceMenu.onchange = () => {
+    setDevice(deviceMenu.value)
+    for (const card of cardMap.values()) card.remove()
+    cardMap.clear()
+    closePanel()
+    select(page, current, true)
+    if (mode === 'structure') fit()
+    if (!devices.supported.includes(deviceMenu.value) || devices.confidence === 'low')
+      notify('이 화면 폭에서 원본 레이아웃은 미확인입니다.')
+  }
+}
 const statuses = {
   sample: '예시 데이터',
   reconstructed: 'HTML 재구성',
@@ -152,6 +183,14 @@ function references(parent, refs) {
 function info() {
   panel('분석 정보')
   add(facts, 'h4', project.name + ' · ' + project.width + ' × ' + project.height)
+  if (devices) {
+    const types = {hybrid:'하이브리드',responsive:'반응형','mobile-web':'모바일 웹','desktop-web':'데스크톱 웹',unknown:'유형 미확인'}
+    add(facts,'p',types[devices.type]+' · 기본 '+deviceNames[devices.default]+' · 확신도 '+({low:'낮음',medium:'중간',high:'높음'})[devices.confidence])
+    if (devices.environment) add(facts,'p',devices.environment)
+    for (const why of [...devices.evidence,...(devices.differences || [])]) add(facts,'p',why)
+    for (const ref of devices.references || []) add(facts,'code',ref.file+' · '+ref.line)
+    for (const issue of devices.unknowns || []) add(facts,'p','미확인 · '+issue)
+  }
   showCoverage()
   const notes = add(facts, 'details')
   add(notes, 'summary', '분석 당시 메모 · 리소스 갱신 전 기록 포함')
@@ -545,6 +584,26 @@ function preserveHeadingSpace(el) {
     break
   }
 }
+// 원본에서 실측 기반 최단 열 배치가 확인된 경우에만, 줌 배율과 무관한 CSS 픽셀로 행을 잡는다.
+function measureColumns(grid) {
+  const cards = [...grid.children]
+  const observer = new ResizeObserver(() => {
+    const css = getComputedStyle(grid)
+    if (!grid.isConnected || css.display !== 'grid' || css.gridAutoRows !== '1px') return
+    const columns = css.gridTemplateColumns.split(' ').length
+    const heights = Array(columns).fill(0)
+    const gap = parseFloat(css.columnGap) || 0
+    const spans = cards.map(card => Math.max(1, Math.ceil(card.offsetHeight + gap)))
+    cards.forEach((card, i) => {
+      const col = heights.indexOf(Math.min(...heights))
+      card.style.gridColumnStart = String(col + 1)
+      card.style.gridRow = (heights[col] + 1) + ' / span ' + spans[i]
+      heights[col] += spans[i]
+    })
+    schedule()
+  })
+  for (const card of cards) observer.observe(card)
+}
 // 슬롯 안에서 호출 위치의 데이터만 전달한다. 문자열은 텍스트 노드와 허용된 속성에만 쓴다.
 function mount(parent, id, state, slot, row = {}) {
   const e = get(id)
@@ -572,7 +631,10 @@ function mount(parent, id, state, slot, row = {}) {
     if (vector && el.style.height && !el.style.width) el.removeAttribute('width')
     if (e.computed?.fontRefs?.length && !e.fontRef) bindFaces(el, e.computed.fontRefs)
     for (const [k, v] of Object.entries(e.attrs || {})) el.setAttribute(k, bind(v))
-    if (!vector && e.tag === 'img' && e.assetRef) el.src = get(e.assetRef).data
+    if (!vector && e.tag === 'img') {
+      if (e.assetRef) el.src = get(e.assetRef).data
+      else el.title = ['이미지 미확인', el.title, el.alt].filter(Boolean).join(' · ')
+    }
     if (inactive(e) && ['button','input','select','textarea'].includes(e.tag)) el.disabled = true
     if (e.tag === 'button') el.type = 'button'
     if (['input', 'textarea'].includes(e.tag)) {
@@ -589,6 +651,19 @@ function mount(parent, id, state, slot, row = {}) {
     decorate(el, e.computed?.before, true)
     for (const c of e.children || []) mount(el, c, state, slot, values)
     decorate(el, e.computed?.after, false)
+    if (e.visual?.masonry) measureColumns(el)
+    // 외부 아이콘 폰트가 없는 빈 버튼은 저장된 동작명만 표시한다. 실제 도형이나 자산을 만들지 않는다.
+    if (e.tag === 'button' && e.actionRefs?.length === 1 && /^\s*\d*\s*$/.test(el.textContent) &&
+        !e.backgroundRef && !el.querySelector('img, svg')) {
+      const glyph = el.querySelector(':scope > i:empty')
+      const icon = glyph && get(glyph.dataset.key)
+      const label = el.getAttribute('aria-label') || e.attrs?.title || get(e.actionRefs[0]).label
+      if (icon?.visual?.classes && !icon.backgroundRef && !glyph.style.backgroundImage && label) {
+        glyph.dataset.missingLabel = label
+        glyph.title = '아이콘 미확인 · ' + label
+        if (!el.hasAttribute('aria-label')) el.setAttribute('aria-label', label)
+      }
+    }
   }
 }
 function renderScreen(parent, s, state) {
@@ -596,6 +671,10 @@ function renderScreen(parent, s, state) {
   if (data.design) root.style.contain = 'layout paint style'
   root.style.width = project.width + 'px'
   root.style.height = project.height + 'px'
+  if (devices && state.availableOn && !state.availableOn.includes(deviceMenu.value)) {
+    add(root, 'p', deviceNames[deviceMenu.value] + '에서 지원하지 않는 상태 · ' + (state.reason || state.name))
+    return
+  }
   if (s.layoutRef) mount(root, get(s.layoutRef).rootRef, state, state.rootRef)
   else mount(root, state.rootRef, state)
   if (state.overlayRef) mount(root, state.overlayRef, state)
