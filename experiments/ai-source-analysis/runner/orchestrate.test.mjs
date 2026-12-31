@@ -35,6 +35,26 @@ test('a partial unit is not evidence, and a change through an import invalidates
   assert.deepEqual(fs.readdirSync(path.join(second,'units')),['b.json'])
   assert.deepEqual(resumePlan(dir,dir,index,'2',s=>s).continued,[])
 })
+test('a missing source owner retains cited drafts for repair outside the assembly input',t=>{
+  const dir=base(t),index={files:{a:{hash:'1',imports:[]}}}
+  write(path.join(dir,'session.json'),{root:'demo'})
+  const attempt=name=>{
+    const d=path.join(dir,'author-'+name)
+    fs.mkdirSync(path.join(d,'units'),{recursive:true})
+    write(path.join(d,'session.json'),{root:'demo'})
+    return d
+  }
+  const first=attempt('one'),next=attempt('two')
+  resumePlan(dir,dir,index,'1',s=>s,first)
+  const unit={id:'inv',files:['a'],dependsOn:[],sources:[{id:'r',file:'a',line:1}],
+    components:[{id:'home',name:'Home',sourceRefs:['r','childSource']}]}
+  write(path.join(first,'units/inv.json'),unit)
+  fs.writeFileSync(path.join(first,'reads.ndjson'),JSON.stringify({op:'read',visited:[{file:'a',hash:'1',lines:[1]}]}))
+  const plan=resumePlan(dir,dir,index,'1',s=>s,next)
+  assert.deepEqual(plan.continued,[])
+  assert.deepEqual(fs.readdirSync(path.join(next,'units')),[])
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(next,'repair/inv.json'))),unit)
+})
 test('journeys require contiguous states and reject unconfirmed steps',t=>{
   const dir=base(t)
   const board={screens:[{id:'screen'}],transitions:[{id:'a',from:'one',to:'two'},{id:'b',from:['two'],to:'three'}]}

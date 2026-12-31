@@ -78,7 +78,9 @@ export function resumePlan(store,work,index,contract,normalize,target) {
         }
         valid.set(unit.id,{unit,raw})
       }catch(e){
-        const reason=/^(missing citation |changed dependency|no source)/.test(e.message)?e.message:'invalid unit'
+        const location=/^data(\/[A-Za-z0-9_/-]+) must /.exec(e.message)
+        const reason=/^(missing citation |changed dependency|no source)/.test(e.message)
+          ? e.message : location ? 'invalid unit '+location[1] : 'invalid unit'
         result.repair.push({name,reason})
       }
     }
@@ -96,7 +98,15 @@ export function resumePlan(store,work,index,contract,normalize,target) {
     do{
       changed=false
       for(const [id,{unit}] of valid)if(unit.dependsOn.some(d=>!valid.has(d))){
-        valid.delete(id);changed=true;result.repair.push({name:id+'.json',reason:'dependency needs review'})
+        // 자신의 원본·인용 검사를 통과했어도 참조 대상이 빠진 초안은 자동 조립에 넣지 않는다.
+        if(target){
+          const folder=path.join(target,'repair')
+          fs.mkdirSync(folder,{recursive:true,mode:0o700})
+          writeArtifact(path.join(folder,id+'.json'),valid.get(id).raw)
+        }
+        valid.delete(id)
+        changed=true
+        result.repair.push({name:id+'.json',reason:'dependency needs review',draft:true})
       }
     }while(changed)
     for(const [id,{unit,raw}] of valid){

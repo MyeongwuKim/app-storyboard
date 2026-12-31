@@ -20,9 +20,9 @@ const tools = [
   },
   {
     name: "units",
-    description: "Manage draft units. list, check current citations, read by id, write a complete unit object, or remove an obsolete id.",
+    description: "Manage draft units. list, check current citations, read by id, repair to read a quarantined draft by id, write a complete unit object, or remove an obsolete id.",
     inputSchema: { type: "object", additionalProperties: false, required: ["op"], properties: {
-      op: { type: "string", enum: ["list", "read", "write", "remove", "check", "map"] },
+      op: { type: "string", enum: ["list", "read", "repair", "write", "remove", "check", "map"] },
       id: { type: "string", pattern: idPattern.source }, unit: { type: "object" }
     } }
   }
@@ -79,10 +79,12 @@ async function serve(work: string, runner: string, deadline: number) {
     if (op === "list") return readdirSync(dir).filter(f => f.endsWith(".json")).join("\n");
     const id = op === "write" ? (unit as { id?: unknown })?.id : input.id;
     if (typeof id !== "string" || !idPattern.test(id)) throw Error();
-    const file = join(dir, id + ".json");
+    const folder = op === "repair" ? join(work,"repair") : dir;
+    if (op === "repair" && !lstatSync(folder).isDirectory()) throw Error();
+    const file = join(folder, id + ".json");
     const info = lstatSync(file, { throwIfNoEntry: false });
     if (info && (!info.isFile() || info.nlink !== 1 || info.size > limit)) throw Error();
-    if (op === "read") return readFileSync(file, "utf8");
+    if (op === "read" || op === "repair") return readFileSync(file, "utf8");
     if (op === "remove") unlinkSync(file);
     else if (op === "write") {
       checkUnit(unit);
