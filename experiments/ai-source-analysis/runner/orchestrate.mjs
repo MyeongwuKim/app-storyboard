@@ -119,6 +119,19 @@ export function resumePlan(store,work,index,contract,normalize,target) {
       // 재중단해도 격리한 파일은 다시 검사한다. 분석자가 제출한 새 단위만 격리를 해제한다.
       const dir=submitted.has(name)?units:fs.existsSync(path.join(repair,name))?repair:fragments
       try{
+        function evidence(unit){
+          const files=new Set([...unit.files,...(unit.sources||[]).map(s=>s.file)])
+          if(!files.size)throw Error('no source')
+          for(const f of files){
+            const entry=index.files[f]
+            if(!entry || JSON.stringify(entry)!==JSON.stringify(prior.files[f]))throw Error('changed dependency')
+            for(const child of entry.imports)files.add(child)
+          }
+          for(const s of unit.sources||[]){
+            const read=lines.get(s.file)
+            for(let n=s.line;n<=(s.end??s.line);n++)if(!read?.has(n))throw Error('missing citation '+s.file+':'+n)
+          }
+        }
         function load(folder){
           const raw=normalize(fs.readFileSync(path.join(folder,name),'utf8')), unit=JSON.parse(raw)
           prepareUnit(unit)
@@ -128,32 +141,31 @@ export function resumePlan(store,work,index,contract,normalize,target) {
         let parsed,held=dir!==units
         try{parsed=load(dir)}catch(e){
           if(held)throw e
-          for(const backup of [source+'.snapshots',path.join(source,'previous'),repair]){
-            if(!fs.existsSync(path.join(backup,name)))continue
-            try{parsed=load(backup);break}catch{continue}
+          const backups=[source+'.snapshots',path.join(source,'previous'),repair]
+            .map(folder=>({folder,stat:fs.lstatSync(path.join(folder,name),{throwIfNoEntry:false})}))
+            .filter(x=>x.stat?.isFile() && x.stat.nlink===1)
+            .sort((a,b)=>b.stat.mtimeMs-a.stat.mtimeMs)
+          let reason=e
+          for(const {folder} of backups){
+            try{
+              const candidate=load(folder)
+              evidence(candidate.unit)
+              parsed=candidate
+              break
+            }catch(error){if(reason===e)reason=error}
           }
-          if(!parsed)throw e
+          if(!parsed)throw reason
           held=true
         }
         const {unit,raw}=parsed
-        const files=new Set([...unit.files,...(unit.sources||[]).map(s=>s.file)])
-        if(!files.size)throw Error('no source')
-        for(const f of files){
-          const entry=index.files[f]
-          if(!entry || JSON.stringify(entry)!==JSON.stringify(prior.files[f]))throw Error('changed dependency')
-          for(const child of entry.imports)files.add(child)
-        }
-        for(const s of unit.sources||[]){
-          const read=lines.get(s.file)
-          for(let n=s.line;n<=(s.end??s.line);n++)if(!read?.has(n))throw Error('missing citation '+s.file+':'+n)
-        }
+        evidence(unit)
         valid.set(unit.id,{unit,raw,held})
       }catch(e){
         const location=/^data(\/[A-Za-z0-9_/-]+) must /.exec(e.message)
         const reason=/^(missing citation |changed dependency|no source)/.test(e.message)
           ? e.message : location ? 'invalid unit '+location[1] : 'invalid unit'
         // 불완전한 텍스트는 AI가 식별자와 인용을 찾을 때만 사용한다. 조립 입력과 분리한다.
-        const fragment=e instanceof SyntaxError && /^[a-z][a-z0-9_-]*\.json$/.test(name)
+        const fragment=e instanceof SyntaxError && JSON.stringify(index.files)===JSON.stringify(prior.files) && /^[a-z][a-z0-9_-]*\.json$/.test(name)
         if(fragment && target){
           const folder=path.join(target,'fragments')
           fs.mkdirSync(folder,{recursive:true,mode:0o700})

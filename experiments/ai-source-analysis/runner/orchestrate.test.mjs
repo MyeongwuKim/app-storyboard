@@ -120,13 +120,18 @@ test('a truncated rewrite recovers only the previous complete draft for explicit
   poll()
   fs.writeFileSync(file,'{"id":')
   poll()
+  const old=first+'.snapshots/page.json'
+  fs.utimesSync(old,1,1)
+  fs.mkdirSync(path.join(first,'previous'))
+  const latest={...unit,files:['a','a']}
+  write(path.join(first,'previous/page.json'),latest)
   fs.unlinkSync(file)
   assert.deepEqual(resumePlan(dir,dir,index,'1',s=>s).repair,[])
   fs.writeFileSync(file,'{"id":')
   const plan=resumePlan(dir,dir,index,'1',s=>s,next)
   assert.deepEqual(plan.continued,[])
   assert.equal(plan.repair[0].draft,true)
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(next,'repair/page.json'))),unit)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(next,'repair/page.json'))),latest)
 })
 
 test('an interrupted retry retains an invalid fragment separately and a verified save keeps its predecessor', async t=>{
@@ -142,6 +147,8 @@ test('an interrupted retry retains an invalid fragment separately and a verified
   resume(a)
   fs.writeFileSync(path.join(a,'units/u.json'),'{"id":"u",')
   resume(b)
+  const edited=resumePlan(dir,dir,{files:{added:{hash:"changed",imports:[]}}},'test',s=>s)
+  assert.equal(edited.repair[0].fragment,undefined)
   const plan=resume(c)
   assert.equal(plan.repair[0].fragment,true)
   assert.deepEqual(fs.readdirSync(path.join(c,'units')),[])
