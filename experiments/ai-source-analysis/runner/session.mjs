@@ -1,3 +1,4 @@
+import {serviceMap} from './orchestrate.mjs'
 // 분석 단위는 분석자가 정한다. 저장된 입력과 의존성 지문으로만 재사용 여부를 판단한다.
 import { prepareVisuals } from './visual.mjs'
 import { progress, orphans } from './quality.mjs'
@@ -309,6 +310,7 @@ function usage(work, session, inputs, sources) {
 export function checkDraft(work) {
   const {board,inputs,session} = collect(work)
   validate(board,true)
+  serviceMap(work,board)
   usage(work,session,inputs,board.sources)
   return {checked:board.sources.length}
 }
@@ -361,7 +363,7 @@ export function finish(work, previousPlan) {
   const result = validate({ schemaVersion: '1.1', metadata, ...board })
   // 계획은 뷰어용 부가 정보다. 기존 1.1 분석 데이터와 독립 검증 기준을 변경하지 않는다.
   const plan = previousPlan || report.plan
-  const explorer = { plan: { ...plan, updated: metadata.finished,
+  const explorer = { map:serviceMap(work,result), plan: { ...plan, updated: metadata.finished,
     commit: projectIndex.commit, branch: projectIndex.branch,
     affected: units.filter(u => !plan.reuse.includes(u.id)).map(u => u.id) } }
   const markup = render(result, explorer)
