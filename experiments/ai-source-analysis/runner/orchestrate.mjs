@@ -86,7 +86,7 @@ export function resumePlan(store,work,index,contract,normalize,target) {
     const owners=new Map()
     for(const [id,{unit}] of valid)for(const ref of unit.sources||[])
       owners.set(ref.id,owners.has(ref.id)?null:id)
-    for(const {unit} of valid){
+    for(const {unit} of valid.values()){
       const deps=new Set(unit.dependsOn)
       for(const rows of Object.values(unit))if(Array.isArray(rows))
         for(const row of rows)for(const ref of row?.sourceRefs||[])deps.add(owners.get(ref))

@@ -47,3 +47,18 @@ test('journeys require contiguous states and reject unconfirmed steps',t=>{
   board.transitions[1].status='unknown'
   assert.throws(()=>serviceMap(dir,board),/Unlinked/)
 })
+
+test('QA needs matching independent read evidence before prediction release',async t=>{
+  const {verifySample}=await import('./session.mjs')
+  const {hash}=await import('./files.mjs')
+  const dir=fs.realpathSync(base(t))
+  const file='Form.jsx'
+  write(path.join(dir,'session.json'),{root:dir})
+  fs.writeFileSync(path.join(dir,file),'Form')
+  write(path.join(dir,'truth.json'),{samples:[{file,line:1,expected:'Form appears'}]})
+  assert.throws(()=>verifySample(dir))
+  fs.writeFileSync(path.join(dir,'reads.ndjson'),JSON.stringify({op:'read',visited:[{file,lines:[1],hash:hash('Form')}]}))
+  verifySample(dir)
+  fs.writeFileSync(path.join(dir,file),'Changed')
+  assert.throws(()=>verifySample(dir))
+})

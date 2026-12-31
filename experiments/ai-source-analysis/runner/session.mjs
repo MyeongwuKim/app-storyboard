@@ -310,6 +310,21 @@ function usage(work, session, inputs, sources) {
     failures: session.failures ?? 0,
   }
 }
+// 예측을 공개하기 전에 각 표본에 실제로 읽은 원본 행이 있는지 별도 세션에서 확인한다.
+export function verifySample(work) {
+  const {root}=json(path.join(work,'session.json'))
+  const samples=json(path.join(work,'truth.json'))?.samples
+  if(!Array.isArray(samples)||!samples.length)throw Error('Expected independent samples')
+  const visits=log(work).filter(c=>['read','read-new','search'].includes(c.op)).flatMap(c=>c.visited)
+  for(const item of samples){
+    if(typeof item?.expected!=='string'||!item.expected.trim()||!Number.isSafeInteger(item.line)||item.line<1)
+      throw Error('Malformed independent sample')
+    const digest=hash(fs.readFileSync(resolveFile(root,item.file)))
+    if(!visits.some(v=>v.file===item.file && v.hash===digest && v.lines.includes(item.line)))
+      throw Error('Missing independent source read')
+  }
+}
+
 // 모델이 종료되기 전에 원문 대조가 빠진 단위만 찾는다. 판정 기준은 실제 조립과 공유한다.
 export function checkDraft(work) {
   const {board,inputs,session} = collect(work)

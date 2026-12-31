@@ -206,3 +206,49 @@ test("commit comparison checks source hashes, keeps HEAD and embeds independent 
   await assert.rejects(exec(process.execPath,[cli,"compare","--project",project,"--store",isolated.store,
     "--from",to,"--to","HEAD","--output",join(root,"dirty.html")]),/No verified saved input/);
 });
+
+test("interrupted provider preserves only cited units and yields a draft, not a QA receipt, after restart",async t=>{
+  const {root,project}=await fixture(t);
+  const provider=join(root,"simulate.cjs");
+  const output=join(root,"proof");
+  const reader=join(process.cwd(),"experiments/ai-source-analysis/runner/files.mjs");
+  const {chmod}=await import("node:fs/promises");
+  await writeFile(provider,`#!/usr/bin/env node
+const fs=require("node:fs"), ref={sourceRefs:["source"]}
+process.stdin.resume()
+process.stdin.on("end",()=>{
+ if (!fs.existsSync("units/inventory.json")) {
+   require("node:child_process").execFileSync(process.execPath,[${JSON.stringify(reader)},".","read","App.jsx"])
+   const u={id:"inventory",dependsOn:[],files:["App.jsx"],sources:[{id:"source",file:"App.jsx",line:1}],
+     project:{id:"demo",name:"Demo",stack:["React"],width:390,height:844,notes:"test"},
+     routes:[{...ref,id:"r",path:"/",componentRef:"app"}]}
+   fs.writeFileSync("units/inventory.json",JSON.stringify(u))
+   fs.writeFileSync("units/page.json","{")
+   process.exit(1)
+ }
+ if(fs.existsSync("units/page.json"))process.exit(2)
+ fs.writeFileSync("units/page.json",JSON.stringify({id:"page",dependsOn:["inventory"],files:["App.jsx"],
+   components:[{...ref,id:"app",name:"App"}],
+   screens:[{...ref,id:"home",routeRef:"r",componentRef:"app",name:"Home",defaultStateRef:"start",states:["start"],status:"partial",reason:"No handler"}],
+   states:[{...ref,id:"start",screenRef:"home",name:"Home",rootRef:"btn",status:"partial",reason:"No handler"}],
+   elements:[{...ref,id:"btn",tag:"button",text:"Back"}]}))
+})
+`);
+  await chmod(provider,0o700);
+  const run=async(...args)=>JSON.parse((await exec(process.execPath,[cli,"direct","--project",project,"--output",output,...args],
+    {env:{...process.env,APP_STORYBOARD_CODEX:provider,APP_STORYBOARD_MAX_AI_CALLS:"1"}})).stdout);
+  await assert.rejects(run(),/failed or timed out/);
+  const info=await run("--status");
+  assert.deepEqual(info.recovery.continued,["inventory"]);
+  assert.deepEqual(info.recovery.pending,["r"]);
+  assert.equal(info.recovery.repair.length,1);
+  assert.equal(info.draftHit,false);
+  await writeFile(join(output,"writer.lock"),String(process.pid));
+  await assert.rejects(run(),/writer owns/);
+  await writeFile(join(output,"writer.lock"),"99999999");
+  const resumed=await run();
+  assert.equal(resumed.draftHit,true);
+  assert.equal(resumed.hit,false);
+  assert.equal(resumed.sourceReads.readLines,0);
+  assert.equal((await run()).boardHash,resumed.boardHash);
+});
