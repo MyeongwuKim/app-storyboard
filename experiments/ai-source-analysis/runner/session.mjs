@@ -1,6 +1,7 @@
 export {snapshotUnits} from './orchestrate.mjs'
 import {serviceMap,resumePlan,saveUnit} from './orchestrate.mjs'
 // 분석 단위는 분석자가 정한다. 저장된 입력과 의존성 지문으로만 재사용 여부를 판단한다.
+import { detectDevices } from './devices.mjs'
 import { prepareVisuals } from './visual.mjs'
 import { progress, orphans } from './quality.mjs'
 import { render } from '../renderer/render.mjs'
@@ -49,8 +50,9 @@ function collect(work) {
   const oldBoard = path.join(work, 'storyboard.json')
   const prior = cache && fs.existsSync(oldBoard) && hash(fs.readFileSync(oldBoard)) === cache.hash
     ? (cache.inputContract || json(oldBoard).metadata?.contractHash) : null
-  const inputContract = contract === 'da287fea2191a999fd2f80a0fee2dd69a77d8ba0112472b9a8f747cfc91a22d4' &&
-    ['7ace5fded1e8e7b21f4bc241a2c1fcf6a1af9f468b6abc5b3aee0df62598c4ee',
+  const inputContract = contract === 'f17885dbff732379fdbf9bbde4a127249b81d57e7f08866ae5725697c2777dc4' &&
+    ['da287fea2191a999fd2f80a0fee2dd69a77d8ba0112472b9a8f747cfc91a22d4',
+     '7ace5fded1e8e7b21f4bc241a2c1fcf6a1af9f468b6abc5b3aee0df62598c4ee',
       '3af208ee531fa1dd8c8ceb74b5849159aee6f26170bd01b9949ffdf9b3e414f6'].includes(prior) ? prior : contract
   const scoped = !cache || !!cache.scoped
   const projectIndex = indexProject(session.root, cache?.index)
@@ -76,6 +78,8 @@ function collect(work) {
   }
   // 프로그램이 만든 스타일과 바이너리가 원본 분석 단위의 지문을 바꾸지 않도록 조립 전에 기록한다.
   const declarations = new Map([...ids].map(([id, u]) => [id, digest(u)]))
+  if (board.project && !board.project.devices)
+    board.project = {...board.project, devices:detectDevices(session.root,board)}
   prepareVisuals(session.root, board)
   const visualFiles = new Set(
     (board.design?.resources || []).flatMap((r) =>
@@ -84,7 +88,7 @@ function collect(work) {
         : [],
     ),
   )
-  const designKey = digest([board.design, board.elements.filter((e) => e.visual).map((e) => e.computed)])
+  const designKey = digest([board.project?.devices, board.design, board.elements.filter((e) => e.visual).map((e) => [e.computed,e.variants])])
   function fileKey(f) {
     if (!inputs.has(f)) {
       try {
@@ -104,6 +108,11 @@ function collect(work) {
     if (!u || pending.has(id)) throw Error('Missing or cyclic unit ' + id)
     pending.add(id)
     const files = new Set([...u.files, ...(u.sources || []).map((s) => s.file)])
+    // AI가 지정한 기기 근거는 기존 단위와 동일하게 접근 범위와 줄 번호·내용 지문을 검사한다.
+    for (const {file,line} of u.project?.devices?.references || []) {
+      if (!fileKey(file).hash || line > fileKey(file).lines) throw Error('Invalid device evidence ' + file)
+      files.add(file)
+    }
     for (const g of groups)
       for (const row of u[g] || [])
         for (const r of row.sourceRefs || []) {

@@ -1,5 +1,23 @@
 // 구조적인 누락만 판정한다. 원본과의 일치 여부는 별도 QA가 확인한다.
 export function progress(board) {
+  const result = layoutProgress(board)
+  // 기본 판정을 유지하고 지원 기기에서만 발생하는 누락을 같은 경로에 합친다.
+  for (const key of board.project?.devices?.supported || []) {
+    if (!board.elements.some(e => e.variants?.[key])) continue
+    const elements = board.elements.map(e => ({ ...e, ...e.variants?.[key] }))
+    layoutProgress({ ...board, elements }).forEach((row, i) => {
+      if (row.stage !== 'blocked') return
+      const page = result[i]
+      page.stage = 'blocked'
+      const existing = new Set(page.issues)
+      for (const issue of row.issues)
+        if (!existing.has(issue)) page.issues.push(key + ' · ' + issue)
+    })
+  }
+  return result
+}
+
+function layoutProgress(board) {
   const ids = new Map(
     Object.values(board)
       .filter(Array.isArray)

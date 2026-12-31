@@ -124,7 +124,7 @@ export function claimWriter(lock:string) {
 }
 
 // 분석 제공자가 쓰는 임시 폴더에서 단위와 읽기 증거만 가져온다. 완료 인증과 HTML은 가져오지 않는다.
-async function analyze(store: string, work: string, runner: string, session: Session, report: Report, deadline: number, provider: string, publish: (message:string)=>void) {
+async function analyze(root: string, store: string, work: string, runner: string, session: Session, report: Report, deadline: number, provider: string, publish: (message:string)=>void) {
   const scratch = mkdtempSync(join(store, "author-"));
   const units = join(scratch, "units");
   mkdirSync(units);
@@ -156,7 +156,11 @@ async function analyze(store: string, work: string, runner: string, session: Ses
     }
   }, 15000);
   try {
+    // 최초 구조 조사에 환경 단서만 더한다. 재개·증분 작업은 이미 저장한 기기 판단을 따른다.
+    const hints: string[] = report.reuse.length || resume.interrupted ? [] :
+      (await import(pathToFileURL(join(runner, "devices.mjs")).href)).deviceHints(root);
     const prompt = [
+      ...(hints.length ? ["Package and README hints across workspaces, verify relevance to this React entry: " + hints.join(", ")] : []),
       resume.interrupted && existsSync(join(scratch,"map.json")) ? "Preserve the existing map.json. Reconcile affected IDs only." : "First save map.json with purpose, groups [{name,screenRefs}] and journeys [{goal,transitionRefs}] from the app entry, layout, feature dependencies and business goals. Treat meanings as inference. For complex apps write the inventory then one independently reusable unit per related feature group, shared definitions once. For small projects use a single unit if appropriate. Save each as soon as ready.",
       "Finally review the whole journey graph including inter-group links. Update map.json to reference exact screen IDs and ordered transition IDs only. Each next from must include previous to. No unknown steps. Never invent evidence. Use empty journeys if unconfirmed.",
       ...(provider==="codex"?["To save each unit pipe its JSON via stdin to node "+JSON.stringify(join(runner,"session.mjs"))+" save . for validated atomic replacement. Never overwrite a unit in-place. Keep changes in WORK."]:[]),
@@ -168,7 +172,7 @@ async function analyze(store: string, work: string, runner: string, session: Ses
       report.reuse.length
         ? "Incremental update. Read the changed files and affected sources only. Edit only affected JSON units, preserving stable IDs. Remove deleted screens, transitions and obsolete units. Keep all reusable units unchanged. Do not run finish or accept."
         : resume.interrupted ? "Finish incomplete units and review the entire graph using existing evidence." : "Analyze all pages. Write only map.json and units/*.json with source citations. Do not run finish or accept.",
-      "Choose project.width and project.height from the actual layout and breakpoints. Preserve desktop sidebars, tables, headers and responsive constraints. For a single-page site use its entry and meaningful same-URL states.",
+      "During initial discovery infer project.devices from the host, workspaces, layout and breakpoints per ANALYSIS. Include environment, differences, unknowns and references with exact inspected file and line. Set project.width and project.height to the default device. Preserve alternate layout branches with element.variants. For a single-page site use its entry and meaningful same-URL states.",
       "Cite the entry, nested layouts and reused menus. Preserve exact componentRef on host elements and component rootRef where known, children, props, repeatRef, state conditions and call-site lines. Never guess a DOM mapping. Preserve same-document fragment links as props.href and the exact corresponding HTML target as props.id. Keep actual buttons inert (type button) and cite each source ID only once.",
       "Follow source styles including static CSS-in-JS, library themes and overrides. Record unresolved runtime styling separately. Use synthetic data and exclude contact details.",
       provider === "codex" ? "Before returning run node " + JSON.stringify(join(runner,"session.mjs")) +
@@ -438,7 +442,7 @@ export async function directCommand(args: string[], cwd: string, publish: (messa
         throw Error("Cache changed. Check --status before continuing.");
       console.error("Direct · 재분석 " + planned.affected.length + " · 재사용 " + planned.reuse.length +
         " · 영향 화면 " + planned.pages.length + " · 변경 파일 " + planned.changes.length);
-      if (cold) work = await analyze(store, work, runner, session, report, deadline, provider, publish);
+      if (cold) work = await analyze(root, store, work, runner, session, report, deadline, provider, publish);
       if (v.assemble || restore || refresh) session.finish(work);
       if (provider === "codex" && (cold || v.verify)) {
         const receipt = join(work, "completed.json");
