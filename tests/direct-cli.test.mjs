@@ -154,3 +154,41 @@ test("file tools mask private literals and retain evidence positions", async t =
   await assert.rejects(read("read","storage.json"),/Excluded sensitive/);
   assert.match((await read("search","Home")).stdout,/3 const Home/);
 });
+
+test("commit comparison checks source hashes, keeps HEAD and embeds independent offline frames", async t => {
+  const {root,project,run} = await fixture(t,{APP_STORYBOARD_MAX_AI_CALLS:"0"});
+  const git = async (...args) => (await exec("git",["-C",project,"-c","user.name=Test","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","-c","core.hooksPath=/dev/null",...args])).stdout.trim();
+  await git("init","-q");
+  const change = async color => {
+    await writeFile(join(project,"app.css"), "button{color:"+color+"}");
+    await git("add","App.jsx","app.css");
+    await git("commit","-qm",color);
+    return git("rev-parse","HEAD");
+  };
+  const from = await change("red");
+  const {runner,work} = await run("--prepare");
+  const ref = {sourceRefs:["jsx"]};
+  const unit = {id:"page",files:[],dependsOn:[],project:{id:"project",name:"test",stack:["React"],width:390,height:844,notes:"Fixture"},
+    sources:[{id:"jsx",file:"App.jsx",line:1},{id:"css",file:"app.css",line:1}],
+    routes:[{...ref,id:"r",path:"/",componentRef:"app"}],components:[{...ref,id:"app",name:"App"}],
+    screens:[{...ref,id:"s",routeRef:"r",componentRef:"app",name:"Home",states:["home"],defaultStateRef:"home",status:"partial",reason:"fixture"}],
+    states:[{...ref,id:"home",name:"Home",screenRef:"s",rootRef:"b",status:"partial",reason:"fixture"}],
+    elements:[{id:"b",tag:"button",text:"Back",sourceRefs:["jsx","css"],visual:{sheets:["css"]}}]};
+  await exec(process.execPath,[join(runner,"files.mjs"),work,"read","App.jsx","app.css"]);
+  await writeFile(join(work,"units/page.json"), JSON.stringify(unit));
+  await run("--assemble");
+  // 감시 실행이 커밋 직전이라도 실제 파일이 일치하면 그 보드를 찾는다.
+  await writeFile(join(project,"app.css"),"button{color:blue}");
+  const {store} = await run();
+  const to = await change("blue");
+  const out = join(root,"diff.html");
+  const compare = (a,b) => exec(process.execPath,[cli,"compare","--project",project,"--store",store,"--from="+a,"--to",b,"--output",out]);
+  await assert.rejects(compare("--help","HEAD"),/revision/i);
+  await assert.rejects(compare(from,"none"),/revision/i);
+  const {stdout} = await compare(from,"HEAD");
+  assert.equal(JSON.parse(stdout).to,to);
+  assert.match(await readFile(out,"utf8"),/sandbox="allow-scripts"/);
+  await assert.rejects(compare(from,to),/EEXIST/);
+  assert.equal(await git("status","--short"),"");
+  assert.equal(await git("rev-parse","HEAD"),to);
+});

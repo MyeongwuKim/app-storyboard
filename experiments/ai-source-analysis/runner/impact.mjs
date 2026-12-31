@@ -88,7 +88,7 @@ export function indexProject(root, previous = null) {
 }
 
 // 양쪽에서 해시가 각각 한 번 나타날 때만 이동으로 묶는다. 같은 내용의 사본은 경로로 구별한다.
-function diff(before, after) {
+export function diff(before, after) {
   const removed = Object.keys(before).filter((file) => !after[file])
   const added = Object.keys(after).filter((file) => !before[file])
   const unique = (names, files) => {

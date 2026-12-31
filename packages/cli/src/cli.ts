@@ -42,6 +42,8 @@ const help = [
   "app-storyboard analyze [--session <alias>] [--guest | --reauth | --forget-session] [--storage-state <test-session.json|->]",
   "app-storyboard analyze --verbose",
   "app-storyboard analyze --viewport <mobile|desktop|tablet|WIDTHxHEIGHT>",
+  "app-storyboard compare --project <dir> --from <branch|commit> --to <branch|commit> [--store <dir>] --output <new.html>",
+  "app-storyboard compare --before <old.json> --after <new.json> --output <new.html>",
   "app-storyboard mcp --board <storyboard.json>",
   "app-storyboard direct --provider-status [--provider codex|claude]",
   "app-storyboard explore --board <storyboard.json> [--port <number>] [--ai]",
@@ -80,6 +82,10 @@ async function main(workflow?: AnalysisWorkflow): Promise<AnalysisSummary | void
   }
 
   const cwd = process.cwd();
+  if (command === "compare") {
+    const { compareCommand } = await import("./direct-compare.js");
+    return compareCommand(args,cwd);
+  }
   if (command === "mcp") {
     const { mcpCommand } = await import("./direct-mcp.js");
     return mcpCommand(args, cwd);
