@@ -1268,3 +1268,31 @@ React의 지연 로딩 중에도 내비게이션과 `role="status"` 안내가 �
 - `experiments/ai-source-analysis/runner/orchestrate.mjs`
 - `experiments/ai-source-analysis/runner/session.mjs`
 - `packages/cli/src/direct-command.ts`
+
+## 모바일 탭바 선언은 남았지만 데스크톱 레일만 표시되는 문제
+
+### 문제
+
+모바일 크기로 창을 줄여도 데스크톱 여백이 남고 하단 탭바가 보이지 않았다. 의류 카드 아래가 잘리고 도구 모음 높이가 두 배가 됐다.
+
+### 원인
+
+분석 결과가 단일 프레임과 한쪽 레이아웃의 자식만 보존했다. 컴포넌트 선언은 렌더링 인스턴스를 보장하지 않는다. 조상 클래스가 빠져 복합 선택자가 적용되지 않았고, 실행 시 측정하는 1px 격자 행이 재구성에서 3px 높이에 그쳤다.
+
+### 해결
+
+초기 분석에서 기기별 자식과 스타일 근거를 저장하고 선택 기기를 기준으로 스타일과 인스턴스 인덱스를 갱신했다. 누락된 시각 단위는 원본에서만 보완하고 명시된 격자에 한해 ResizeObserver로 실제 높이를 반영했다.
+
+### 개선 결과
+
+같은 PC 창에서 모바일 하단 바와 데스크톱 헤더를 전환할 수 있다. 옷장 도구 모음이 원본 44px로 돌아왔다. 기존 저장본에 없는 자식은 기기 전환만으로 복원되지 않는다.
+
+### 검증
+
+네 버전에서 동일 입력을 교차 렌더링하고 두 창 크기에서 필터 상태 유지와 컴포넌트 양방향 선택을 확인했다. 표본과 제한은 PHASE3_STABILIZATION.md에 기록했다.
+
+### 관련 코드
+
+- experiments/ai-source-analysis/runner/devices.mjs
+- experiments/ai-source-analysis/runner/visual.mjs
+- experiments/ai-source-analysis/renderer/viewer.js
