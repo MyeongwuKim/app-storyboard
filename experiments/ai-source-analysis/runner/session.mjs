@@ -279,12 +279,17 @@ function usage(work, session, inputs, sources) {
     const seen = readLines.get(visit.file)
     for (const line of visit.lines) seen.add(line)
   }
+  const gaps = []
   for (const source of sources) {
     const seen = readLines.get(source.file)
     for (let n = source.line; n <= (source.end ?? source.line); n++) {
-      if (!seen?.has(n)) throw Error('Unread citation ' + source.id + ' ' + source.file + ' line ' + n)
+      if (!seen?.has(n)) {
+        gaps.push(source.id + ' ' + source.file + ' line ' + n + ' (end ' + (source.end ?? source.line) + ')')
+        break
+      }
     }
   }
+  if (gaps.length) throw Error('Unread citation ' + gaps.slice(0,12).join(', '))
   const current = calls.slice(session.previousReads ?? 0).filter((c) => c.op !== 'design-refresh')
   const recent = current.flatMap((r) => r.visited)
   return {
@@ -300,6 +305,14 @@ function usage(work, session, inputs, sources) {
     failures: session.failures ?? 0,
   }
 }
+// 모델이 종료되기 전에 원문 대조가 빠진 단위만 찾는다. 판정 기준은 실제 조립과 공유한다.
+export function checkDraft(work) {
+  const {board,inputs,session} = collect(work)
+  validate(board,true)
+  usage(work,session,inputs,board.sources)
+  return {checked:board.sources.length}
+}
+
 // 초안은 부분 재사용할 수 있지만 원본 대조와 브라우저 검증을 통과해야 완료된다.
 export function finish(work, previousPlan) {
   const { board, inputs, projectIndex, inputContract, scoped, session, units, report, cache, saved, designKey } = collect(work)
@@ -461,12 +474,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else if (op === 'accept') accept(work, json(args[0]))
   else if (op === 'init') init(work, ...args)
   else if (op === 'stage') for (const id of args) stage(work, id)
+  else if (op === 'check') console.log(JSON.stringify(checkDraft(work)))
   else if (op === 'status') console.log(JSON.stringify(inspect(work), null, 2))
   else if (op === 'finish') {
     const before = inspect(work)
     console.log(JSON.stringify({ before, metadata: finish(work).metadata.usage }, null, 2))
   } else
     throw Error(
-      'start ROOT | accept WORK REPORT | init WORK ROOT MODEL [REV] | status WORK | stage WORK ID ... | finish WORK',
+      'start ROOT | accept WORK REPORT | init WORK ROOT MODEL [REV] | check WORK | status WORK | stage WORK ID ... | finish WORK',
     )
 }

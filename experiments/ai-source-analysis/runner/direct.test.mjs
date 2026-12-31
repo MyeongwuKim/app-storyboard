@@ -104,8 +104,13 @@ test('incomplete drafts never hit cache and only declared dependents become stal
   assert.throws(() => finish(work))
   stage(work, 'config')
   assert.throws(() => finish(work), /Unread/)
+  const preview = fileURLToPath(new URL('session.mjs', import.meta.url))
+  const check = () => execFileSync(process.execPath,[preview,'check',work],{encoding:'utf8',stdio:'pipe'})
+  assert.throws(check,/Unread citation/)
   const reader = fileURLToPath(new URL('files.mjs', import.meta.url))
   execFileSync(process.execPath, [reader, work, 'read', 'src/App.tsx'])
+  assert.match(check(),/checked/)
+  assert.equal(fs.existsSync(path.join(work,'draft.json')),false)
   const draft = finish(work)
   assert.equal(inspect(work).hit, false)
   assert.equal(inspect(work).draftHit, true)
@@ -387,4 +392,11 @@ test('explicit upstream dependencies must exist and point to data, never an elem
     b.dependencies[1].upstreamRefs = [id]
     assert.throws(() => validate(b,true))
   }
+})
+
+test('offline presentation accepts literal visibility states without accepting arbitrary CSS', async () => {
+  const { isSafeStyle } = await import('./safe.mjs')
+  for (const v of ['hidden', 'visible', 'collapse']) assert.equal(isSafeStyle('visibility',v),true)
+  for (const v of ['inherit', 'visible!important', 'url(https://example.invalid)', 'var(--private)'])
+    assert.equal(isSafeStyle('visibility',v),false)
 })

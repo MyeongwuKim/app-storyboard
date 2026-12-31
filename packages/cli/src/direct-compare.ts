@@ -74,7 +74,10 @@ async function snapshot(root:string, store:string, sha:string) {
     // 배포 패키지 파일은 Git 추적 범위 밖이다. 로컬 이미지와 글꼴은 텍스트 목록에 없어도 검증한다.
     let conflict = false;
     for (const resource of board.design?.resources || []) {
-      if (resource.status !== "loaded") continue;
+      if (resource.status !== "loaded") {
+        if (resource.file && !resource.file.split("/").includes("node_modules") && !index[resource.file]) conflict = true;
+        continue;
+      }
       for (const part of [resource,...(resource.dependencies || [])]) {
         if (!part.file || !part.hash || part.file.split("/").includes("node_modules")) continue;
         if (index[part.file] && index[part.file].hash !== part.hash) conflict = true;

@@ -19,7 +19,7 @@ async function watch(t, update, limit = 8) {
   const stop = new AbortController();
   let url;
   t.mock.method(console, "error", line => { if (line.startsWith("Watch · http")) url = line.split(" ").at(-1); });
-  const done = watchDirect(root, store, () => update(root, store), { signal: stop.signal, limit });
+  const done = watchDirect(root, store, progress => update(root, store, progress), { signal: stop.signal, limit });
   t.after(async () => {
     stop.abort();
     await done;
@@ -33,7 +33,8 @@ async function watch(t, update, limit = 8) {
 test("direct watch refreshes a live board after a burst of source edits and retains it after a failed update", async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const { root, url } = await watch(t, (source, store) => {
+  const { root, url } = await watch(t, (source, store, progress) => {
+    progress?.("재사용 3 · 영향 화면 1");
     const text = readFileSync(join(source, "src/main.jsx"), "utf8");
     const html = text.includes("EDIT") ? "<h1>new</h1>" : "<h1>old</h1>";
     writeFileSync(join(store, "storyboard.html"), html);
@@ -45,6 +46,7 @@ test("direct watch refreshes a live board after a burst of source edits and reta
   await page.goto(url);
   const frame = page.frameLocator("iframe");
   await frame.getByText("old").waitFor();
+  assert.match(await page.getByRole("status").innerText(), /재사용 3 · 영향 화면 1/);
   const input = join(root, "src/main.jsx");
   writeFileSync(input, "/* EDIT 1 */");
   writeFileSync(input, "/* EDIT 2 */");

@@ -159,8 +159,13 @@ test("commit comparison checks source hashes, keeps HEAD and embeds independent 
   const {root,project,run} = await fixture(t,{APP_STORYBOARD_MAX_AI_CALLS:"0"});
   const git = async (...args) => (await exec("git",["-C",project,"-c","user.name=Test","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","-c","core.hooksPath=/dev/null",...args])).stdout.trim();
   await git("init","-q");
+  const css = color => "button{color:"+color+";background-image:url('./assets/logo.png')}";
+  await mkdir(join(project,"assets"));
+  const logo = join(project,"assets/logo.png");
+  await writeFile(logo,Buffer.from("89504e470d0a1a0a","hex"));
+  await git("add","assets/logo.png");
   const change = async color => {
-    await writeFile(join(project,"app.css"), "button{color:"+color+"}");
+    await writeFile(join(project,"app.css"), css(color));
     await git("add","App.jsx","app.css");
     await git("commit","-qm",color);
     return git("rev-parse","HEAD");
@@ -178,7 +183,7 @@ test("commit comparison checks source hashes, keeps HEAD and embeds independent 
   await writeFile(join(work,"units/page.json"), JSON.stringify(unit));
   await run("--assemble");
   // 감시 실행이 커밋 직전이라도 실제 파일이 일치하면 그 보드를 찾는다.
-  await writeFile(join(project,"app.css"),"button{color:blue}");
+  await writeFile(join(project,"app.css"),css("blue"));
   const {store} = await run();
   const to = await change("blue");
   const out = join(root,"diff.html");
@@ -191,4 +196,13 @@ test("commit comparison checks source hashes, keeps HEAD and embeds independent 
   await assert.rejects(compare(from,to),/EEXIST/);
   assert.equal(await git("status","--short"),"");
   assert.equal(await git("rev-parse","HEAD"),to);
+  // Git 기록의 이미지와 다른 분석본을 같은 커밋으로 채택하지 않는다.
+  const isolated = await run("--prepare","--output",join(root,"test-private"));
+  await writeFile(logo,Buffer.from("89504e470d0a1a0a0001","hex"));
+  await exec(process.execPath,[join(runner,"files.mjs"),isolated.work,"read","App.jsx","app.css"]);
+  await writeFile(join(isolated.work,"units/page.json"),JSON.stringify(unit));
+  const dirty = await run("--output",isolated.store,"--assemble");
+  assert.ok(JSON.parse(await readFile(dirty.board)).design.resources.some(r=>r.file==="assets/logo.png"));
+  await assert.rejects(exec(process.execPath,[cli,"compare","--project",project,"--store",isolated.store,
+    "--from",to,"--to","HEAD","--output",join(root,"dirty.html")]),/No verified saved input/);
 });

@@ -79,7 +79,7 @@ export function normalizeDirectUnit(raw: string): string {
 }
 
 // 분석 제공자가 쓰는 임시 폴더에서 단위와 읽기 증거만 가져온다. 완료 인증과 HTML은 가져오지 않는다.
-async function analyze(store: string, work: string, runner: string, session: Session, report: Report, deadline: number, provider: string) {
+async function analyze(store: string, work: string, runner: string, session: Session, report: Report, deadline: number, provider: string, publish: (message:string)=>void) {
   const scratch = mkdtempSync(join(store, "author-"));
   const units = join(scratch, "units");
   mkdirSync(units);
@@ -93,10 +93,16 @@ async function analyze(store: string, work: string, runner: string, session: Ses
     try {
       checkPrivate(scratch);
       const status = session.inspect(scratch);
+      publish("소스 확인 " + status.pages.filter(p=>p.stage==="source").length + "/" + status.pages.length +
+        " · 작성 단위 " + readdirSync(units).length);
       console.error(provider + " · " + status.pages.filter(p => p.stage === "source").length + "/" +
         status.pages.length + " pages with source · " + readdirSync(units).length + " units");
       if (status.pages.length) console.error(JSON.stringify(status.pages.map(p => [p.routeRef, p.stage])));
-    } catch { /* 작성 중인 단위는 저장이 끝난 후 다시 확인한다. */ }
+    } catch {
+      // 한 단위가 아직 유효하지 않아도 이전 진행률에서 멈춘 것처럼 보이지 않게 한다.
+      publish("분석 단위 작성 중 · 다음 검사 대기");
+      console.error("Direct · 단위 검증 대기 중");
+    }
   }, 15000);
   try {
     const prompt = [
@@ -110,6 +116,9 @@ async function analyze(store: string, work: string, runner: string, session: Ses
       "Choose project.width and project.height from the actual layout and breakpoints. Preserve desktop sidebars, tables, headers and responsive constraints. For a single-page site use its entry and meaningful same-URL states.",
       "Cite the entry, nested layouts and reused menus. Preserve exact componentRef on host elements and component rootRef where known, children, props, repeatRef, state conditions and call-site lines. Never guess a DOM mapping. Preserve same-document fragment links as props.href and the exact corresponding HTML target as props.id. Keep actual buttons inert (type button) and cite each source ID only once.",
       "Follow source styles including static CSS-in-JS, library themes and overrides. Record unresolved runtime styling separately. Use synthetic data and exclude contact details.",
+      provider === "codex" ? "Before returning run node " + JSON.stringify(join(runner,"session.mjs")) +
+        " check . once. If checks fail, read and evaluate missing citations or repair only affected units. Never fabricate read logs. Check at most once more." :
+        "Use units(op=check) before returning. Inspect any missing citations directly and repair only affected units, at most once.",
       "Recheck affected units and dependencies. Leave unchanged units intact. Independent QA follows separately.",
       JSON.stringify({ reusable: report.reuse, affected: report.stale, changes: report.plan.changes, screens: report.plan.pages })
     ].join("\n");
@@ -252,7 +261,7 @@ async function verify(store: string, work: string, runner: string, session: Sess
 }
 
 // 개발 트리와 배포 패키지 모두 동일한 1.1 모듈과 계약 파일을 사용한다.
-export async function directCommand(args: string[], cwd: string): Promise<void> {
+export async function directCommand(args: string[], cwd: string, publish: (message:string)=>void = () => {}): Promise<void> {
   const { values: v } = parseArgs({ args, options: {
     provider: {type:"string"}, "provider-status":{type:"boolean"},
     project: { type: "string" }, output: { type: "string" }, prepare: { type: "boolean" },
@@ -291,8 +300,8 @@ export async function directCommand(args: string[], cwd: string): Promise<void> 
   }
   if (v.watch) {
     const { watchDirect } = await import("./direct-watch.js");
-    await watchDirect(root, store, async () => {
-      await directCommand(args.filter(a => a !== "--watch"), cwd);
+    await watchDirect(root, store, async notify => {
+      await directCommand(args.filter(a => a !== "--watch"), cwd, notify);
       const pick = join(store, "current");
       const dir = existsSync(pick) ? readFileSync(pick, "utf8") : "";
       if (dir && !/^board-[\w-]+$/.test(dir)) throw Error("Invalid board");
@@ -322,6 +331,9 @@ export async function directCommand(args: string[], cwd: string): Promise<void> 
   if (!Number.isInteger(seconds) || seconds < 1 || seconds > 7200) throw Error("Invalid direct time budget");
   const deadline = Date.now() + seconds * 1000;
   const planned = report.plan;
+  const summary = "변경 " + planned.changes.length + " · 재분석 " + planned.affected.length +
+    " · 재사용 " + planned.reuse.length + " · 영향 화면 " + planned.pages.length;
+  publish(summary);
   const refresh = !!report.designOnly && !v.status && !v.prepare;
   const cold = automatic && !report.draftHit && !refresh;
   let incomplete: string | undefined;
@@ -339,12 +351,13 @@ export async function directCommand(args: string[], cwd: string): Promise<void> 
         throw Error("Cache changed. Check --status before continuing.");
       console.error("Direct · 재분석 " + planned.affected.length + " · 재사용 " + planned.reuse.length +
         " · 영향 화면 " + planned.pages.length + " · 변경 파일 " + planned.changes.length);
-      if (cold) work = await analyze(store, work, runner, session, report, deadline, provider);
+      if (cold) work = await analyze(store, work, runner, session, report, deadline, provider, publish);
       if (v.assemble || restore || refresh) session.finish(work);
       if (provider === "codex" && (cold || v.verify)) {
         const receipt = join(work, "completed.json");
         if (existsSync(receipt)) renameSync(receipt, join(work, "previous-" + randomUUID() + ".json"));
         try {
+          publish("독립 QA · " + summary);
           await verify(store, work, runner, session, inspect(work, session), deadline);
         } catch (error) {
           incomplete = error instanceof Error ? error.message : String(error);
@@ -357,6 +370,7 @@ export async function directCommand(args: string[], cwd: string): Promise<void> 
       unlinkSync(lock);
     }
   }
+  publish(summary);
   const html = join(work, "storyboard.html");
   const board = join(work, "storyboard.json");
   if (report.draftHit && !report.hit) incomplete ??= provider === "claude" ? "Claude draft only. Independent QA unavailable." : "Draft only. Check page issues and use --verify for independent QA.";

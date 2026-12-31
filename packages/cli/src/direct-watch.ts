@@ -13,11 +13,11 @@ async function poll() {
   try {
     const response = await fetch("status", {cache: "no-store"});
     if (!response.ok) throw Error();
-    const {state, hash, runs, limit} = await response.json();
+    const {state, hash, runs, limit, progress} = await response.json();
     const exhausted = runs >= limit && state !== "updating";
     const message = state === "failed" ? (hash ? "갱신 실패 · 이전 결과 표시" : "분석 실패")
       : state === "updating" ? "분석 중" : "스토리보드 갱신 완료";
-    bar.textContent = message + " · " + runs + "/" + limit + (exhausted ? " · 감시 한도 도달" : "");
+    bar.textContent = message + " · " + runs + "/" + limit + (progress ? " · " + progress : "") + (exhausted ? " · 감시 한도 도달" : "");
     if (hash && hash !== current) {
       current = hash;
       frame.src = "storyboard.html";
@@ -122,7 +122,7 @@ function snapshot(store: string, expected: string, allowedName: (name: string) =
  * 분석기의 허용 목록에서 변경을 감지하면 update를 직렬 실행한다. 최초 실행과 실패도 한도에 포함한다.
  * update가 반환한 HTML 해시와 일치하는 결과만 메모리에 교체하고 한도 도달 후에도 중지 신호까지 마지막 보드를 제공한다.
  */
-export async function watchDirect(root: string, store: string, update: () => Promise<string>,
+export async function watchDirect(root: string, store: string, update: (publish: (message:string)=>void) => Promise<string>,
   { signal, port = 0, limit = 8 }: { signal?: AbortSignal; port?: number; limit?: number } = {}): Promise<void> {
   if (signal?.aborted) return;
   if (!Number.isSafeInteger(limit) || limit < 1) throw Error("Expected a positive watch limit");
@@ -136,7 +136,7 @@ export async function watchDirect(root: string, store: string, update: () => Pro
 
   const route = "/" + randomUUID() + "/";
   let board: ReturnType<typeof snapshot> | undefined;
-  let host = "", state = "updating", runs = 0;
+  let host = "", state = "updating", runs = 0, progress = "";
   const server = createServer((req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -150,7 +150,7 @@ export async function watchDirect(root: string, store: string, update: () => Pro
     } else if (req.url === route) {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": wrapperPolicy }).end(wrapper);
     } else if (req.url === route + "status") {
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ state, hash: board?.hash ?? null, runs, limit }));
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ state, hash: board?.hash ?? null, runs, limit, progress }));
     } else if (board && req.url === route + "storyboard.html") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": board.csp }).end(board.html);
     } else {
@@ -189,7 +189,8 @@ export async function watchDirect(root: string, store: string, update: () => Pro
           previous = next;
           state = "updating";
           runs++;
-          const refreshed = snapshot(store, await update(), allowedName, stamps);
+          progress = "";
+          const refreshed = snapshot(store, await update(message => { progress = message; }), allowedName, stamps);
           previous = stamp(refreshed.binaries);
           board = refreshed;
           state = "ready";

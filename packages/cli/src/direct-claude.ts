@@ -20,9 +20,9 @@ const tools = [
   },
   {
     name: "units",
-    description: "Manage draft units. list, read by id, write a complete unit object, or remove an obsolete id.",
+    description: "Manage draft units. list, check current citations, read by id, write a complete unit object, or remove an obsolete id.",
     inputSchema: { type: "object", additionalProperties: false, required: ["op"], properties: {
-      op: { type: "string", enum: ["list", "read", "write", "remove"] },
+      op: { type: "string", enum: ["list", "read", "write", "remove", "check"] },
       id: { type: "string", pattern: idPattern.source }, unit: { type: "object" }
     } }
   }
@@ -51,6 +51,7 @@ async function serve(work: string, runner: string, deadline: number) {
     throw Error("Invalid analysis workspace");
   const reader = join(runner, "files.mjs");
   const { writeArtifact } = await import(pathToFileURL(reader).href);
+  const { checkDraft } = await import(pathToFileURL(join(runner,"session.mjs")).href);
   const { checkUnit } = await import(pathToFileURL(join(runner, "check.mjs")).href);
   function call(name: string, input: Record<string, unknown>) {
     if (Date.now() >= deadline) throw Error();
@@ -64,6 +65,13 @@ async function serve(work: string, runner: string, deadline: number) {
       });
     }
     if (name !== "units") throw Error();
+    if (op === "check") {
+      try { return JSON.stringify(checkDraft(work)); }
+      catch (error) {
+        if (error instanceof Error && error.message.startsWith("Unread citation ")) return error.message;
+        throw error;
+      }
+    }
     if (op === "list") return readdirSync(dir).filter(f => f.endsWith(".json")).join("\n");
     const id = op === "write" ? (unit as { id?: unknown })?.id : input.id;
     if (typeof id !== "string" || !idPattern.test(id)) throw Error();
