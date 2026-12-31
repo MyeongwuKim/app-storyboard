@@ -20,6 +20,7 @@ interface Report {
   stale: string[]; reuse: string[]; removed: string[]; orphanActions: string[];
 }
 interface Session {
+  snapshotUnits(work:string, normalize:typeof normalizeDirectUnit):()=>void;
   verifySample(work:string, root:string):void;
   resume(store:string,work:string,normalize:typeof normalizeDirectUnit,target?:string): {interrupted:boolean;continued:string[];repair:{name:string; reason:string}[];pending:string[]};
   init(work: string, root: string, model: string): void;
@@ -139,9 +140,12 @@ async function analyze(store: string, work: string, runner: string, session: Ses
   if(resume.interrupted) publish("중단 복구 · 재사용 후보 " + resume.continued.length);
   const instructions = join(dirname(runner), "prompts");
   console.error(provider + " · analysis · " + scratch);
+  const checkpoint = session.snapshotUnits(scratch, normalizeDirectUnit);
+  checkpoint();
   const poll = setInterval(() => {
     try {
       checkPrivate(scratch);
+      checkpoint();
       const count = readdirSync(units).filter(name=>name.endsWith(".json")).length;
       publish("분석 단위 작성 중 · " + count);
       console.error(provider + " · units " + count);

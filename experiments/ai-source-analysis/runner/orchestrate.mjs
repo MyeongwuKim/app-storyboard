@@ -34,6 +34,32 @@ export function serviceMap(work,board) {
 import {write,writeArtifact} from './files.mjs'
 import {prepareUnit} from './check.mjs'
 
+// 작성 중 덮어쓰기를 대비해 변경된 단위만 작업 공간 밖에 원자적으로 보관한다.
+// 유효한 JSON이어도 이 사본을 자동으로 조립하지 않는다.
+export function snapshotUnits(work,normalize) {
+  const dir=path.join(work,'units'), backup=work+'.snapshots', versions=new Map()
+  let created=false
+  return ()=>{
+    for(const name of fs.readdirSync(dir)){
+      if(!/^[a-z][a-z0-9_-]*\.json$/.test(name))continue
+      const file=path.join(dir,name)
+      const stat=fs.lstatSync(file)
+      if(!stat.isFile()||stat.nlink!==1)continue
+      const version=[stat.ino,stat.size,stat.ctimeMs].join(':')
+      if(versions.get(name)===version)continue
+      const raw=fs.readFileSync(file,'utf8')
+      try{
+        const unit=JSON.parse(normalize(raw))
+        prepareUnit(unit)
+        if(unit.id+'.json'!==name)continue
+      }catch{continue}
+      if(!created){fs.mkdirSync(backup,{mode:0o700});created=true}
+      writeArtifact(path.join(backup,name),raw)
+      versions.set(name,version)
+    }
+  }
+}
+
 // 실행자가 관리하는 지문은 모델의 출력 폴더 밖에 둔다. 작업 중인 파일은 기존 보드에 합치지 않는다.
 export function resumePlan(store,work,index,contract,normalize,target) {
   const pointer=path.join(store,'pending.json')
@@ -67,9 +93,23 @@ export function resumePlan(store,work,index,contract,normalize,target) {
       // 재중단해도 격리한 파일은 다시 검사한다. 분석자가 제출한 새 단위만 격리를 해제한다.
       const dir=submitted.has(name)?units:repair
       try{
-        const raw=normalize(fs.readFileSync(path.join(dir,name),'utf8')), unit=JSON.parse(raw)
-        prepareUnit(unit)
-        if(name!==unit.id+'.json')throw Error('unit name')
+        function load(folder){
+          const raw=normalize(fs.readFileSync(path.join(folder,name),'utf8')), unit=JSON.parse(raw)
+          prepareUnit(unit)
+          if(name!==unit.id+'.json')throw Error('unit name')
+          return {unit,raw}
+        }
+        let parsed,held=dir===repair
+        try{parsed=load(dir)}catch(e){
+          if(held)throw e
+          for(const backup of [source+'.snapshots',repair]){
+            if(!fs.existsSync(path.join(backup,name)))continue
+            try{parsed=load(backup);break}catch{continue}
+          }
+          if(!parsed)throw e
+          held=true
+        }
+        const {unit,raw}=parsed
         const files=new Set([...unit.files,...(unit.sources||[]).map(s=>s.file)])
         if(!files.size)throw Error('no source')
         for(const f of files){
@@ -81,7 +121,7 @@ export function resumePlan(store,work,index,contract,normalize,target) {
           const read=lines.get(s.file)
           for(let n=s.line;n<=(s.end??s.line);n++)if(!read?.has(n))throw Error('missing citation '+s.file+':'+n)
         }
-        valid.set(unit.id,{unit,raw,held:dir===repair})
+        valid.set(unit.id,{unit,raw,held})
       }catch(e){
         const location=/^data(\/[A-Za-z0-9_/-]+) must /.exec(e.message)
         const reason=/^(missing citation |changed dependency|no source)/.test(e.message)
@@ -111,7 +151,7 @@ export function resumePlan(store,work,index,contract,normalize,target) {
         }
         valid.delete(id)
         changed=true
-        result.repair.push({name:id+'.json',reason:'dependency needs review',draft:true})
+        result.repair.push({name:id+'.json',reason:unit.dependsOn.some(d=>!valid.has(d))?'dependency needs review':'draft needs review',draft:true})
       }
     }while(changed)
     for(const [id,{unit,raw}] of valid){

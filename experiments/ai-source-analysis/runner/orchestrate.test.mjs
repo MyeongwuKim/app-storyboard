@@ -54,6 +54,7 @@ test('a missing source owner retains cited drafts for repair outside the assembl
   assert.deepEqual(plan.continued,[])
   assert.deepEqual(fs.readdirSync(path.join(next,'units')),[])
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(next,'repair/inv.json'))),unit)
+  fs.writeFileSync(path.join(next,'units/inv.json'),'{')
   const third=attempt('three')
   const retry=resumePlan(dir,dir,index,'1',s=>s,third)
   assert.deepEqual(retry.repair,plan.repair)
@@ -100,4 +101,30 @@ test('overlong repeated style imports preserve first-use order without permittin
   assert.deepEqual(visual.sheets,['main','shared','theme'])
   visual.sheets=Array.from({length:25},(_,i)=>'style'+i)
   assert.throws(()=>prepareUnit(unit),/sheets/)
+})
+
+test('a truncated rewrite recovers only the previous complete draft for explicit review',async t=>{
+  const {snapshotUnits}=await import('./orchestrate.mjs')
+  const dir=base(t),index={files:{a:{hash:'1',imports:[]}}}
+  const first=path.join(dir,'author-one'),next=path.join(dir,'author-two')
+  for(const d of [dir,first,next]){
+    fs.mkdirSync(path.join(d,'units'),{recursive:true})
+    write(path.join(d,'session.json'),{root:'test'})
+  }
+  resumePlan(dir,dir,index,'1',s=>s,first)
+  const file=path.join(first,'units','page.json')
+  const unit={id:'page',files:['a'],dependsOn:[],sources:[{id:'e',file:'a',line:1}]}
+  write(file,unit)
+  fs.writeFileSync(path.join(first,'reads.ndjson'),JSON.stringify({op:'read',visited:[{file:'a',hash:'1',lines:[1]}]}))
+  const poll=snapshotUnits(first,s=>s)
+  poll()
+  fs.writeFileSync(file,'{"id":')
+  poll()
+  fs.unlinkSync(file)
+  assert.deepEqual(resumePlan(dir,dir,index,'1',s=>s).repair,[])
+  fs.writeFileSync(file,'{"id":')
+  const plan=resumePlan(dir,dir,index,'1',s=>s,next)
+  assert.deepEqual(plan.continued,[])
+  assert.equal(plan.repair[0].draft,true)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(next,'repair/page.json'))),unit)
 })

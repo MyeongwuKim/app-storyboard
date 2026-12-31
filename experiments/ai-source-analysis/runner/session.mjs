@@ -1,3 +1,4 @@
+export {snapshotUnits} from './orchestrate.mjs'
 import {serviceMap,resumePlan} from './orchestrate.mjs'
 // 분석 단위는 분석자가 정한다. 저장된 입력과 의존성 지문으로만 재사용 여부를 판단한다.
 import { prepareVisuals } from './visual.mjs'
