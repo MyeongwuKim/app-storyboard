@@ -63,28 +63,28 @@ async function record(root, width, expected, names) {
 }
 
 async function replay(width, original) {
-  const url = "https://benchmark.invalid/";
-  const context = await browser.newContext({
-    viewport: { width: original ? width : 1440, height: original && width === 390 ? 844 : 900 },
-    offline: true, serviceWorkers: "block", acceptDownloads: false,
-    reducedMotion: "reduce", timezoneId: "UTC", locale: "en-US",
-  });
-  const errors = [];
-  await context.route("**/*", route => {
-    if (route.request().url() !== url) {
-      errors.push("external request");
-      return route.abort();
-    }
-    const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
-    return route.fulfill({ body: original ? app : board, contentType: "text/html; charset=utf-8",
-      headers: original ? {"Content-Security-Policy": policy} : {} });
-  });
-  const page = await context.newPage();
-  page.setDefaultTimeout(1500);
-  page.on("pageerror", e => errors.push(e.message));
-  const root = page.locator(original ? ".todoapp" : ".chosen .mount").first();
-  const names = original ? new Map() : aliases;
   for (const [index, path] of truth.paths.entries()) {
+    const url = "https://benchmark.invalid/";
+    const context = await browser.newContext({
+      viewport: { width: original ? width : 1440, height: original && width === 390 ? 844 : 900 },
+      offline: true, serviceWorkers: "block", acceptDownloads: false,
+      reducedMotion: "reduce", timezoneId: "UTC", locale: "en-US",
+    });
+    const errors = [];
+    await context.route("**/*", route => {
+      if (route.request().url() !== url) {
+        errors.push("external request");
+        return route.abort();
+      }
+      const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
+      return route.fulfill({ body: original ? app : board, contentType: "text/html; charset=utf-8",
+        headers: original ? {"Content-Security-Policy": policy} : {} });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(1500);
+    page.on("pageerror", e => errors.push(e.message));
+    const root = page.locator(original ? ".todoapp" : ".chosen .mount").first();
+    const names = original ? new Map() : aliases;
     const i = index + 1;
     const ref = oracle.find(row => row.width === width && row.i === i);
     assert.equal(ref.s.length, path.length);
@@ -115,8 +115,8 @@ async function replay(width, original) {
     if (errors.length) row.error = errors.splice(0).join(", ");
     row.pass = !row.error && row.s.length === ref.s.length && row.s.every(step => step.pass);
     if (!original) row.legacy = !row.error && row.s.length === ref.s.length && row.s.every(step => step.legacy);
+    await context.close();
   }
-  await context.close();
 }
 
 try {
