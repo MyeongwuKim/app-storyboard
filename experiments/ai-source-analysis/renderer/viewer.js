@@ -682,7 +682,11 @@ function renderScreen(parent, s, state) {
   }
   // 문서 폭과 배경은 카드 내부에서만 적용한다. 컨테이너 너비를 프레임 크기로 쓰지 않는다.
   const id = s.layoutRef ? get(s.layoutRef).rootRef : state.rootRef
-  const bodyStyle = get(id).computed?.bodyStyle
+  const { visual, computed } = get(id)
+  const bodyStyle = computed?.bodyStyle
+  // 기존 분석본은 전역 글꼴을 클래스 없는 루트에 합쳐 저장한다. 패키지 본문과 유틸리티 리셋은 유지한다.
+  if (!bodyStyle && visual?.sheets?.length && !visual.classes && computed?.style?.fontFamily &&
+      !computed.issue && !project.stack.some(name => /tailwind/i.test(name))) root.classList.add('source-document')
   let container = root
   if (bodyStyle) {
     container = add(root, 'div', undefined, 'source-body')

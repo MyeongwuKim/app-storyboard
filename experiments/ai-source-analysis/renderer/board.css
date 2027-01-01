@@ -993,7 +993,14 @@ button:focus-visible {
 .mount .source-body :where(*) {
   box-sizing: revert;
 }
-.mount .source-body :is(h1, h2, h3, h4, p, ul, ol) {
+.mount.source-document {
+  line-height: normal;
+}
+.mount .source-body :is(h1, h2, h3, h4, p, ul, ol),
+.mount.source-document :is(h1, h2, h3, h4, p, ul, ol) {
   margin: revert;
   padding: revert;
+}
+.mount.source-document :is(ul, ol) {
+  list-style: revert;
 }

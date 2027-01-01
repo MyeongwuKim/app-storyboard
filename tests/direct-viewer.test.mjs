@@ -651,3 +651,27 @@ test("recorded textarea, select and radio values use their stored state without 
     else assert.equal(await control.inputValue(),"blue");
   }
 });
+
+test("plain stylesheet documents retain native block spacing while explicit source overrides win", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline: true });
+  const metrics = el => {
+    const style = getComputedStyle(el);
+    return [style.lineHeight, style.marginTop, el.offsetHeight];
+  };
+  await page.setContent('<!doctype html><html lang="ko"><div style="font:16px sans-serif"><h1>Portfolio</h1></div>');
+  const expected = await page.locator("h1").evaluate(metrics);
+  await page.setContent(documentFixture(false, false, false, board => {
+    const section = board.elements.find(e => e.id === "section");
+    delete section.style;
+    section.tag = "div";
+    section.visual = { sheets: ["src"] };
+    section.computed = { style: { fontFamily: "sans-serif" } };
+    delete board.elements.find(e => e.id === "heading").style;
+    Object.assign(board.elements.find(e => e.id === "label"), { tag: "p", style: { marginTop: "3px" } });
+  }));
+  await page.click('[data-page="two"]');
+  assert.deepEqual(await page.locator(".chosen h1").evaluate(metrics), expected);
+  assert.equal((await page.locator(".chosen p").evaluate(metrics))[1], "3px");
+});
