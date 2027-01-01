@@ -114,10 +114,12 @@ export function resumePlan(store,work,index,contract,normalize,target) {
     const fragments=path.join(source,'fragments')
     const submitted=new Set(fs.readdirSync(units))
     const names=new Set([...submitted,...(fs.existsSync(repair)?fs.readdirSync(repair):[]),...(fs.existsSync(fragments)?fs.readdirSync(fragments):[])])
+    let sameIndex
     for(const name of names){
       if(!name.endsWith('.json'))continue
       // 재중단해도 격리한 파일은 다시 검사한다. 분석자가 제출한 새 단위만 격리를 해제한다.
       const dir=submitted.has(name)?units:fs.existsSync(path.join(repair,name))?repair:fragments
+      let draftRaw
       try{
         function evidence(unit){
           const files=new Set([...unit.files,...(unit.sources||[]).map(s=>s.file)])
@@ -158,6 +160,7 @@ export function resumePlan(store,work,index,contract,normalize,target) {
           held=true
         }
         const {unit,raw}=parsed
+        draftRaw=raw
         evidence(unit)
         valid.set(unit.id,{unit,raw,held})
       }catch(e){
@@ -165,13 +168,21 @@ export function resumePlan(store,work,index,contract,normalize,target) {
         const reason=/^(missing citation |changed dependency|no source)/.test(e.message)
           ? e.message : location ? 'invalid unit '+location[1] : 'invalid unit'
         // 불완전한 텍스트는 AI가 식별자와 인용을 찾을 때만 사용한다. 조립 입력과 분리한다.
-        const fragment=e instanceof SyntaxError && JSON.stringify(index.files)===JSON.stringify(prior.files) && /^[a-z][a-z0-9_-]*\.json$/.test(name)
+        const unchanged=/^[a-z][a-z0-9_-]*\.json$/.test(name) && (sameIndex??=JSON.stringify(index.files)===JSON.stringify(prior.files))
+        const fragment=e instanceof SyntaxError && unchanged
+        // 현재 소스와 일치해도 인용이 부족한 단위는 재검증용으로만 격리한다.
+        const draft=unchanged && draftRaw!==undefined && (reason==='no source'||reason.startsWith('missing citation '))
+        if(draft && target){
+          const folder=path.join(target,'repair')
+          fs.mkdirSync(folder,{recursive:true,mode:0o700})
+          writeArtifact(path.join(folder,name),draftRaw)
+        }
         if(fragment && target){
           const folder=path.join(target,'fragments')
           fs.mkdirSync(folder,{recursive:true,mode:0o700})
           writeArtifact(path.join(folder,name),fs.readFileSync(path.join(dir,name)))
         }
-        result.repair.push({name,reason,...(fragment?{fragment:true}:{})})
+        result.repair.push({name,reason,...(draft?{draft:true}:{}),...(fragment?{fragment:true}:{})})
       }
     }
     // 다른 단위가 선언한 인용도 재사용 조건이다. 누락되거나 모호한 출처는 재검토한다.
