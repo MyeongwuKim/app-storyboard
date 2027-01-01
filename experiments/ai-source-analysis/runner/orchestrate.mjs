@@ -16,7 +16,9 @@ export function serviceMap(work,board) {
       throw Error('Invalid service group screen')
     return {name,screenRefs:[...new Set(screenRefs)]}
   })
-  const journeys=raw.journeys.map(({goal,transitionRefs})=>{
+  // 여정 제목을 name으로만 받은 경우에도 같은 전환과 연속성 검사를 적용한다.
+  const journeys=raw.journeys.map(({name,goal=name,transitionRefs})=>{
+    if(name!==undefined && name!==goal)throw Error('Invalid journey title')
     if(!text(goal)||!Array.isArray(transitionRefs)||!transitionRefs.length)throw Error('Invalid journey')
     let last
     for(const id of transitionRefs){

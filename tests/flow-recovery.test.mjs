@@ -87,3 +87,17 @@ test('navigation extension permits only its exact predecessor for interrupted wo
   assert.deepEqual(restore(previous).continued,[])
   assert.equal(restore(previous).repair[0].reason,'changed dependency')
 })
+
+test('a single journey name may label the goal but cannot replace a conflicting goal or a missing step',async t=>{
+  const {serviceMap}=await import('../experiments/ai-source-analysis/runner/orchestrate.mjs')
+  const dir=temp(t)
+  const board={screens:[],transitions:[{id:'open',from:'closed',to:'opened'}]}
+  const check=journey=>{
+    fs.writeFileSync(path.join(dir,'map.json'),JSON.stringify({purpose:'test',groups:[],journeys:[journey]}))
+    return serviceMap(dir,board)
+  }
+  const journey={name:'Open dialog',transitionRefs:['open']}
+  assert.deepEqual(check(journey).journeys,[{goal:'Open dialog',transitionRefs:['open']}])
+  for(const goal of ['Close dialog',null,''])assert.throws(()=>check({...journey,goal}),/Invalid journey/)
+  assert.throws(()=>check({...journey,transitionRefs:['open','missing']}),/Unlinked/)
+})
