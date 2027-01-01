@@ -3,7 +3,7 @@ import {serviceMap,resumePlan,saveUnit} from './orchestrate.mjs'
 // 분석 단위는 분석자가 정한다. 저장된 입력과 의존성 지문으로만 재사용 여부를 판단한다.
 import { detectDevices } from './devices.mjs'
 import { prepareVisuals } from './visual.mjs'
-import { progress, orphans } from './quality.mjs'
+import { progress, orphans, reviewContinuity } from './quality.mjs'
 import { render } from '../renderer/render.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -339,9 +339,9 @@ export function verifySample(work,root) {
 export function checkDraft(work) {
   const {board,inputs,session} = collect(work)
   validate(board,true)
-  serviceMap(work,board)
+  const map = serviceMap(work,board)
   usage(work,session,inputs,board.sources)
-  return {checked:board.sources.length}
+  return {checked:board.sources.length, review:reviewContinuity(board,map)}
 }
 
 // 초안은 부분 재사용할 수 있지만 원본 대조와 브라우저 검증을 통과해야 완료된다.
