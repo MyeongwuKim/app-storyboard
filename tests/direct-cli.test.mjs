@@ -237,7 +237,7 @@ process.stdin.on("end",()=>{
   await chmod(provider,0o700);
   const run=async(...args)=>JSON.parse((await exec(process.execPath,[cli,"direct","--project",project,"--output",output,...args],
     {env:{...process.env,APP_STORYBOARD_CODEX:provider,APP_STORYBOARD_MAX_AI_CALLS:"1"}})).stdout);
-  await assert.rejects(run(),/failed or timed out/);
+  await assert.rejects(run(),/Codex analysis failed .*exit 1/);
   const info=await run("--status");
   assert.deepEqual(info.recovery.continued,["inventory"]);
   assert.deepEqual(info.recovery.pending,["r"]);

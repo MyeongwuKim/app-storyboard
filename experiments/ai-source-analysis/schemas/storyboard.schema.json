@@ -494,6 +494,11 @@
         "params":{"type":"object","additionalProperties":{"type":"string"}},
         "query":{"type":"object","additionalProperties":{"type":"string"}},
         "preserveQuery":{"type":"boolean"},
+        "navigation":{"type":"object","additionalProperties":false,"required":["mode"],"properties":{
+          "mode":{"enum":["push","replace","back"]},
+          "state":{"type":"string","minLength":1},
+          "when":{"enum":["query-only","bound-row","previous-state"]}
+        }},
         "binding":{"type":"object","required":["sampleRef","key","value"],"additionalProperties":false,
           "properties":{"sampleRef":{"type":"string","minLength":1},"key":{"type":"string","minLength":1},"value":{"type":"string","minLength":1}}},
         "to": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"},
