@@ -19,6 +19,6 @@ jobs:
           node-version: 24
       - run: npm ci --ignore-scripts
       - run: npx --no-install playwright install --with-deps chromium
-      - run: npm run typecheck
       - run: npm run build
+      - run: npm run typecheck
       - run: node --test --test-concurrency=2 tests/benchmark*.test.mjs tests/direct-viewer.test.mjs experiments/ai-source-analysis/runner/*.test.mjs
