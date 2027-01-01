@@ -254,6 +254,23 @@ function checkLayout(board, partial, variants) {
       )
     const el = byId.get(t.actionRef).elementRef
     const binding = t.binding
+    const when = t.navigation?.when
+    if (when) {
+      demand(t.to && t.status !== 'unknown' && !byId.get(t.actionRef).condition, 'Guarded navigation ' + t.id)
+      demand((when === 'previous-state') === (t.navigation.mode === 'back'), 'Invalid history mode ' + t.id)
+      if (when === 'query-only')
+        demand(t.status === 'source' && t.condition && t.destinationRouteRef && Object.keys(t.query || {}).length,
+          'Missing query example ' + t.id)
+      if (when === 'bound-row') {
+        const segments = byId.get(t.destinationRouteRef)?.path.split('/') || []
+        const keys = segments.flatMap(segment => {
+          const match = /^:([\w-]+)\??$/.exec(segment) || /^\[(?:\.\.\.)?([\w-]+)\]$/.exec(segment)
+          return match ? [match[1]] : []
+        })
+        demand(!t.condition && binding && keys.every(key => Object.hasOwn(t.params || {}, key)) &&
+          keys.some(key => t.params[key] === '{{' + binding.key + '}}'), 'Missing route row ' + t.id)
+      }
+    }
     let row
     if (binding) {
       const { sampleRef, key, value } = binding
