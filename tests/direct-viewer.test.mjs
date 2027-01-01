@@ -652,6 +652,36 @@ test("recorded textarea, select and radio values use their stored state without 
   }
 });
 
+test("query qualifiers replay the recorded example, back requires an observed push", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const guarded of [false, true]) {
+    const p = await browser.newPage({offline:true});
+    p.setDefaultTimeout(2400);
+    await p.setContent(documentFixture(false,false,true,b => {
+      const go = b.transitions[0];
+      Object.assign(go,{to:"me",destinationRouteRef:"profile",query:{sort:"new"},
+        condition:guarded ? "permission required" : "optional sort key",
+        navigation:guarded ? {mode:"push"} : {mode:"push",when:"query-only"}});
+      b.elements[1].actionRefs = ["back"];
+      b.actions.push({...b.actions[0],id:"back",kind:"history",elementRef:"section"});
+      for (const to of ["start","extra"]) b.transitions.push({
+        id:"return."+to,sourceRefs:go.sourceRefs,from:"me",actionRef:"back",status:"source",
+        to,change:"Back",condition:"previous entry "+to,navigation:{mode:"back",when:"previous-state"}});
+    }));
+    await p.click(".chosen button[data-key=open]");
+    const id = () => p.locator(".chosen").getAttribute("data-id");
+    assert.equal(await id(),guarded ? "start" : "me");
+    if (guarded) continue;
+    await p.click(".chosen [data-key=section]");
+    assert.equal(await id(),"start");
+    await p.click('[data-page="two"]');
+    await p.click(".chosen [data-key=section]");
+    assert.equal(await id(),"me");
+    assert.ok(await p.isVisible("#facts"));
+  }
+});
+
 test("plain stylesheet documents retain native block spacing while explicit source overrides win", async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -674,4 +704,13 @@ test("plain stylesheet documents retain native block spacing while explicit sour
   await page.click('[data-page="two"]');
   assert.deepEqual(await page.locator(".chosen h1").evaluate(metrics), expected);
   assert.equal((await page.locator(".chosen p").evaluate(metrics))[1], "3px");
+});
+
+test("a bound example must identify a parameter of the actual destination", () => {
+  assert.throws(() => documentFixture(false,false,true,b => {
+    b.routes[1].path = "/profiles/[id]";
+    Object.assign(b.transitions[0],{to:"me",destinationRouteRef:"profile",
+      binding:{sampleRef:"users",key:"id",value:"1"},params:{other:"{{id}}"},
+      navigation:{mode:"push",when:"bound-row"}});
+  }), /Missing route row/);
 });

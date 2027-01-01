@@ -99,9 +99,15 @@ function pathLabel(t) {
       return slash + encodeURIComponent(bind(t.params[name]).toWellFormed())
     return optional && t.params ? '' : literal
   })
+  .replace(/(^|\/)\[(\[)?(\.\.\.)?([\w-]+)\](\])?(?=\/|$)/g, (literal, slash, optional, spread, name, closing) => {
+    if (!!optional !== !!closing) return literal
+    if (!Object.hasOwn(t.params || {}, name)) return optional && t.params ? '' : literal
+    const value = bind(t.params[name]).toWellFormed()
+    return slash + (spread ? value.split('/').map(encodeURIComponent).join('/') : encodeURIComponent(value))
+  })
   const query = new URLSearchParams()
   for (const [name, value] of Object.entries(t.query || {})) query.set(name, bind(value))
-  return path + (query.size ? '?' + query : '') + (t.preserveQuery ? ' · 기존 쿼리 유지' : '')
+  return (path || '/') + (query.size ? '?' + query : '') + (t.preserveQuery ? ' · 기존 쿼리 유지' : '')
 }
 const destLabel = (t) => destination(t)?.name || pathLabel(t) || '미확인'
 function report(parent, r) {
@@ -254,6 +260,7 @@ function inspectAction(t, where) {
   add(facts, 'p', where.name + ' → ' + destLabel(t))
   add(facts, 'div', [a.trigger, a.handler].join(' · '), 'code')
   add(facts, 'p', [a.condition, t.condition, t.change, t.reason].filter(Boolean).join('\n'))
+  if (t.navigation) add(facts, 'p', [t.navigation.mode, t.navigation.state].filter(Boolean).join(' · '))
   if (pathLabel(t)) add(facts, 'div', pathLabel(t), 'code')
   if (inactive(get(a.elementRef))) add(facts,'p','비활성화된 요소 · 동작 미지원')
   if (t.binding) add(facts, 'p', '예시 행 · ' + t.binding.key + ' = ' + t.binding.value)
@@ -417,7 +424,9 @@ function revealFragment(action, state) {
   return bottom > top
 }
 
-function simulate(t) {
+// Only a push observed in this simulation establishes a known return state.
+let lastPush
+function simulate(t, origin) {
   if (inactive(get(get(t.actionRef).elementRef)) || t.status === 'unknown') return
   const state = destination(t)
   if (!state) return
@@ -432,6 +441,7 @@ function simulate(t) {
   }
   const previous = doubleTrigger(t.actionRef) && cardMap.get(selectedId())?.querySelector('.mount')
   select(get(state.screenRef), state)
+  if (origin && t.navigation?.mode === 'push') lastPush = { from: origin.id, to: state.id }
   if (previous) focusEditor(t, previous, cardMap.get(state.id)?.querySelector('.mount'))
   if (!revealFragment(get(t.actionRef), state)) {
     notify('상태 예시 · 문서 안의 정확한 위치는 미확인')
@@ -443,15 +453,23 @@ function simulate(t) {
       get(t.actionRef).label +
       ' → ' +
       state.name +
-      (t.binding ? ' · ' + pathLabel(t) : ''),
+      (t.binding || t.query || t.preserveQuery ? ' · ' + pathLabel(t) : ''),
   )
 }
 function activate(e, state, el) {
   if (inactive(e)) return
   const options = flows(state.id).filter((t) => e.actionRefs.includes(t.actionRef) && bound(t, el))
+  // Guards are not executable expressions. Only use the explicitly typed, validated examples.
+  if (options.length && options.every(t => t.navigation?.when === 'previous-state')) {
+    const match = options.filter(t => lastPush?.to === state.id && lastPush.from === t.to)
+    if (match.length === 1) return simulate(match[0], state)
+  }
   if (options.length === 1) {
     const t = options[0]
-    if (t.status === 'source' && destination(t) && !t.condition && !get(t.actionRef).condition) simulate(t)
+    const when = t.navigation?.when
+    const confirmed = when === 'bound-row' || when === 'query-only' ||
+      (!when && t.status === 'source' && !t.condition && !get(t.actionRef).condition)
+    if (confirmed && destination(t)) simulate(t, state)
     else if (!t.to && t.destinationRouteRef && t.status !== 'unknown') {
       const action = get(t.actionRef)
       const route = get(t.destinationRouteRef)
@@ -467,7 +485,7 @@ function activate(e, state, el) {
         !t.query &&
         !t.binding &&
         routePage(t)?.defaultStateRef &&
-        !/[:*?]/.test(route.path) &&
+        !/[:*?\[]/.test(route.path) &&
         (flowKind(t, state.id) === 'nav' ||
           /^(navigation|navigate|route|link|interaction)$/i.test(action.kind))
       if (direct) openExample(t, state)
@@ -792,6 +810,7 @@ function syncSelection() {
 
 function choose(s, state) {
   if (page === s && current === state) return
+  lastPush = undefined
   clearJourney()
   const old = boxes.get(state?.id || s.id)
   const transient = current && current.id !== page.defaultStateRef && !expanded.has(page.id)
@@ -805,6 +824,7 @@ function choose(s, state) {
 }
 
 function select(s, state, keepJourney = false) {
+  lastPush = undefined
   const sim = !pane.hidden && pane.dataset.dev === 'sim'
   const previous = current
   if (!keepJourney) clearJourney()
@@ -981,6 +1001,8 @@ function layoutGroups() {
 }
 
 function draw() {
+  // 카드 집합은 즉시 바뀌지만 새 선은 다음 프레임에 측정한다. 사라진 카드로 가는 선도 함께 걷어낸다.
+  $('edges').replaceChildren()
   for (const el of $('cards').querySelectorAll('.layout-band')) el.remove()
   groups = visibleGroups()
   layoutGroups()
@@ -1142,7 +1164,7 @@ function connections() {
       dest = visible.get(target(t))
     if (!src || !dest || src === dest) return
     // 출발지와 목적지가 같아도 상태 시뮬레이션과 경로 예시의 근거는 섞지 않는다.
-    const key = JSON.stringify([src, dest, t.status, Boolean(t.to)])
+    const key = edgeKey(src, dest, t)
     if (!bundles.has(key)) bundles.set(key, { key, src, dest, items: [] })
     bundles.get(key).items.push({ from, t })
   }
@@ -1167,6 +1189,10 @@ function connections() {
     for (const t of flows(selectedId())) include(selectedId(), t)
   }
   return [...bundles.values()].sort((a, b) => priority(a) - priority(b))
+}
+
+function edgeKey(src, dest, t) {
+  return JSON.stringify([src, dest, t.status, Boolean(t.to)])
 }
 
 function priority(edge) {
@@ -1198,6 +1224,21 @@ function inspectEdge(edge, entry = edge.items[0]) {
     }
     choices.open = true
     facts.prepend(choices)
+  }
+  // 연결 깊이와 탐색 기준을 유지한 채 선택한 동작의 실제 출발·도착 카드를 드러낸다.
+  const dest = target(t)
+  for (const [id, card, label] of [[from, edge.src, '출발'], [dest, edge.dest, '도착']]) {
+    if (id === card) continue
+    const reveal = button(facts, '접힌 ' + label + ' 상태 보기 · ' + get(id).name, () => {
+      if (!visible.has(from) || !visible.has(dest)) return notify('현재 연결 깊이 밖의 이동입니다.')
+      closePanel()
+      expanded.add(owner(id).id)
+      draw()
+      selectedEdge = edgeKey(visible.get(from), visible.get(dest), t)
+      fitBox(boxes.get(id), compact.matches ? 12 : 54)
+    })
+    reveal.dataset.revealState = id
+    facts.prepend(reveal)
   }
   schedule()
 }
@@ -1310,8 +1351,10 @@ function drawEdges() {
     const points = connector(a, b, y, endY, used)
     const d = rounded(points)
     const label =
+      (from !== src ? '접힌 출발 상태 · ' : '') +
       get(from).name +
       ' → ' +
+      (target(t) !== dest ? '접힌 도착 상태 · ' : '') +
       destLabel(t) +
       ' · ' +
       get(t.actionRef).label +
@@ -1324,6 +1367,8 @@ function drawEdges() {
       'data-kind': flowKind(t, from),
       'data-src': src,
       'data-dest': dest,
+      'data-from': from,
+      'data-to': t.to || '',
     })
     svg(group, 'title', {}).textContent = label
     svg(group, 'path', {
