@@ -1296,3 +1296,31 @@ React의 지연 로딩 중에도 내비게이션과 `role="status"` 안내가 �
 - experiments/ai-source-analysis/runner/devices.mjs
 - experiments/ai-source-analysis/runner/visual.mjs
 - experiments/ai-source-analysis/renderer/viewer.js
+
+## 보드 확대율과 화면 누락이 시각 회귀 판정에 미친 영향
+
+### 문제
+
+같은 모바일 원본을 비교해도 뷰어 일부가 캡처에 섞였다. 사라졌던 브랜드가 다시 표시되자 기존에 잴 수 없던 글꼴까지 새 회귀로 판정됐다.
+
+### 원인
+
+캔버스 변환을 풀면 ResizeObserver가 재배치했다. 요소별 비교에서 미측정 속성에 오차 0을 부여하면 미측정과 정확히 일치한 상태를 구분할 수 없다.
+
+### 해결
+
+실제 DOM 좌표는 확대 배율을 보정하고 촬영할 때만 스크롤을 복사한 프레임을 고정한다. 이전 요소가 없을 때는 존재 여부를 비교하고 크기와 스타일의 누락된 측정치는 미판정으로 남긴다.
+
+### 개선 결과
+
+모바일 기본 기기 실패는 검출되고, 복원된 요소의 글꼴 차이는 원본 대비 차이로만 남았다. 비교할 수 없는 크기의 화면 간 픽셀 점수도 생성하지 않는다.
+
+### 검증
+
+Playwright에서 회귀본과 보완본을 비교하고 별도 사본에 넣은 다섯 가지 결함을 확인했다. 구체적인 범위는 BENCHMARK_PROGRESS.md에 기록했다.
+
+### 관련 코드
+
+- packages/cli/src/benchmark-browser.ts
+- packages/cli/src/benchmark.ts
+- packages/cli/src/benchmark-score.ts
