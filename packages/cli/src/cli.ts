@@ -42,6 +42,8 @@ const help = [
   "app-storyboard analyze [--session <alias>] [--guest | --reauth | --forget-session] [--storage-state <test-session.json|->]",
   "app-storyboard analyze --verbose",
   "app-storyboard analyze --viewport <mobile|desktop|tablet|WIDTHxHEIGHT>",
+  "app-storyboard benchmark --board <storyboard.json> --output <new-directory> [--truth <sample.json>] [--project <dir>] [--map <map.json>] [--usage <usage.ndjson>] [--cases <cases.json>] [--trusted-html] [--baseline <report.json>] [--version <label>] [--gate]",
+  "app-storyboard benchmark --show <report.json>",
   "app-storyboard compare --project <dir> --from <branch|commit> --to <branch|commit> [--store <dir>] --output <new.html>",
   "app-storyboard compare --before <old.json> --after <new.json> --output <new.html>",
   "app-storyboard mcp --board <storyboard.json>",
@@ -82,6 +84,10 @@ async function main(workflow?: AnalysisWorkflow): Promise<AnalysisSummary | void
   }
 
   const cwd = process.cwd();
+  if (command === "benchmark") {
+    const { benchmarkCommand } = await import("./benchmark.js");
+    return benchmarkCommand(args, cwd);
+  }
   if (command === "compare") {
     const { compareCommand } = await import("./direct-compare.js");
     return compareCommand(args,cwd);
