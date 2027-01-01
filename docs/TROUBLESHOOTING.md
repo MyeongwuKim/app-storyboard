@@ -1352,3 +1352,30 @@ continuity.test.mjs와 Playwright 표본 결과를 ACCURACY_PROGRESS.md에 기�
 - experiments/ai-source-analysis/runner/quality.mjs
 - experiments/ai-source-analysis/runner/session.mjs
 - packages/cli/src/direct-command.ts
+
+## 전환이 저장돼 있어도 입력과 편집이 실행되지 않은 문제
+
+### 문제
+
+기기별 12개 입력 경로 중 6개만 동작했다. 입력을 허용한 뒤에도 Enter 제출 후 숨은 확인 버튼이 남아 다음 조작을 막았다.
+
+### 원인
+
+입력 필드를 모두 읽기 전용으로 고정하고 클릭만 연결했다. 텍스트 변경 직후의 저장 예시와 후속 키 이벤트도 연결되지 않았다. 화면 전환으로 패널을 숨길 때 이전 결정과 임시 값이 DOM에 남았다.
+
+### 해결
+
+현재 반복 행과 필드의 저장된 입력 예시를 대조한 뒤 연결할 수 있는 다음 이벤트만 시뮬레이션한다. 새 입력과 전환에서 오래된 선택지를 비우고 명시적으로 읽기 전용인 필드의 클릭은 유지한다.
+
+### 개선 결과
+
+같은 JSON 재렌더로 두 경로를 복구했고 패키지 스타일을 적용해 전체 선택도 복구했다. 편집 중인 행을 레이블로 세는 검사의 한계와 임의 문자열 미지원은 남았다.
+
+### 검증
+
+tests/direct-viewer.test.mjs와 INTERACTION_PROGRESS.md에 기기별 동작 및 고정 기준과 보조 검사를 구분해 기록했다.
+
+### 관련 코드
+
+- experiments/ai-source-analysis/renderer/interaction.js
+- experiments/ai-source-analysis/renderer/viewer.js
