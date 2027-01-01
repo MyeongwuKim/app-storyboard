@@ -430,7 +430,9 @@ function simulate(t) {
   if (mounted) for (const field of mounted.querySelectorAll('input,textarea')) {
     if (!field.readOnly && field.type !== 'checkbox' && field.type !== 'radio') field.value = field.defaultValue
   }
+  const previous = doubleTrigger(t.actionRef) && cardMap.get(selectedId())?.querySelector('.mount')
   select(get(state.screenRef), state)
+  if (previous) focusEditor(t, previous, cardMap.get(state.id)?.querySelector('.mount'))
   if (!revealFragment(get(t.actionRef), state)) {
     notify('상태 예시 · 문서 안의 정확한 위치는 미확인')
     return

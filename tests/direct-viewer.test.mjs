@@ -519,6 +519,7 @@ test("editing follows only the matching draft, then Enter or blur, with explicit
       if (id === "sheet") b.states[1] = st;
       else b.states.push(st);
       const el = {id:st.rootRef,sourceRefs,tag:"input",componentRef:"note",attrs:{value:id==="sheet"?"old":"fresh"},actionRefs:[]};
+      if (id==="sheet") el.props={autoFocus:"true"};
       if (id==="saved") el.props={readOnly:"true"};
       b.elements.push(el);
       const link = (trigger,to) => {
@@ -544,6 +545,7 @@ test("editing follows only the matching draft, then Enter or blur, with explicit
     await p.click("#board");
     await p.locator(".chosen .mount button").dblclick();
     assert.equal(await input.inputValue(),"old");
+    assert.equal(await input.evaluate(el => document.activeElement === el),true);
     await input.fill("other");
     await input.press("Enter");
     assert.equal(await p.locator(".chosen").getAttribute("data-id"),"sheet");

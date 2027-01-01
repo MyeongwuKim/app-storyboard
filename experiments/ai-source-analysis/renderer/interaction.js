@@ -70,6 +70,30 @@ function inputStep(state, el) {
   return matches.length === 1 ? matches[0] : null
 }
 
+// 편집 진입 시 계속 보이는 입력란은 제외한다. 다른 카드나 미리보기의 포커스를 가져오지 않는다.
+let restoringFocus = false
+function focusEditor(transition, previous, next) {
+  if (!previous || !next || previous === next || !next.offsetWidth) return
+  const inputs = [...next.querySelectorAll(fieldSelector)].filter(el => {
+    const field = get(el.dataset.key)
+    if (field?.props?.autoFocus !== 'true' || el.disabled || el.readOnly || !bound(transition, el)) return false
+    if (!el.offsetWidth || !el.offsetHeight || getComputedStyle(el).visibility !== 'visible') return false
+    return ![...previous.querySelectorAll(fieldSelector)].some(old => {
+      const prior = get(old.dataset.key)
+      return prior.id === field.id || (prior.componentRef === field.componentRef &&
+        prior.props?.id === field.props?.id && prior.visual?.classes === field.visual?.classes &&
+        old.type === el.type && bound(transition, old))
+    })
+  })
+  if (inputs.length !== 1) return
+  restoringFocus = true
+  try {
+    inputs[0].focus({preventScroll:true})
+  } finally {
+    restoringFocus = false
+  }
+}
+
 function wireFields(root, screen, state) {
   connectFields(root)
   const picking = () => mode === 'focus' && pickingLayers && pane.dataset.dev !== 'sim'
@@ -81,7 +105,7 @@ function wireFields(root, screen, state) {
   }
   function dispatch(event, trigger) {
     const el = event.target
-    if (!root.isConnected || busy.has(el) || picking() || el.disabled || !el.matches(fieldSelector)) return
+    if (restoringFocus || !root.isConnected || busy.has(el) || picking() || el.disabled || !el.matches(fieldSelector)) return
     const e = get(el.dataset.key)
     if (!e.actionRefs || el.readOnly) return
     let field = el, from = state
