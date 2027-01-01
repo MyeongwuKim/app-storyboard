@@ -61,3 +61,29 @@ test('direct Codex distinguishes process exits, signals, turn failures and the l
     assert.equal(messages.filter(m=>m.values?.analysis).at(-1).values.analysis.stages.source.aiTimeouts,Number(timedOut))
   }
 })
+
+test('navigation extension permits only its exact predecessor for interrupted work and rechecks inputs',async t=>{
+  const {init,resume}=await import('../experiments/ai-source-analysis/runner/session.mjs')
+  const dir=temp(t)
+  const project=path.join(dir,'source'),work=path.join(dir,'work'),author=path.join(work,'author-old')
+  fs.mkdirSync(project)
+  const entry=path.join(project,'App.jsx')
+  fs.writeFileSync(entry,'export const App=()=>null')
+  init(work,project,'test')
+  fs.mkdirSync(path.join(author,'units'),{recursive:true})
+  fs.copyFileSync(path.join(work,'session.json'),path.join(author,'session.json'))
+  resume(work,work,s=>s,author)
+  fs.writeFileSync(path.join(author,'units/page.json'),JSON.stringify({id:'page',files:['App.jsx'],dependsOn:[]}))
+  const file=path.join(work,'pending.json')
+  const pointer=JSON.parse(fs.readFileSync(file))
+  const restore=contract=>{
+    fs.writeFileSync(file,JSON.stringify({...pointer,contract}))
+    return resume(work,work,s=>s)
+  }
+  const previous='70b07f4bf65ee122a58e25babb7d338b5b078b77ed154dcd0a9577f18c945c41'
+  assert.equal(restore('0'.repeat(64)).interrupted,false)
+  assert.deepEqual(restore(previous).continued,['page'])
+  fs.writeFileSync(entry,'export const App=()=>42')
+  assert.deepEqual(restore(previous).continued,[])
+  assert.equal(restore(previous).repair[0].reason,'changed dependency')
+})

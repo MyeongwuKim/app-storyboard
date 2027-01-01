@@ -86,12 +86,12 @@ export function snapshotUnits(work,normalize) {
 }
 
 // 실행자가 관리하는 지문은 모델의 출력 폴더 밖에 둔다. 작업 중인 파일은 기존 보드에 합치지 않는다.
-export function resumePlan(store,work,index,contract,normalize,target) {
+export function resumePlan(store,work,index,contract,normalize,target,compatible=[]) {
   const pointer=path.join(store,'pending.json')
   const prior=fs.existsSync(pointer)?json(pointer):null
   const result={continued:[],repair:[],pending:[],interrupted:false}
   const source=prior && /^author-[\w-]+$/.test(prior.folder)?path.join(store,prior.folder):null
-  if(source && prior.contract===contract && prior.base===path.basename(work) &&
+  if(source && (prior.contract===contract || compatible.includes(prior.contract)) && prior.base===path.basename(work) &&
       fs.existsSync(path.join(source,'session.json')) &&
       fs.readFileSync(path.join(work,'session.json')).equals(fs.readFileSync(path.join(source,'session.json')))){
     result.interrupted=true

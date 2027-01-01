@@ -23,6 +23,9 @@ const contract = hash(
     ].map((f) => hash(fs.readFileSync(new URL('../' + f, import.meta.url)))),
   ),
 )
+// navigation은 선택 필드다. 이 조합만 직전 계약의 중단 기록을 읽고 새 체크포인트는 현 계약으로 쓴다.
+const preNavigation = '70b07f4bf65ee122a58e25babb7d338b5b078b77ed154dcd0a9577f18c945c41'
+const navigation = '982a518b2afcbb644a6adbf3eff7b443e581154b906e689e9db90352c0810714'
 const optional = (file, otherwise) => (fs.existsSync(file) ? json(file) : otherwise)
 const digest = (value) => hash(JSON.stringify(value))
 export function init(work, project, model, revision = 'local') {
@@ -50,8 +53,9 @@ function collect(work) {
   const oldBoard = path.join(work, 'storyboard.json')
   const prior = cache && fs.existsSync(oldBoard) && hash(fs.readFileSync(oldBoard)) === cache.hash
     ? (cache.inputContract || json(oldBoard).metadata?.contractHash) : null
-  const inputContract = contract === '70b07f4bf65ee122a58e25babb7d338b5b078b77ed154dcd0a9577f18c945c41' &&
-    ['f17885dbff732379fdbf9bbde4a127249b81d57e7f08866ae5725697c2777dc4',
+  const inputContract = contract === navigation &&
+    [preNavigation,
+     'f17885dbff732379fdbf9bbde4a127249b81d57e7f08866ae5725697c2777dc4',
      'da287fea2191a999fd2f80a0fee2dd69a77d8ba0112472b9a8f747cfc91a22d4',
      '7ace5fded1e8e7b21f4bc241a2c1fcf6a1af9f468b6abc5b3aee0df62598c4ee',
       '3af208ee531fa1dd8c8ceb74b5849159aee6f26170bd01b9949ffdf9b3e414f6'].includes(prior) ? prior : contract
@@ -262,7 +266,8 @@ function collect(work) {
   }
 }
 export function resume(store,work,normalize,target) {
-  return resumePlan(store,work,indexProject(json(path.join(work,'session.json')).root),contract,normalize,target)
+  return resumePlan(store,work,indexProject(json(path.join(work,'session.json')).root),contract,normalize,target,
+    contract===navigation ? [preNavigation] : [])
 }
 export const inspect = (work) => collect(work).report
 export function stage(work, id) {
