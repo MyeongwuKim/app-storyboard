@@ -21,7 +21,7 @@ async function copyDirectRuntime() {
     "runner/orchestrate.mjs", "runner/files.mjs", "runner/impact.mjs", "runner/safe.mjs", "runner/session.mjs", "runner/quality.mjs", "runner/check.mjs",
     "runner/visual.mjs", "runner/devices.mjs", "runner/design-sources.mjs", "runner/vectors.mjs", "runner/sheets.mjs",
     "renderer/data-flow.js", "renderer/data-flow.css", "renderer/simulator.js", "renderer/simulator.css", "renderer/compare.mjs", "renderer/delta.mjs", "renderer/compare.css", "renderer/compare.js", "renderer/frame.js",
-    "renderer/questions.js", "renderer/assistant.js", "renderer/assistant.css", "renderer/workbench.js", "renderer/workbench.css", "renderer/viewer.js", "renderer/render.mjs", "renderer/board.css",
+    "renderer/questions.js", "renderer/assistant.js", "renderer/assistant.css", "renderer/workbench.js", "renderer/workbench.css", "renderer/interaction.js", "renderer/viewer.js", "renderer/render.mjs", "renderer/board.css",
     "renderer/explorer.js", "renderer/explorer.css", "renderer/layers.js", "renderer/layers.css",
     "renderer/graph.js", "renderer/labels.js", "renderer/camera.js",
     "schemas/storyboard.schema.json",

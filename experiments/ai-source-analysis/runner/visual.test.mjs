@@ -381,3 +381,86 @@ test('resolved ancestors and target viewport control the original CSS independen
   assert.equal(row.variants.mobile.computed.style.display,'flex')
   assert.equal(row.variants.mobile.computed.style.gap,'8px')
 })
+
+test('an explicitly cited package import styles classless adjacent controls without reading other imports', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'package-import-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(root, 'entry.js'), "import 'ui/base.css'\nimport 'other/unused.css'\n")
+  fs.writeFileSync(path.join(root, 'shell.js'), 'export function Panel(){}')
+  const board = {
+    sources: [{id:'site',file:'shell.js',line:1}, {id:'sheet',file:'entry.js',line:1}],
+    assets: [], elements: [
+      {id:'panel',tag:'section',sourceRefs:['site','sheet'],visual:{sourceRef:'site',sheets:['sheet'],classes:'panel'},children:['wrap']},
+      {id:'wrap',tag:'span',sourceRefs:['site'],children:['check','control']},
+      {id:'check',tag:'input',sourceRefs:['site','sheet'],visual:{sourceRef:'site',sheets:['sheet'],classes:'choice'}},
+      {id:'control',tag:'label',sourceRefs:['site']},
+    ],
+  }
+  prepareVisuals(root, board)
+  assert.ok(board.design.resources.some(r=>r.reason==='Local package not installed'))
+  const dir = path.join(root, 'node_modules/ui')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir,'package.json'), '{}')
+  fs.writeFileSync(path.join(dir,'base.css'), '.panel span .choice + label { width:42px } .choice+label:before {content:"OK"}')
+  assert.deepEqual(prepareVisuals(root,board).issues,[])
+  const label = board.elements.at(-1)
+  assert.equal(label.computed.style.width, '42px')
+  assert.equal(label.computed.before.text, 'OK')
+  assert.deepEqual(label.sourceRefs, ['site'])
+  board.elements[1].children.reverse()
+  prepareVisuals(root, board)
+  assert.equal(label.computed.style.width, undefined)
+})
+
+test('cited bare style entries use a local CSS manifest field without running loaders or fetching remote CSS', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'package-entry-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(root, 'entry.js'), "import '@kit/skin'\nimport 'https://external.invalid/style.css'\n")
+  const dir = path.join(root,'node_modules/@kit/skin')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir,'package.json'), JSON.stringify({style:'./skin.css'}))
+  fs.writeFileSync(path.join(dir,'skin.css'), '.pane{padding:3px;background:url("https://external.invalid/image.png")}')
+  const board = {
+    sources:[{id:'dep',file:'entry.js',line:1, end:2}],
+    assets:[],elements:[{id:'item',tag:'div',sourceRefs:['dep'],visual:{classes:'pane',sheets:['dep']}}],
+  }
+  prepareVisuals(root,board)
+  assert.deepEqual(board.elements[0].computed.style, {padding:'3px'})
+  assert.ok(board.design.resources.some(r => r.reason === 'External stylesheet required'))
+  fs.writeFileSync(path.join(dir,'package.json'), JSON.stringify({style:'../../other.css'}))
+  prepareVisuals(root,board)
+  assert.equal(board.elements[0].computed.style.padding, undefined)
+  assert.ok(!board.design.resources.some(r => r.status === 'loaded'))
+})
+
+test('only the mounted root receives a safe, device-specific package body style', async (t) => {
+  const { checkPresentation } = await import('./safe.mjs')
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'css-body-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dir = path.join(root, 'node_modules/theme')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(root, 'index.js'), "import 'theme/layout.css'")
+  fs.writeFileSync(path.join(dir, 'package.json'), '{}')
+  fs.writeFileSync(path.join(dir, 'layout.css'), `
+    body { max-width: 560px; margin: 0 auto; background-image:url(https://external.invalid/x) }
+    @media (min-width:800px) { body { max-width: 800px } }
+    .panel { margin: 20px }
+  `)
+  const board = {
+    project: { width: 380, height: 844, devices: { viewports: { desktop: { width: 900, height: 800 } } } },
+    sources: [{ id:'sheet', file:'index.js', line:1 }],
+    styles: [], assets: [], states: [{ rootRef: 'host' }],
+    elements: ['host','inner'].map(id => ({
+      id, tag:'div', sourceRefs:['sheet'], visual:{ classes:'panel', sheets:['sheet'] },
+      children: id === 'host' ? ['inner'] : [],
+    })),
+  }
+  prepareVisuals(root, board)
+  const [host, inner] = board.elements
+  assert.deepEqual(host.computed.bodyStyle, {maxWidth:'560px', margin:'0 auto'})
+  assert.equal(host.computed.style.margin, '20px')
+  assert.equal(host.variants.desktop.computed.bodyStyle.maxWidth, '800px')
+  assert.equal(inner.computed.bodyStyle, undefined)
+  host.computed.bodyStyle.background = 'url(https://external.invalid/y)'
+  assert.throws(() => checkPresentation(board), /Unsafe/)
+})

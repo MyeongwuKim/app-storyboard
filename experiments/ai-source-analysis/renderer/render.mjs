@@ -105,7 +105,7 @@ export function render(input, explorer = {}) {
   const context = Buffer.from(JSON.stringify(explorer)).toString('base64')
   const payload = Buffer.from(JSON.stringify(validate(input))).toString('base64')
   const read = (name) => fs.readFileSync(new URL(name, import.meta.url), 'utf8')
-  const app = ['graph.js', 'labels.js', 'camera.js', 'explorer.js', 'layers.js', 'data-flow.js', 'simulator.js', 'questions.js', 'assistant.js', 'workbench.js', 'viewer.js',
+  const app = ['graph.js', 'labels.js', 'camera.js', 'explorer.js', 'layers.js', 'data-flow.js', 'simulator.js', 'questions.js', 'assistant.js', 'workbench.js', 'interaction.js', 'viewer.js',
     ...(explorer.comparisonFrame ? ['frame.js'] : [])]
     .map(read)
     .join('\n;\n')

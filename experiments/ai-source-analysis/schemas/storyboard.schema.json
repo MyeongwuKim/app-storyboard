@@ -328,6 +328,7 @@
     "Computed": {
       "type": "object", "additionalProperties": false,
       "properties": {
+        "bodyStyle": {"$ref":"#/$defs/Computed/properties/style"},
         "style": {"type":"object","additionalProperties":{"type":"string","minLength":1}},
         "classes": {"type":"string","maxLength":1200},
         "tokens": {"type":"array","items":{"type":"string"}},

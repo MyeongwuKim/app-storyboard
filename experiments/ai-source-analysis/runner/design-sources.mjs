@@ -5,14 +5,17 @@ import { parseStyles } from './sheets.mjs'
 import { resolveFile } from './files.mjs'
 
 // 정적 import로 확인된 패키지만 연다. export 조건식이나 JS 설정은 실행하지 않는다.
+const barePackage = /^(?:@[\w-]+\/)?[\w-][\w.-]*$/
 function packageSheet(root, parent, request) {
-  const match = request.match(/^((?:@[\w-]+\/)?[\w-][\w.-]*)\/([\w./-]+\.css)$/i)
-  if (!match || !match[2].split('/').every((p) => p && !p.startsWith('.') && p !== 'node_modules')) return
+  const match = barePackage.test(request) ? [request, request] : request.match(/^((?:@[\w-]+\/)?[\w-][\w.-]*)\/([\w./-]+\.css)$/i)
+  if (!match || (match[2] && !match[2].split('/').every((p) => p && !p.startsWith('.') && p !== 'node_modules'))) return
   const [, pkg, name] = match
   const files = []
   const read = packageReader(root, parent, pkg, files)
   const meta = JSON.parse(read(['package.json'], false, 250000))
-  const target = meta.exports?.['./' + name] ?? name
+  const target = name
+    ? meta.exports?.['./' + name] ?? name
+    : meta.style ?? meta.exports?.['.'] ?? (typeof meta.exports === 'string' ? meta.exports : meta.main)
   if (typeof target !== 'string') return
   const file = target.replace(/^\.\//, '')
   if (
@@ -36,7 +39,10 @@ function imports(text, file) {
     if (!ts.isImportDeclaration(n) || n.importClause?.isTypeOnly || !ts.isStringLiteral(n.moduleSpecifier))
       return []
     const request = n.moduleSpecifier.text
-    return sheet.test(request) ? [{ request, alias: n.importClause?.name?.text }] : []
+    const bare = !n.importClause && barePackage.test(request)
+    if (!sheet.test(request) && !bare) return []
+    const line = source.getLineAndCharacterOfPosition(n.moduleSpecifier.getStart(source)).line + 1
+    return [{ request, alias: n.importClause?.name?.text, line, bare }]
   })
 }
 
@@ -126,7 +132,7 @@ export function styleSources(root, localPath, digest, record, refs, packages) {
         failures.add(reason)
         record({ kind: 'sheet', importer: parent, status: 'failed', reason })
       }
-      function resolve(parent, request, depth) {
+      function resolve(parent, request, depth, bare = false) {
         // 패키지 메타데이터를 열기 전에 중첩 및 요청 수 한도를 적용한다.
         if (depth > 16 || seen.size + stack.size >= 96 || packages.size >= 256)
           return fail(parent, 'Cyclic or excessive CSS imports')
@@ -146,24 +152,28 @@ export function styleSources(root, localPath, digest, record, refs, packages) {
           visit(parent, valid[0], depth)
           return valid[0]
         }
-        if (!sheet.test(request) || /[\\?#:\0]/.test(request) || request.startsWith('//'))
-          return fail(parent, 'External or unsupported CSS import')
-        if (!/^[./~]/.test(request) && request.includes('/') && !packages.has(parent)) {
-          try {
-            const key = JSON.stringify([parent, request])
-            if (!requests.has(key)) {
-              requests.set(key, null)
+        if (/^(?:https?:)?\/\//i.test(request)) return fail(parent, 'External stylesheet required')
+        if ((!bare && !sheet.test(request)) || /[\\?#:\0]/.test(request))
+          return fail(parent, 'Unsupported CSS import')
+        if (bare || (!/^[./~]/.test(request) && request.includes('/') && !packages.has(parent))) {
+          const key = JSON.stringify([parent, request])
+          if (!requests.has(key)) {
+            try {
               requests.set(key, packageSheet(root, parent, request))
+            } catch (error) {
+              requests.set(key, { reason: error.message === 'Invalid icon: package not installed'
+                ? 'Local package not installed' : 'Unavailable package CSS' })
             }
-            const pkg = requests.get(key)
-            if (pkg) {
-              packages.set(pkg.file, pkg)
-              visit(parent, pkg.file, depth)
-              return
-            }
-          } catch {
-            /* 별칭 및 일반 CSS 상대 경로도 확인한다. */
           }
+          const pkg = requests.get(key)
+          if (pkg?.file) {
+            packages.set(pkg.file, pkg)
+            visit(parent, pkg.file, depth)
+            return
+          }
+          // CSS 내부 상대 경로와 프로젝트 별칭은 기존 파일 경계 검사로 계속 확인한다.
+          if (bare || (!sheet.test(parent) && !request.startsWith('@')))
+            return fail(parent, pkg?.reason || 'Unsupported package stylesheet')
         }
         const ref = /^[./@~]/.test(request) ? request : './' + request
         const file = localPath(root, parent, ref)
@@ -217,11 +227,22 @@ export function styleSources(root, localPath, digest, record, refs, packages) {
             ({ request }) => request.startsWith('.') && cited.includes(localPath(root, site, request)),
           )
         )
-          for (const { request } of deps) if (!/^[./]/.test(request)) resolve(site, request, 0)
+          for (const { request, bare } of deps) if (!bare && !/^[./]/.test(request)) resolve(site, request, 0)
       }
-      for (const file of cited) visit(importer || file, file, 0)
-      for (const { request, alias } of uses)
-        if (!moduleSheet.test(request) || bindings.has(alias)) resolve(importer, request, 0)
+      // 파일 대신 import 행을 인용한 경우 해당 범위의 정적 스타일 의존성만 허용한다.
+      for (const ref of cited) {
+        if (typeof ref === 'string') {
+          visit(importer || ref, ref, 0)
+          continue
+        }
+        const { file, line, end = line } = ref
+        if (!modules.has(file)) modules.set(file, imports(fs.readFileSync(resolveFile(root, file), 'utf8'), file))
+        const deps = modules.get(file).filter(d => d.line >= line && d.line <= end)
+        if (!deps.length) fail(file, 'No static CSS import; runtime styling unverified')
+        for (const { request, bare } of deps) resolve(file, request, 0, bare)
+      }
+      for (const { request, alias, bare } of uses)
+        if (!bare && (!moduleSheet.test(request) || bindings.has(alias))) resolve(importer, request, 0)
       sets.set(key, { sources, failures: [...failures] })
     }
     return { ...sets.get(key), classes: resolved }

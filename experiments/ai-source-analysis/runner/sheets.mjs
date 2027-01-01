@@ -26,8 +26,23 @@ function selector(raw, theme) {
 }
 
 function selectorForAncestor(raw, scope) {
+  // 마지막 두 요소 사이의 인접 형제 결합자만 허용한다.
+  const adjacent = raw.match(/^([^+]+)\s*\+\s*([^+>\s]+)$/)
+  if (adjacent) {
+    const left = selectorForAncestor(adjacent[1].trim(), scope)
+    const right = selectorForAncestor(adjacent[2])
+    if (!left?.matches || left.pseudo || !right?.matches) return
+    return {
+      weight: left.weight + right.weight,
+      pseudo: right.pseudo,
+      matches(nodes) {
+        const previous = nodes.at(-1)?.previous
+        return !!previous && right.matches(nodes) && left.matches([...nodes.slice(0, -1), previous])
+      },
+    }
+  }
   const prefix = scope?.[0] ?? raw.match(/^(?::root|html|body)(?=\s|$)/)?.[0]
-  if (prefix === raw) return { root: true }
+  if (prefix === raw) return { root: true, body: raw === 'body' }
   if (prefix) raw = raw.slice(prefix.length).trim()
   const pseudo = raw.match(/::?(before|after)$/)?.[1]
   if (pseudo) raw = raw.replace(/::?(before|after)$/, '').trim()
@@ -332,7 +347,7 @@ const inheritedText = new Set([
  */
 export function createSheet(sources, options = {}) {
   const rules = []
-  const roots = []
+  const roots = [], body = []
   let tailwind = options.tailwind
   const cache = new Map()
   const theme = options.theme ?? (options.dark ? 'dark' : 'light')
@@ -345,6 +360,7 @@ export function createSheet(sources, options = {}) {
       if (!pending.length) return
       const decls = declarations(pending, file)
       for (const rule of selectors) {
+        if (rule.body) body.push(...decls)
         if (rule.root) roots.push(...decls)
         else rules.push({ ...rule, decls })
       }
@@ -420,10 +436,13 @@ export function createSheet(sources, options = {}) {
       ancestors = [],
       dataAttrs,
       ancestorAttrs = [],
+      ancestorTags = [],
+      previous,
       active = false,
       disabled = false,
       iconTokens = [],
       nested = false,
+      includeBody = false,
     } = {},
   ) => {
     const nodes = []
@@ -448,10 +467,10 @@ export function createSheet(sources, options = {}) {
       return decls
     }
     for (const [index, s] of ancestors.entries()) {
-      nodes.push({ classes: new Set(words(s)), attrs: ancestorAttrs[index] })
+      nodes.push({ tag: ancestorTags[index], classes: new Set(words(s)), attrs: ancestorAttrs[index] })
       inherit(cascade(scopes.filter((r) => r.matches(nodes))))
     }
-    nodes.push({ tag, classes: new Set(words(classes)), active, disabled, attrs: dataAttrs })
+    nodes.push({ tag, classes: new Set(words(classes)), active, disabled, attrs: dataAttrs, previous })
     const matching = rules.filter((r) => r.matches(nodes))
     const base = []
     if (tailwind) {
@@ -470,6 +489,11 @@ export function createSheet(sources, options = {}) {
     }
     const decls = cascade(matching.filter((r) => !r.pseudo))
     const result = inline([...inherited.values(), ...decls], vars, options, references)
+    // 개별 카드의 루트 요소와 문서 본문을 분리한다. 원본 URL과 고정 배치 플래그는 전달하지 않는다.
+    if (includeBody && body.length) {
+      const { style } = inline(body.sort(priority), globals, options, new Map())
+      if (Object.keys(style).length) result.bodyStyle = style
+    }
     const tokens = new Set()
     for (const group of references.values()) for (const name of group) tokens.add(name)
     for (const pseudo of ['before', 'after']) {

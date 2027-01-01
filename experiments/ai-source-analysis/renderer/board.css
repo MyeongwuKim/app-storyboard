@@ -985,3 +985,15 @@ button:focus-visible {
   #device { max-width: 84px; padding: 0; }
   #tools:has(#device:not([hidden])) { overflow-x: auto; }
 }
+
+/* 인용된 패키지의 문서 스타일이 있을 때 뷰어 기본값이 브라우저 여백을 지우지 않도록 한다. */
+.mount .source-body {
+  display: flow-root;
+}
+.mount .source-body :where(*) {
+  box-sizing: revert;
+}
+.mount .source-body :is(h1, h2, h3, h4, p, ul, ol) {
+  margin: revert;
+  padding: revert;
+}
