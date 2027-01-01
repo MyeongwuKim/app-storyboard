@@ -1324,3 +1324,31 @@ Playwright에서 회귀본과 보완본을 비교하고 별도 사본에 넣은 
 - packages/cli/src/benchmark-browser.ts
 - packages/cli/src/benchmark.ts
 - packages/cli/src/benchmark-score.ts
+
+## 첫 입력 뒤의 전환이 끊겨도 버튼 수가 일치한 문제
+
+### 문제
+
+초기 버튼 18개가 모두 표시됐지만 고정한 입력 경로는 8개 중 2개만 이어졌다.
+
+### 원인
+
+첫 입력이 선택한 상태에는 초기화만 연결돼 있었다. 다른 입력에서 시작한 연산 예시가 있다는 사실로는 이 경로를 확인할 수 없었다.
+
+### 해결
+
+기존 초안 검사에서 현재 기기에 표시되는 조작 요소와 상태별 전환을 대조한다. 같은 기기에서 여정이 이어지는지 확인하고 후속 결과가 없는 입력과 충돌을 검토 후보로 전달한다.
+
+### 개선 결과
+
+원본 핸들러에서 근거를 확인한 대표 경로를 보완한 사본은 8개가 이어졌다. 진단 자체가 누락을 자동 복원하지는 않는다. 새 독립 표본은 전환이 있어도 HTML 입력과 더블클릭이 실행되지 않는 문제가 남았다.
+
+### 검증
+
+continuity.test.mjs와 Playwright 표본 결과를 ACCURACY_PROGRESS.md에 기록했다.
+
+### 관련 코드
+
+- experiments/ai-source-analysis/runner/quality.mjs
+- experiments/ai-source-analysis/runner/session.mjs
+- packages/cli/src/direct-command.ts
