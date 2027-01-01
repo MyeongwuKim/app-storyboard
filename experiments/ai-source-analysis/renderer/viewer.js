@@ -421,7 +421,15 @@ function simulate(t) {
   if (inactive(get(get(t.actionRef).elementRef)) || t.status === 'unknown') return
   const state = destination(t)
   if (!state) return
-  if (pane.dataset.dev !== 'sim') pane.hidden = true
+  if (pane.dataset.dev !== 'sim') {
+    pane.hidden = true
+    facts.replaceChildren()
+  }
+  // 보드가 기존 카드를 재사용해도 도착 상태에는 임시 편집값이 남지 않는다.
+  const mounted = cardMap.get(state.id)?.querySelector('.mount')
+  if (mounted) for (const field of mounted.querySelectorAll('input,textarea')) {
+    if (!field.readOnly && field.type !== 'checkbox' && field.type !== 'radio') field.value = field.defaultValue
+  }
   select(get(state.screenRef), state)
   if (!revealFragment(get(t.actionRef), state)) {
     notify('상태 예시 · 문서 안의 정확한 위치는 미확인')
@@ -637,12 +645,6 @@ function mount(parent, id, state, slot, row = {}) {
     }
     if (inactive(e) && ['button','input','select','textarea'].includes(e.tag)) el.disabled = true
     if (e.tag === 'button') el.type = 'button'
-    if (['input', 'textarea'].includes(e.tag)) {
-      // 체크 상태는 해당 인스턴스에 기록된 값만 적용한다. 표현식은 평가하지 않는다.
-      if (el.type === 'checkbox' || el.type === 'radio') el.checked = bind(e.props?.checked ?? '') === 'true'
-      el.readOnly = true
-      el.autocomplete = 'off'
-    }
     if (e.actionRefs?.length) {
       el.dataset.act = e.actionRefs.join(' ')
       el.setAttribute('title', e.actionRefs.map((a) => get(a).label).join(' · '))
@@ -650,6 +652,7 @@ function mount(parent, id, state, slot, row = {}) {
     }
     decorate(el, e.computed?.before, true)
     for (const c of e.children || []) mount(el, c, state, slot, values)
+    if (el.matches(fieldSelector)) prepareField(el, e, bind)
     decorate(el, e.computed?.after, false)
     if (e.visual?.masonry) measureColumns(el)
     // 외부 아이콘 폰트가 없는 빈 버튼은 저장된 동작명만 표시한다. 실제 도형이나 자산을 만들지 않는다.
@@ -678,13 +681,19 @@ function renderScreen(parent, s, state) {
   if (s.layoutRef) mount(root, get(s.layoutRef).rootRef, state, state.rootRef)
   else mount(root, state.rootRef, state)
   if (state.overlayRef) mount(root, state.overlayRef, state)
+  wireFields(root, s, state)
   root.onclick = (ev) => {
+    const label = ev.target.closest('label')
+    const picking = mode === 'focus' && pickingLayers && pane.dataset.dev !== 'sim'
+    if (!picking && label?.control && !label.dataset.act && !ev.target.closest(fieldSelector)) return
     ev.preventDefault()
-    if (mode === 'focus' && pickingLayers && pane.dataset.dev !== 'sim') return pickLayer(ev.target.closest('[data-key]') || ev.target)
+    if (picking) return pickLayer(ev.target.closest('[data-key]') || ev.target)
     // 배경 자체의 동작을 패널 안쪽 클릭에 적용하지 않는다. 키보드 동작은 별도로 처리한다.
     const active = ev.target.closest('[data-act]')
     if (active?.disabled) return
     const node = active && get(active.dataset.key)
+    if (active?.matches(fieldSelector) && (active.readOnly || !/^(checkbox|radio)$/.test(active.type))) return
+    if (node?.actionRefs.some(doubleTrigger) && !node.actionRefs.some(id => /^(on)?click$/i.test(get(id).trigger))) return
     const backdropChild =
       active !== ev.target &&
       node?.tag === 'div' &&

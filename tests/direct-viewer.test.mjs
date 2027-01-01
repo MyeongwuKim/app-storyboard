@@ -146,6 +146,7 @@ function documentFixture(routeOnly = false, artwork = false, navigation = false,
     board.states[1].availableOn = ['mobile']
     board.elements[0].variants = {mobile:{classes:'compact',children:['label'],style:{paddingLeft:'16px'}}}
   }
+  if (typeof branch === 'function') branch(board);
   return render(board, explorer);
 }
 
@@ -503,3 +504,53 @@ test("device selection replaces responsive children, preserves page and simulate
   await p.selectOption('#device','mobile')
   assert.equal(await p.locator('.chosen').getAttribute('data-id'),'sheet')
 })
+
+test("editing follows only the matching draft, then Enter or blur, with explicit cancel", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const p = await browser.newPage({offline:true});
+  p.setDefaultTimeout(2000);
+  const html = documentFixture(false,false,false,b => {
+    const sourceRefs = ["src"];
+    b.actions[0].trigger = "doubleClick";
+    b.screens[0].states.push("draft","saved");
+    for (const id of ["sheet","draft","saved"]) {
+      const st = {...b.states[1], id, rootRef:id+"Root"};
+      if (id === "sheet") b.states[1] = st;
+      else b.states.push(st);
+      const el = {id:st.rootRef,sourceRefs,tag:"input",componentRef:"note",attrs:{value:id==="sheet"?"old":"fresh"},actionRefs:[]};
+      if (id==="saved") el.props={readOnly:"true"};
+      b.elements.push(el);
+      const link = (trigger,to) => {
+        const key = id+el.actionRefs.length;
+        el.actionRefs.push(key);
+        b.actions.push({...b.actions[0],id:key,elementRef:el.id,trigger});
+        b.transitions.push({...b.transitions[0],id:key+"Go",from:id,actionRef:key,to});
+      };
+      if(id==="sheet") link("onChange","draft");
+      if(id==="draft") {
+        link("change","sheet");
+        link("keydown Enter","saved");
+        link("blur","saved");
+        link("keyup Escape","start");
+      }
+      if(id==="saved") link("change","start");
+    }
+  });
+  const input=p.locator(".chosen input");
+  for(const method of ["Enter","blur","Escape"]){
+    await p.goto("about:blank");
+    await p.setContent(html);
+    await p.click("#board");
+    await p.locator(".chosen .mount button").dblclick();
+    assert.equal(await input.inputValue(),"old");
+    await input.fill("other");
+    await input.press("Enter");
+    assert.equal(await p.locator(".chosen").getAttribute("data-id"),"sheet");
+    await input.fill("fresh");
+    if(method==="blur") await input.blur();
+    else await input.press(method);
+    assert.equal(await p.locator(".chosen").getAttribute("data-id"),method==="Escape"?"start":"saved");
+    if(method!=="Escape") assert.equal(await input.isEditable(),false);
+  }
+});
