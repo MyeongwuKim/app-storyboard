@@ -74,3 +74,37 @@ sh aligned.sh ../styled.json replayAligned
 전체 검사 명령은 node --test --test-concurrency=2 tests/*.test.mjs experiments/ai-source-analysis/runner/*.test.mjs였다. 410.374초, 606건 중 605건 통과, 신규 테스트 1건 실패, 건너뜀 0건이다. 실행 중 추가한 textarea/select/radio 예제에서 출발 요소는 컴포넌트 참조가 없고 도착 요소에만 note 선언을 사용해 같은 필드로 연결되지 않았다. 양쪽에 동일한 선언을 부여한 후 tests/direct-viewer.test.mjs 전체 23건이 통과했다. 기대 상태와 제품 매칭 조건은 그대로다. 606건 전체를 다시 실행하지 않았다.
 
 최종 검증은 reviewed/comparison.json, reviewed/results.json, qa/final/summary.json, tests.log, viewer.log를 참조한다. 검사 수와 공식 12경로 판정은 별개다.
+
+## 최종 인수 재검사 (2027-01-01)
+
+위의 605/606과 편집 보조 검사는 당시 기록이다. 이번에는 acead9a와 426cded의 렌더러에 같은 저장 JSON과 로컬 스타일 지도를 전달했다. 제품 AI 분석과 정답 수정은 0회다.
+
+### 관측 오류와 실제 결함
+
+Redux f4b3ab9ac5370c5520d08383c5fc88e1e1c64587의 examples/todomvc/src/components/TodoItem.js 32–63행은 li를 유지하고 편집할 때 표시용 label과 checkbox를 TodoTextInput으로 교체한다. TodoTextInput.js 38–52행에서 자동 포커스도 선언한다. 기존 관측기는 li label을 행으로 세므로 편집 진입 시 0행으로 판정한다. 반면 기존 DOM 보조 검사는 fill 이전의 포커스 누락을 잡지 못했다. 독립 Playwright에서 원본은 INPUT, 수정 전 보드는 DIV였다.
+
+9b18eb6에서 더블클릭 전환 뒤 대응하는 새 autoFocus 입력란이 하나일 때만 포커스를 복원했다. 전환 재진입을 막고 기존 입력란과 다른 카드에는 적용하지 않는다. 단위 테스트도 fill 전에 확인한다.
+
+### 동결 경로 재실행
+
+각 크기에서 1–8, 12번은 모든 보드 판정에서 통과했다. 표의 차이는 9–11번 편집 진입이다. 기존 qa.cjs와 verdicts.cjs는 그대로 재실행했다. PR #4 공통 점수 산식은 변경하지 않았다.
+
+| 재구성 영역 | 원본 행 기준 | 이전 관측 수정 전 → 후 | 행과 포커스 기준 수정 전 → 후 |
+|---|---|---|---|
+| 390×844 | 12/12 | 9/12 → 9/12 | 9/12 → 12/12 |
+| 1440×900 | 12/12 | 9/12 → 9/12 | 9/12 → 12/12 |
+
+각 경로별 독립 Chromium 컨텍스트에서 네트워크를 차단했다. 보드 외부는 1440×900이고 내부 영역이 원본과 같다. 원본 Use Redux → Updated와 보드 Plan walk → Visit park는 종전 예시 대응을 유지했다. 각 단계에서 li 개수, 표시 행 텍스트와 체크 상태 또는 편집란 한 개의 표시·값·편집 가능 여부·포커스를 원본과 보드에서 같은 방식으로 확인한다. 10번은 Enter 후 바뀐 표시 행과 체크박스 복귀, 11번은 빈 값 제출 후 행과 footer 및 전체 선택 제거를 확인했다. 12경로는 상태 시뮬레이션 확인을 허용하며 픽셀 일치나 일반 입력 처리율을 뜻하지 않는다.
+
+로컬 재실행은 node examples/accuracy/todomvc-acceptance.mjs .app-storyboard/int6/qa/final <새출력폴더>로 한다. 동결 truth.json, original.json, 검토된 reviewed.html의 해시가 일치해야 하며 같은 폴더에 storyboard.json과 map.json도 필요하다. 비공개 실행 자료는 커밋하지 않는다. .app-storyboard/accept6/{before,after}에 observations.json, 이전 verdicts.json과 스크린샷을 보존했다.
+
+### 지원 한계와 회귀
+
+독립 검사 independent/final에서 새 항목 및 편집 필드에 QA custom text를 입력하고 Enter를 눌렀다. 원본은 저장하고 보드는 값과 상태를 유지하며 “이 입력값의 결과는 분석되지 않았습니다.”를 표시한다. 자유 문자열을 저장하고 이후 목록과 비즈니스 규칙에 반영하는 기능은 별도 설계 대상이다.
+
+기존 9개 프로젝트를 포함한 16개 CLI 보고서에서 PR #5 대비 평가 키, 점수, 단계, 손실, 수집된 시각 지표가 일치했다. 기존 미검증 항목은 그대로다. 탭 제거, 크기 변경, 스타일 삭제, 잘못된 이동, 조건부 콘텐츠 누락을 모두 회귀로 탐지했다. 비교용 회귀본 포함 10개 보드 × 두 크기에서 네 보기 전환과 선택 유지를 확인했다. Wearroom의 36개 화면 관측, 양방향 컴포넌트 선택, Calculator 경로 결과는 PR #6 이전 검사 파일과 동일했다. Calculator는 양쪽 모두 최초 2/8, 보완본 8/8이다. TodoMVC 시뮬레이터는 두 크기에서 base → showAActive → 두 화면 비교 → base 초기화가 동작했다.
+
+
+### 전체 테스트
+
+426cded0834d8e136935355e83482b9e44749880에서 `node --test --test-concurrency=2 tests/*.test.mjs experiments/ai-source-analysis/runner/*.test.mjs`를 실행했다. 406814.749167 ms, 606건 통과, 실패·취소·건너뜀 0건이다. 원본 로그는 .app-storyboard/accept6/full.log에 보존했다. GitHub Actions의 Offline benchmark는 전체 검사와 별도인 부분 검사다.

@@ -1379,3 +1379,7 @@ tests/direct-viewer.test.mjs와 INTERACTION_PROGRESS.md에 기기별 동작 및 
 
 - experiments/ai-source-analysis/renderer/interaction.js
 - experiments/ai-source-analysis/renderer/viewer.js
+
+### 후속 확인 — 편집 행 수와 포커스
+
+표시용 label을 행으로 세면 편집 중인 li가 사라진 것으로 판정한다. 반대로 Playwright의 fill 이후에만 포커스를 검사하면 자동 포커스가 빠져도 발견할 수 없다. 원본과 보드의 반복 컨테이너를 세고 더블클릭 직후 입력 전에 활성 요소를 대조해 두 문제를 분리했다. 새 편집란이 하나로 확인될 때만 포커스를 복원한 뒤 양쪽 뷰포트에서 9–11번의 진입, 저장 및 빈 값 삭제를 재검증했다. 이전 판정과 새 관측 결과는 INTERACTION_PROGRESS.md에 함께 남겼다.
