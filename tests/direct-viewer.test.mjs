@@ -554,3 +554,29 @@ test("editing follows only the matching draft, then Enter or blur, with explicit
     if(method!=="Escape") assert.equal(await input.isEditable(),false);
   }
 });
+test("labels target controls in their own screen and decorations are not content spans",async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const p=await browser.newPage({offline:true});
+  p.setDefaultTimeout(2300);
+  await p.setContent(documentFixture(false,false,false,b=>{
+    const sourceRefs=["src"];
+    b.states[0].rootRef="group";
+    b.elements.push(
+      {id:"group",sourceRefs,tag:"footer",children:["checkLabel","open","count"],computed:{style:{},before:{style:{position:"absolute"},text:""}}},
+      {id:"checkLabel",sourceRefs,tag:"label",props:{htmlFor:"switch"},text:"Toggle"},
+      {id:"count",sourceRefs,tag:"span",text:"Count"}
+    );
+    delete b.elements[0].text;
+    Object.assign(b.elements[0],{tag:"input",attrs:{type:"checkbox"},props:{id:"switch"}});
+    b.actions[0].trigger="change";
+    b.transitions[0].condition="user accepts";
+  }));
+  await p.click("#board");
+  assert.equal(await p.locator(".chosen footer span").first().textContent(),"Count");
+  assert.equal(await p.locator(".chosen label").evaluate(el=>el.control?.dataset.key),"open");
+  await p.locator(".chosen label").click();
+  await p.locator("button.jump").filter({hasText:"상태 시뮬레이션"}).click();
+  assert.equal(await p.locator(".chosen").getAttribute("data-id"),"sheet");
+  assert.equal(await p.locator("button.jump").filter({hasText:"상태 시뮬레이션"}).count(),0);
+});

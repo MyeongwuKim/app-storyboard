@@ -85,6 +85,7 @@ export function checkPresentation(board) {
       e.css,
       e.style,
       e.computed?.style,
+      e.computed?.bodyStyle,
       e.computed?.before?.style,
       e.computed?.after?.style,
     ])

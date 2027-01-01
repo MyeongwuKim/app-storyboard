@@ -553,7 +553,7 @@ function bindFaces(el, refs) {
 }
 function decorate(el, pseudo, first) {
   if (!pseudo) return
-  const node = add(el, 'span', pseudo.text)
+  const node = add(el, 'board-decoration', pseudo.text)
   node.setAttribute('aria-hidden', 'true')
   Object.assign(node.style, pseudo.style, { pointerEvents: 'none' })
   if (pseudo.backgroundRef) node.style.backgroundImage = 'url("' + get(pseudo.backgroundRef).data + '")'
@@ -678,8 +678,16 @@ function renderScreen(parent, s, state) {
     add(root, 'p', deviceNames[deviceMenu.value] + '에서 지원하지 않는 상태 · ' + (state.reason || state.name))
     return
   }
-  if (s.layoutRef) mount(root, get(s.layoutRef).rootRef, state, state.rootRef)
-  else mount(root, state.rootRef, state)
+  // 문서 폭과 배경은 카드 내부에서만 적용한다. 컨테이너 너비를 프레임 크기로 쓰지 않는다.
+  const id = s.layoutRef ? get(s.layoutRef).rootRef : state.rootRef
+  const bodyStyle = get(id).computed?.bodyStyle
+  let container = root
+  if (bodyStyle) {
+    container = add(root, 'div', undefined, 'source-body')
+    Object.assign(container.style, bodyStyle)
+    for (const key of ['background', 'backgroundColor']) if (bodyStyle[key]) root.style[key] = bodyStyle[key]
+  }
+  mount(container, id, state, s.layoutRef ? state.rootRef : null)
   if (state.overlayRef) mount(root, state.overlayRef, state)
   wireFields(root, s, state)
   root.onclick = (ev) => {

@@ -192,24 +192,38 @@ function readBinary(root, importer, rel, font) {
 // 공통 자식의 부모가 여럿이면 특정 호출 위치의 스타일을 다른 화면에 전파하지 않는다.
 function ancestry(elements, device) {
   const tokens = e => (e.variants?.[device]?.classes ?? e.visual?.classes ?? '').split(/\s+/)
-  const parents = new Map()
+  const parents = new Map(), siblings = new Map()
+  const byId = new Map(elements.map(e => [e.id, e]))
   for (const parent of elements) {
-    for (const id of parent.variants?.[device]?.children ?? parent.children ?? [])
+    const children = parent.variants?.[device]?.children ?? parent.children ?? []
+    children.forEach((id, i) => {
       parents.set(id, [...(parents.get(id) || []), parent])
+      siblings.set(id, [...(siblings.get(id) || []), byId.get(children[i - 1])])
+    })
   }
   return id => {
-    const ancestors = [], ancestorAttrs = []
+    const ancestors = [], ancestorAttrs = [], ancestorTags = []
+    const prior = siblings.get(id)
+    let previous
+    if (prior?.every(p => p && !p.visual?.visibleWhen && !p.repeatRef)) {
+      const first = prior[0]
+      previous = {
+        tag: prior.every(p => p.tag === first.tag) ? first.tag : undefined,
+        classes: new Set(tokens(first).filter(token => prior.every(p => tokens(p).includes(token)))),
+      }
+    }
     let layer = parents.get(id) || []
     while (layer.length && ancestors.length < 24) {
       const [first] = layer
       const common = tokens(first).filter(token => layer.every(p => tokens(p).includes(token)))
       const attrs = first.visual?.dataAttrs
+      ancestorTags.unshift(layer.every(p => p.tag === first.tag) ? first.tag : undefined)
       ancestors.unshift(common.join(' '))
       ancestorAttrs.unshift(layer.every(p => JSON.stringify(p.visual?.dataAttrs) === JSON.stringify(attrs)) ? attrs : undefined)
       if (layer.some(p => !parents.has(p.id))) break
       layer = [...new Set(layer.flatMap(p => parents.get(p.id)))]
     }
-    return {ancestors, ancestorAttrs}
+    return {ancestors, ancestorAttrs, ancestorTags, previous}
   }
 }
 
@@ -219,6 +233,9 @@ export function prepareVisuals(root, board) {
   if (!board.elements.some((e) => e.visual)) return usage
   root = fs.realpathSync(root)
   const refs = new Map(board.sources.map((s) => [s.id, s.file]))
+  const rootIds = new Set([...(board.states || []), ...(board.layouts || [])].map(row => row.rootRef))
+  const citations = new Map(board.sources.map(s => [s.id, s]))
+  const imported = id => /\.[cm]?[tj]sx?$/i.test(refs.get(id))
   const sheets = new Map(),
     fingerprints = new Map(),
     assets = new Map()
@@ -287,14 +304,32 @@ export function prepareVisuals(root, board) {
     return remember(key, item)
   }
   const generated = new Set()
+  // 태그 선택자와 형제 선택자는 클래스가 없는 자식에도 적용된다. 모든 부모가 공유하는 import만 전달한다.
+  const parents = new Map()
+  for (const parent of board.elements) for (const id of parent.children || []) {
+    if (!parents.has(id)) parents.set(id, [])
+    parents.get(id).push(parent)
+  }
+  const scopes = new Map()
+  function sharedImports(e, depth = 0) {
+    if (scopes.has(e)) return scopes.get(e)
+    if (depth >= 24) return []
+    scopes.set(e, [])
+    const paths = (parents.get(e.id) || []).map(parent => sharedImports(parent, depth + 1))
+    const shared = paths[0]?.filter(id => paths.every(path => path.includes(id))) || []
+    const result = e.visual?.sheets?.filter(id => imported(id) && e.sourceRefs.includes(id)) || shared
+    scopes.set(e, result)
+    return result
+  }
   const parentSheets = new Map()
   for (const parent of board.elements)
     for (const id of parent.children || []) {
       if (!parentSheets.has(id)) parentSheets.set(id, [])
-      parentSheets.get(id).push(parent.visual?.sheets || [])
+      parentSheets.get(id).push(parent.visual?.sheets || sharedImports(parent))
     }
   for (const e of board.elements) {
-    const v = e.visual
+    const inherited = !e.visual && sharedImports(e)
+    const v = e.visual || (inherited.length && {sheets: inherited})
     if (!v) continue
     for (const [key, branch] of Object.entries(e.variants || {})) {
       delete branch.computed
@@ -370,13 +405,17 @@ export function prepareVisuals(root, board) {
       try {
         const group = collectStyles(
           v.sourceRef || !v.sheets?.length ? importer : null,
-          (v.sheets || []).map(cited),
+          (v.sheets || []).map(id => {
+            if (!inherited) cited(id)
+            return imported(id) ? citations.get(id) : refs.get(id)
+          }),
           v.classes,
         )
         const { sources, classes } = group
         if (group.failures.length) fail('CSS')
         if (!sources.length && !group.failures.length) throw Error('Missing stylesheet reference')
         const names = sources.map((s) => s.file)
+        const includeBody = rootIds.has(e.id) && v.sheets?.some(imported) && names.some(name => packages.has(name))
         const hashes = names.map(digest)
         const nested = parentSheets.get(e.id)?.every((s) => s.some((id) => v.sheets?.includes(id)))
         const resolve = ({key:device,viewport,lineage}) => {
@@ -385,7 +424,7 @@ export function prepareVisuals(root, board) {
           usage.lookups++
           if (sheets.has(key) || cache.has(key)) usage.hits++
           if (!sheets.has(key)) sheets.set(key, cache.get(key) || remember(key,createSheet(sources, options)))
-          return sheets.get(key)(e.variants?.[device]?.classes ?? classes,{...(v.ancestors ? {} : lineage(e.id)),...v,nested,tag:v.icon?'svg':e.tag})
+          return sheets.get(key)(e.variants?.[device]?.classes ?? classes,{...(v.ancestors ? {} : lineage(e.id)),...v,nested,includeBody,tag:v.icon?'svg':e.tag})
         }
         const base = resolve(contexts[0])
         Object.assign(computed,base)
@@ -427,6 +466,8 @@ export function prepareVisuals(root, board) {
           const variant = resolve(context)
           if (JSON.stringify(variant) === JSON.stringify(base)) continue
           const alt = {...computed,style:variant.style || {}}
+          delete alt.bodyStyle
+          if (variant.bodyStyle) alt.bodyStyle = variant.bodyStyle
           if (e.variants?.[context.key]?.classes !== undefined) alt.classes = e.variants[context.key].classes
           for (const pseudo of ['before','after']) {
             delete alt[pseudo]
