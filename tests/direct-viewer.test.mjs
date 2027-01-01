@@ -714,3 +714,20 @@ test("a bound example must identify a parameter of the actual destination", () =
       navigation:{mode:"push",when:"bound-row"}});
   }), /Missing route row/);
 });
+
+test("a foreground overlay without a layer remains clickable above sticky page chrome", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const p = await browser.newPage({offline:true,hasTouch:true,viewport:{width:390,height:844}});
+  await p.setContent(documentFixture(false,false,false,b => {
+    Object.assign(b.states[1],{rootRef:"section",overlayRef:"dismiss"});
+    b.elements[2].style = {position:"sticky",top:"0",zIndex:"40",height:"120px",margin:"0"};
+    b.elements.push({id:"dismiss",sourceRefs:["src"],tag:"button",text:"Dismiss",actionRefs:["hide"],
+      style:{position:"absolute",top:"4px",left:"8px",width:"80px",height:"40px"}});
+    b.actions.push({...b.actions[0],id:"hide",elementRef:"dismiss",kind:"close"});
+    b.transitions.push({...b.transitions[0],id:"back",from:"sheet",to:"start",actionRef:"hide"});
+  }));
+  await p.tap(".chosen [data-key=open]",{timeout:2400});
+  await p.tap(".chosen [data-key=dismiss]",{timeout:1800});
+  assert.equal(await p.locator(".chosen").getAttribute("data-id"),"start");
+});

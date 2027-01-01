@@ -712,7 +712,16 @@ function renderScreen(parent, s, state) {
     for (const key of ['background', 'backgroundColor']) if (bodyStyle[key]) root.style[key] = bodyStyle[key]
   }
   mount(container, id, state, s.layoutRef ? state.rootRef : null)
-  if (state.overlayRef) mount(root, state.overlayRef, state)
+  if (state.overlayRef) {
+    const background = [...root.children]
+    mount(root, state.overlayRef, state)
+    // 화면의 고정 헤더가 별도 오버레이 위로 올라오지 않게 배경 내부의 쌓임 순서만 격리한다.
+    const overlay = root.lastElementChild
+    if (overlay?.dataset.key === state.overlayRef && !overlay.style.zIndex &&
+        ['absolute', 'fixed'].includes(overlay.style.position)) {
+      for (const layer of background) layer.style.isolation = 'isolate'
+    }
+  }
   wireFields(root, s, state)
   root.onclick = (ev) => {
     const label = ev.target.closest('label')
