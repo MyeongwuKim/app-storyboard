@@ -61,6 +61,7 @@ function inputStep(state, el) {
     const next = destination(t)
     if (next.screenRef !== state.screenRef || next === state) continue
     if (devices && next.availableOn && !next.availableOn.includes(deviceMenu.value)) continue
+    if (matchingField(el.closest('.mount'), el, t) !== el) continue
     const preview = document.createElement('div')
     renderScreen(preview, get(next.screenRef), next)
     const field = matchingField(preview, el, t)
@@ -74,6 +75,10 @@ function wireFields(root, screen, state) {
   const picking = () => mode === 'focus' && pickingLayers && pane.dataset.dev !== 'sim'
   const busy = new WeakSet()
   const pending = new WeakSet()
+  let decision
+  function rememberDecision() {
+    decision = !pane.hidden && facts.querySelector('button.jump')
+  }
   function dispatch(event, trigger) {
     const el = event.target
     if (!root.isConnected || busy.has(el) || picking() || el.disabled || !el.matches(fieldSelector)) return
@@ -89,6 +94,13 @@ function wireFields(root, screen, state) {
         return
       }
       if (!commit) {
+        // 값이 같아도 권한 등 별도 실행 조건을 텍스트로 판정하지 않는다.
+        if (get(step.t.actionRef).condition || (step.t.condition && step.t.condition !== el.value)) {
+          choose(screen, state)
+          inspectAction(step.t, state)
+          rememberDecision()
+          return
+        }
         busy.add(el)
         const focused = document.activeElement === el
         simulate(step.t)
@@ -97,6 +109,10 @@ function wireFields(root, screen, state) {
           const card = cardMap.get(step.next.id)
           if (card) matchingField(card.querySelector('.mount'), el, step.t)?.focus({preventScroll:true})
         }
+        return
+      }
+      if (step.field.readOnly || get(step.t.actionRef).condition) {
+        notify('입력 조건을 확인할 수 없어 후속 동작을 실행하지 않았습니다.')
         return
       }
       field = step.field
@@ -120,6 +136,7 @@ function wireFields(root, screen, state) {
     try {
       choose(screen, state)
       activate({...node, actionRefs: refs}, from, field)
+      rememberDecision()
     } finally {
       busy.delete(el)
     }
@@ -127,6 +144,10 @@ function wireFields(root, screen, state) {
   root.oninput = event => {
     const el = event.target
     if (el.readOnly || el.disabled || !el.matches(fieldSelector) || /^(checkbox|radio)$/.test(el.type)) return
+    if (decision?.isConnected) {
+      facts.replaceChildren()
+      closePanel()
+    }
     pending.add(el)
     const refs = get(el.dataset.key).actionRefs || []
     if (!event.isComposing && refs.some(editTrigger) &&
@@ -135,7 +156,7 @@ function wireFields(root, screen, state) {
   root.addEventListener('focusin', event => dispatch(event, 'focus'))
   root.addEventListener('focusout', event => {
     // Enter 확인 패널을 눌렀을 때 별도의 blur 저장으로 제출 결과를 덮지 않는다.
-    if (!pane.contains(event.relatedTarget)) dispatch(event, 'blur')
+    if (!decision?.isConnected || !pane.contains(event.relatedTarget)) dispatch(event, 'blur')
   })
   root.onkeydown = root.onkeyup = event => {
     if (event.repeat || event.isComposing || !['Enter','Escape'].includes(event.key)) return

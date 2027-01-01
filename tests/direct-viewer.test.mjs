@@ -580,3 +580,72 @@ test("labels target controls in their own screen and decorations are not content
   assert.equal(await p.locator(".chosen").getAttribute("data-id"),"sheet");
   assert.equal(await p.locator("button.jump").filter({hasText:"상태 시뮬레이션"}).count(),0);
 });
+
+test("a locked picker can open on click without making the text editable",async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const p=await browser.newPage({offline:true});
+  p.setDefaultTimeout(1800);
+  await p.setContent(documentFixture(false,false,false,b=>{
+    delete b.elements[0].text;
+    Object.assign(b.elements[0],{tag:"input",attrs:{value:"Pick"},props:{readOnly:"true"}});
+  }));
+  await p.click("#board");
+  assert.equal(await p.locator(".chosen input").isEditable(),false);
+  await p.click(".chosen input");
+  assert.equal(await p.locator(".chosen").getAttribute("data-id"),"sheet");
+});
+
+test("a matching value does not approve a guarded change or survive further typing",async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const p=await browser.newPage({offline:true});
+  p.setDefaultTimeout(1800);
+  await p.setContent(documentFixture(false,false,false,b=>{
+    for(const el of b.elements.filter(x=>["label","open"].includes(x.id))){
+      delete el.text;
+      Object.assign(el,{componentRef:"note",tag:"input",attrs:{value:el.id==="label"?"a":""}});
+    }
+    b.actions[0].trigger="input";
+    b.transitions[0].condition="permitted";
+  }));
+  await p.click("#board");
+  await p.fill(".chosen input","a");
+  assert.equal(await p.locator(".chosen").getAttribute("data-id"),"start");
+  assert.equal(await p.locator("button.jump").count(),1);
+  await p.fill(".chosen input","ab");
+  assert.equal(await p.locator("button.jump").count(),0);
+});
+
+test("recorded textarea, select and radio values use their stored state without submission",async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const p=await browser.newPage({offline:true});
+  p.setDefaultTimeout(2000);
+  for (const tag of ["textarea","select","input"]) {
+    await p.goto("about:blank");
+    await p.setContent(documentFixture(false,false,false,b=>{
+      for(const el of b.elements.filter(x=>["label","open"].includes(x.id))){
+        delete el.text;
+        const selected=el.id==="label";
+        el.tag=tag;
+        el.componentRef="note";
+        if (tag==="input") {
+          el.attrs={type:"radio"};
+          el.props={checked:String(selected)};
+        } else el.attrs={value:selected?"blue":"red"};
+        if (tag==="select") el.children=["red","blue"];
+      }
+      if(tag==="select")for(const id of ["red","blue"])b.elements.push({id,tag:"option",sourceRefs:["src"],text:id,attrs:{value:id}});
+      b.actions[0].trigger="change";
+    }));
+    await p.click("#board");
+    const control=p.locator(".chosen .mount "+tag);
+    if(tag==="input") await control.click();
+    else if(tag==="select") await control.selectOption("blue");
+    else await control.fill("blue");
+    assert.equal(await p.locator(".chosen").getAttribute("data-id"),"sheet");
+    if(tag==="input") assert(await control.isChecked());
+    else assert.equal(await control.inputValue(),"blue");
+  }
+});

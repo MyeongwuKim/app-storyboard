@@ -700,7 +700,7 @@ function renderScreen(parent, s, state) {
     const active = ev.target.closest('[data-act]')
     if (active?.disabled) return
     const node = active && get(active.dataset.key)
-    if (active?.matches(fieldSelector) && (active.readOnly || !/^(checkbox|radio)$/.test(active.type))) return
+    const explicitOnly = active?.matches(fieldSelector) && (active.readOnly || !/^(checkbox|radio)$/.test(active.type))
     if (node?.actionRefs.some(doubleTrigger) && !node.actionRefs.some(id => /^(on)?click$/i.test(get(id).trigger))) return
     const backdropChild =
       active !== ev.target &&
@@ -708,10 +708,12 @@ function renderScreen(parent, s, state) {
       (node.id === state.overlayRef ||
         node.actionRefs.some((id) => /backdrop|outside click/i.test(get(id).trigger)))
     const clicks = node?.actionRefs.filter((id) =>
+      explicitOnly ? /^(click|mousedown)$/.test(triggerOf(id)) :
       /\b(?:on)?(click|mousedown|submit|change|input|focus|select|backdrop)\b|클릭|선택|입력/i.test(
         get(id).trigger,
       ),
     )
+    if (explicitOnly && !clicks.length) return
     if (!backdropChild && clicks?.length) {
       choose(s, state)
       activate({ ...node, actionRefs: clicks }, state, active)
